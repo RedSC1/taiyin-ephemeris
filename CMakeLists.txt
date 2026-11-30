@@ -1049,6 +1049,9 @@ add_executable(example_apparent_ut_chart_table
 )
 target_link_libraries(example_apparent_ut_chart_table PRIVATE taiyin_ephemeris)
 
+add_executable(example_astrology_house_chart examples/astrology_house_chart.cpp)
+target_link_libraries(example_astrology_house_chart PRIVATE taiyin_astrology_extension)
+
 add_executable(example_eclipse_search
     examples/eclipse_search.cpp
 )
@@ -1365,6 +1368,9 @@ add_test(
     NAME example_apparent_ut_chart_table_run
     COMMAND example_apparent_ut_chart_table ${CMAKE_CURRENT_SOURCE_DIR}/data)
 add_test(
+    NAME example_astrology_house_chart_run
+    COMMAND example_astrology_house_chart ${CMAKE_CURRENT_SOURCE_DIR}/data)
+add_test(
     NAME example_eclipse_search_run
     COMMAND example_eclipse_search ${CMAKE_CURRENT_SOURCE_DIR}/data)
 add_test(
@@ -1386,6 +1392,7 @@ set_tests_properties(
     example_observed_ut_bare_chart_run
     example_observed_utc_eop_bare_chart_run
     example_apparent_ut_chart_table_run
+    example_astrology_house_chart_run
     example_eclipse_search_run
     example_chinese_calendar_han_run
     example_chinese_calendar_modes_run

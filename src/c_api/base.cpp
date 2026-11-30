@@ -37,6 +37,10 @@ static_assert(
         == static_cast<uint32_t>(
             taiyin::kResultFlagHistoricalPillarTermsApplied),
     "C and C++ HISTORICAL_PILLAR_TERMS_APPLIED flag values diverged");
+static_assert(
+    static_cast<uint32_t>(TAIYIN_RESULT_FLAG_KOCH_APPROX)
+        == static_cast<uint32_t>(taiyin::kResultFlagKochApprox),
+    "C and C++ KOCH_APPROX flag values diverged");
 
 extern "C" {
 

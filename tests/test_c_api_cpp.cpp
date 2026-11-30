@@ -60,6 +60,29 @@ bool test_mixed_c_and_cpp_model_ownership() {
         return false;
     }
 
+    // A detached C registration cannot remove a subsequent C++ typed model
+    // with the same ID and evaluator. Its old definition stays alive until
+    // the C owner is retired, so reuse of a heap address cannot fool cleanup.
+    const taiyin_split_julian_date epoch = {2451545, 1.0e-10};
+    uint64_t typed_token = 0;
+    if (taiyin_register_reference_epoch_ayanamsha_model(10071, &epoch, 0.2, &typed_token) < 0
+        || typed_token == 0
+        || !taiyin::astrology::remove_ayanamsha_model(10071)
+        || taiyin::astrology::add_reference_epoch_ayanamsha_model(
+               10071, taiyin::SplitJulianDate(2451545, 0.0), 0.3) != taiyin::TAIYIN_STATUS_OK
+        || taiyin_call_result_status(taiyin_unregister_ayanamsha_model_with_token(10071, typed_token))
+            != TAIYIN_ERROR_INVALID_ARGUMENT
+        || !taiyin::astrology::has_ayanamsha_model(10071)
+        || !taiyin::astrology::remove_ayanamsha_model(10071)) {
+        return false;
+    }
+
+    if (taiyin_register_reference_epoch_ayanamsha_model(10071, &epoch, 0.2, nullptr) < 0) {
+        return false;
+    }
+    taiyin_clear_ayanamsha_models();
+    if (taiyin::astrology::has_ayanamsha_model(10071)) return false;
+
     uint64_t house_token = 0;
     if (taiyin_register_house_system_model_with_token(
             10072, &c_house_callback, -1, nullptr, &house_token)

@@ -31,6 +31,7 @@ static int check_call_result_packing(void) {
         TAIYIN_RESULT_FLAG_HISTORICAL_EVENT_ASSIGNMENT_APPLIED,
         TAIYIN_RESULT_FLAG_HISTORICAL_CALENDAR_RULES_APPLIED,
         TAIYIN_RESULT_FLAG_HISTORICAL_PILLAR_TERMS_APPLIED,
+        TAIYIN_RESULT_FLAG_KOCH_APPROX,
         TAIYIN_RESULT_FLAG_FALLBACK_OCCURRED
             | TAIYIN_RESULT_FLAG_TIME_SCALE_FALLBACK,
         0x7FFFFFFFu,
@@ -1564,6 +1565,47 @@ int main(int argc, char** argv) {
     }
 
     {
+        const int32_t presets[] = {TAIYIN_C_AYANAMSHA_TRUE_REVATI,
+            TAIYIN_C_AYANAMSHA_TRUE_PUSHYA, TAIYIN_C_AYANAMSHA_TRUE_MULA};
+        const double swiss_j2000_deg[] = {20.04421052656437, 22.72199552408637, 24.58571318404876};
+        const taiyin_split_julian_date j2000 = {2451545, 0.0};
+        for (size_t i = 0; i < sizeof(presets) / sizeof(presets[0]); ++i) {
+            double actual = NAN;
+            if (!taiyin_has_ayanamsha_model(presets[i])
+                || taiyin_calc_ayanamsha_tt(context, presets[i], &j2000,
+                    TAIYIN_POSITION_NONUT | TAIYIN_POSITION_TRUEPOS, &actual) < 0
+                || !(fabs(actual * (180.0 / acos(-1.0)) - swiss_j2000_deg[i]) < 0.1 / 3600.0)) {
+                taiyin_context_destroy(context);
+                return fail("built-in star-anchored ayanamsha C ABI failed");
+            }
+        }
+    }
+
+    {
+        taiyin_split_julian_date anchor = {2451545, 1e-10};
+        const taiyin_split_julian_date original_anchor = anchor;
+        const double offset = 0.4;
+        uint64_t token = 0;
+        double actual = NAN;
+        if (taiyin_register_reference_epoch_ayanamsha_model(10098, &anchor, offset, &token) < 0
+            || token == 0) {
+            taiyin_context_destroy(context);
+            return fail("register custom epoch ayanamsha in C ABI failed");
+        }
+        anchor.day_number += 30000;
+        if (taiyin_call_result_status(taiyin_register_reference_epoch_ayanamsha_model(
+                10098, &anchor, 0.2, NULL)) != TAIYIN_ERROR_INVALID_ARGUMENT
+            || taiyin_calc_ayanamsha_tt(context, 10098, &original_anchor,
+                TAIYIN_POSITION_NONUT, &actual) < 0
+            || !(fabs(actual - offset) < 1e-14)
+            || taiyin_unregister_ayanamsha_model_with_token(10098, token) < 0
+            || taiyin_has_ayanamsha_model(10098)) {
+            taiyin_context_destroy(context);
+            return fail("custom epoch ayanamsha copy, duplicate or removal semantics failed");
+        }
+    }
+
+    {
         taiyin_house_result houses;
         taiyin_house_result_init(&houses);
         houses.resolved_system_id = 777;
@@ -1578,6 +1620,136 @@ int main(int argc, char** argv) {
             || houses.cusp_longitude_rad[0] != 42.0) {
             taiyin_context_destroy(context);
             return fail("failed house calculation modified its output");
+        }
+        const int32_t systems[] = {TAIYIN_C_HOUSE_SYSTEM_EQUAL_MC, TAIYIN_C_HOUSE_SYSTEM_VEHLOW,
+            TAIYIN_C_HOUSE_SYSTEM_SRIPATI, TAIYIN_C_HOUSE_SYSTEM_MERIDIAN};
+        for (size_t i = 0; i < sizeof(systems) / sizeof(systems[0]); ++i) {
+            if (!taiyin_has_house_system_model(systems[i])
+                || taiyin_calc_houses_from_armc(1.0, 0.5, 0.409, systems[i], &houses) < 0
+                || houses.resolved_system_id != systems[i]
+                || !isfinite(houses.cusp_longitude_rad[0])) {
+                taiyin_context_destroy(context);
+                return fail("extended house systems C ABI failed");
+            }
+        }
+    }
+
+    {
+        taiyin_house_position_result position;
+        taiyin_house_result sidereal;
+        taiyin_house_result_init(&sidereal);
+        if (taiyin_calc_sidereal_houses_ut(context, &jd_2460409,
+                TAIYIN_C_HOUSE_SYSTEM_WHOLE_SIGN, TAIYIN_C_AYANAMSHA_LAHIRI,
+                0, &sidereal) < 0
+            || sidereal.resolved_system_id != TAIYIN_C_HOUSE_SYSTEM_WHOLE_SIGN
+            || !(sidereal.ascendant_rad >= 0.0 && sidereal.cusp_longitude_rad[0] <= sidereal.ascendant_rad)
+            || taiyin_calc_sidereal_houses_tt(context, &jd_2460409,
+                TAIYIN_C_HOUSE_SYSTEM_EQUAL, TAIYIN_C_AYANAMSHA_LAHIRI,
+                0, &sidereal) < 0
+            || sidereal.resolved_system_id != TAIYIN_C_HOUSE_SYSTEM_EQUAL
+            || !(fabs(sidereal.cusp_longitude_rad[0] - sidereal.ascendant_rad) < 1e-12)) {
+            taiyin_context_destroy(context);
+            return fail("sidereal house cusps C ABI failed");
+        }
+        const double previous_asc = sidereal.ascendant_rad;
+        if (taiyin_call_result_status(taiyin_calc_sidereal_houses_tt(context, &jd_2460409,
+                TAIYIN_C_HOUSE_SYSTEM_WHOLE_SIGN, TAIYIN_C_AYANAMSHA_LAHIRI,
+                TAIYIN_C_SIDEREAL_REFERENCE_ECL_T0, &sidereal)) != TAIYIN_ERROR_INVALID_ARGUMENT
+            || sidereal.resolved_system_id != TAIYIN_C_HOUSE_SYSTEM_EQUAL
+            || sidereal.ascendant_rad != previous_asc) {
+            taiyin_context_destroy(context);
+            return fail("sidereal house calculation accepted a fixed reference plane or changed output");
+        }
+        taiyin_house_position_result_init(&position);
+        if (taiyin_calc_house_position_from_ecliptic(
+                0.0, 0.0, 0.409, TAIYIN_C_HOUSE_SYSTEM_CAMPANUS,
+                0.0, 0.0, 0, &position) < 0
+            || position.house_number != 10
+            || position.fraction != 0.0
+            || position.continuous_house_position != 10.0) {
+            taiyin_context_destroy(context);
+            return fail("geometric house placement C ABI failed");
+        }
+        if (taiyin_call_result_status(taiyin_calc_house_position_from_ecliptic(
+                0.0, 0.0, 0.409, TAIYIN_C_HOUSE_SYSTEM_SRIPATI,
+                0.0, 0.0, 0, &position)) != TAIYIN_ERROR_UNSUPPORTED
+            || position.continuous_house_position != 10.0
+            || taiyin_call_result_status(taiyin_calc_house_position_geometric_ut(
+                context, NULL, TAIYIN_C_HOUSE_SYSTEM_PLACIDUS, 1.0, 0.01, 0, &position))
+                != TAIYIN_ERROR_INVALID_ARGUMENT
+            || position.continuous_house_position != 10.0) {
+            taiyin_context_destroy(context);
+            return fail("failed geometric house placement modified C output");
+        }
+        if (taiyin_calc_house_position_geometric_ut(
+                context, &jd_2460409, TAIYIN_C_HOUSE_SYSTEM_KOCH,
+                1.0, 0.01, 0, &position) < 0
+            || !(position.continuous_house_position >= 1.0
+                && position.continuous_house_position < 13.0)
+            || taiyin_calc_house_position_geometric_tt(
+                context, &jd_2460409, TAIYIN_C_HOUSE_SYSTEM_REGIOMONTANUS,
+                1.0, 0.01, 0, &position) < 0
+            || !(position.continuous_house_position >= 1.0
+                && position.continuous_house_position < 13.0)) {
+            taiyin_context_destroy(context);
+            return fail("time-based geometric house placement C ABI failed");
+        }
+
+        const double deg = 0.017453292519943295;
+        if (taiyin_calc_house_position_from_ecliptic(
+                0.0, 35 * deg, 23.44 * deg, TAIYIN_C_HOUSE_SYSTEM_MORINUS,
+                15 * deg, 5 * deg, 0, &position) < 0
+            || position.house_number != 10
+            || !(fabs(position.continuous_house_position - 10.542681456778519) < 1e-11)) {
+            taiyin_context_destroy(context);
+            return fail("Morinus equatorial fraction C ABI failed");
+        }
+        const uint32_t allow = TAIYIN_C_HOUSE_POSITION_ALLOW_KOCH_APPROX;
+        const taiyin_call_result strict = taiyin_calc_house_position_from_ecliptic(
+            90 * deg, 76 * deg, 23.44 * deg, TAIYIN_C_HOUSE_SYSTEM_KOCH,
+            185 * deg, 0.0, 0, &position);
+        const taiyin_call_result approximate = taiyin_calc_house_position_from_ecliptic(
+            90 * deg, 76 * deg, 23.44 * deg, TAIYIN_C_HOUSE_SYSTEM_KOCH,
+            185 * deg, 0.0, allow, &position);
+        if (taiyin_call_result_status(strict) != TAIYIN_EPHEMERIS_ERROR_EVAL_FAILED
+            || taiyin_call_result_flags(strict) != 0
+            || taiyin_call_result_status(approximate) != TAIYIN_STATUS_OK
+            || taiyin_call_result_flags(approximate) != TAIYIN_RESULT_FLAG_KOCH_APPROX
+            || !(fabs(position.continuous_house_position - 1.209784319237579) < 2e-8)) {
+            taiyin_context_destroy(context);
+            return fail("Koch approximation flag C ABI failed");
+        }
+
+        taiyin_context* polar = NULL;
+        taiyin_observer_location ort;
+        taiyin_observer_location_init(&ort);
+        taiyin_house_result_init(&sidereal);
+        ort.latitude_deg = 76.0;
+        if (taiyin_context_clone(context, &polar) < 0
+            || taiyin_context_set_observer_location(polar, &ort) < 0
+            || taiyin_calc_houses_ut(polar, &jd_2460409, TAIYIN_C_HOUSE_SYSTEM_EQUAL_MC, &sidereal) < 0) {
+            taiyin_context_destroy(polar);
+            taiyin_context_destroy(context);
+            return fail("could not construct polar Koch C ABI test observer");
+        }
+        // Place ARMC near 90 degrees, where the MC is circumpolar from 76 N.
+        ort.longitude_deg = remainder(90.0 - sidereal.armc_rad / deg, 360.0);
+        if (taiyin_context_set_observer_location(polar, &ort) < 0) {
+            taiyin_context_destroy(polar);
+            taiyin_context_destroy(context);
+            return fail("could not align polar Koch test observer ARMC");
+        }
+        const taiyin_call_result with_ut = taiyin_calc_house_position_geometric_ut(
+            polar, &jd_2460409, TAIYIN_C_HOUSE_SYSTEM_KOCH, 185 * deg, 0.0, allow, &position);
+        const taiyin_call_result with_tt = taiyin_calc_house_position_geometric_tt(
+            polar, &jd_2460409, TAIYIN_C_HOUSE_SYSTEM_KOCH, 185 * deg, 0.0, allow, &position);
+        taiyin_context_destroy(polar);
+        if (taiyin_call_result_status(with_ut) != TAIYIN_STATUS_OK
+            || taiyin_call_result_status(with_tt) != TAIYIN_STATUS_OK
+            || taiyin_call_result_flags(with_ut) != TAIYIN_RESULT_FLAG_KOCH_APPROX
+            || taiyin_call_result_flags(with_tt) != TAIYIN_RESULT_FLAG_KOCH_APPROX) {
+            taiyin_context_destroy(context);
+            return fail("time-based Koch C ABI did not propagate the approximation flag");
         }
     }
 

@@ -10,11 +10,11 @@
 namespace taiyin {
 namespace runtime {
 
-// ICRF/J2000 astrometry for a small number of runtime-owned reference stars.
+// ICRF astrometry at the stated reference epoch for runtime-owned stars.
 // Proper motion in right ascension is mu_alpha*cos(delta), in mas/year.
 struct BuiltinStarAstrometry {
-    double ra_j2000_rad;
-    double dec_j2000_rad;
+    double ra_icrf_rad;
+    double dec_icrf_rad;
     double pm_ra_mas_per_year;
     double pm_dec_mas_per_year;
     double parallax_mas;

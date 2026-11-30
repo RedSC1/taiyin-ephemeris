@@ -1,5 +1,6 @@
 #include "taiyin/angle.h"
 #include "taiyin/astrology/houses.h"
+#include "taiyin/astrology/sidereal.h"
 #include "taiyin/dispatch.h"
 #include "taiyin/runtime/native_context.h"
 #include "taiyin/time.h"
@@ -306,6 +307,565 @@ const SwissAdditionalHouseCase kSwissAdditionalHouseCases[] = {
      241.433663774475, 273.765879906050, 155.376538419478, 183.171505047157},
 };
 
+void test_geometric_house_positions(int* failures) {
+    using namespace taiyin;
+    struct Case {
+        double armc, phi, eps, lon, beta;
+        double position[3];
+    };
+    // swe_house_pos, Swiss Ephemeris 2.10.03, in P/R/C order. The reference
+    // values are about 1 mas ahead on the 30-degrees-per-house scale; these
+    // comparisons allow 2.16 mas without shifting Taiyin's exact boundaries.
+    const Case cases[] = {
+        {50, 35, 23.4, 97, 5,
+         {11.282850004585498, 11.178799658274800, 11.363527467692897}},
+        {320, -33.86, 23.44, 10, -7,
+         {11.699731576322547, 11.688266058980323, 11.858255208142136}},
+        {282, 64.5, 23.44, 340, 12,
+         {11.702632395964184, 11.657501093601729, 12.331973608658467}},
+        {110, -64.5, 23.44, 155, -10,
+         {11.451969262970602, 11.457143469837353, 12.191965393085770}},
+        {143, 3, 23.44, 16, 40,
+         {5.106666373434956, 5.123641199727595, 5.124850711974387}},
+        {330, 72, 23.44, 102, -20,
+         {2.191334656704019, 2.121305465931238, 1.387297944346146}},
+        {209, 0, 23.44, 80, 0,
+         {5.670705128965846, 5.670705128965846, 5.670705128965846}},
+    };
+    const int systems[] = {
+        TAIYIN_HOUSE_SYSTEM_PLACIDUS,
+        TAIYIN_HOUSE_SYSTEM_REGIOMONTANUS,
+        TAIYIN_HOUSE_SYSTEM_CAMPANUS,
+    };
+    for (const Case& c : cases) {
+        for (int i = 0; i < 3; ++i) {
+            HousePositionResult out;
+            expect_status(calc_house_position_from_ecliptic(
+                deg_to_rad(c.armc), deg_to_rad(c.phi), deg_to_rad(c.eps), systems[i],
+                deg_to_rad(c.lon), deg_to_rad(c.beta), 0, &out), TAIYIN_STATUS_OK,
+                "geometric house Swiss oracle status", failures);
+            expect_true(std::fabs(out.continuous_house_position - c.position[i]) < 2.0e-8
+                    && out.house_number == static_cast<int>(c.position[i])
+                    && out.fraction >= 0.0 && out.fraction < 1.0
+                    && std::fabs(out.house_number + out.fraction
+                        - out.continuous_house_position) < 2.0e-15,
+                "geometric house position agrees with Swiss", failures);
+        }
+    }
+
+    const double eps = deg_to_rad(23.4);
+    const double armc = deg_to_rad(50.0);
+    const double phi = deg_to_rad(35.0);
+    const double lon = deg_to_rad(147.019089355885);
+    HouseResult cusps;
+    HousePositionResult out;
+    expect_status(calc_houses_from_armc(armc, phi, eps, TAIYIN_HOUSE_SYSTEM_PLACIDUS, &cusps),
+        TAIYIN_STATUS_OK, "calculate Placidus cusp partition", failures);
+    expect_status(calc_house_position_from_longitude(&cusps, lon, &out),
+        TAIYIN_STATUS_OK, "longitude-only placement near the ASC", failures);
+    expect_true(out.house_number == 1, "projected longitude is under the eastern horizon", failures);
+    expect_status(calc_house_position_from_ecliptic(
+        armc, phi, eps, TAIYIN_HOUSE_SYSTEM_PLACIDUS, lon, deg_to_rad(5.0), 0, &out),
+        TAIYIN_STATUS_OK, "latitude-aware placement near the ASC", failures);
+    expect_true(out.house_number == 12 && out.fraction > 0.95,
+        "nonzero ecliptic latitude places the object above the horizon", failures);
+
+    const int axes_systems[] = {
+        TAIYIN_HOUSE_SYSTEM_PLACIDUS,
+        TAIYIN_HOUSE_SYSTEM_KOCH,
+        TAIYIN_HOUSE_SYSTEM_REGIOMONTANUS,
+        TAIYIN_HOUSE_SYSTEM_CAMPANUS,
+        TAIYIN_HOUSE_SYSTEM_MERIDIAN,
+    };
+    for (int system : axes_systems) {
+        // At geographic latitude zero, the equinox is exactly on the
+        // upper/western/lower/eastern meridian or horizon at these ARMCs.
+        const int expected[] = {10, 7, 4, 1};
+        for (int i = 0; i < 4; ++i) {
+            expect_status(calc_house_position_from_ecliptic(
+                deg_to_rad(i * 90.0), 0.0, eps, system, 0.0, 0.0, 0, &out),
+                TAIYIN_STATUS_OK, "exact geometric axis boundary status", failures);
+            expect_true(out.house_number == expected[i] && out.fraction == 0.0,
+                "exact geometric axis boundary starts its house", failures);
+        }
+        for (int direction : {-1, 1}) {
+            expect_status(calc_house_position_from_ecliptic(
+                deg_to_rad(270.0), 0.0, eps, system,
+                direction * 1.0e-7, 0.0, 0, &out),
+                TAIYIN_STATUS_OK, "nearby geometric seam status", failures);
+            expect_true(out.house_number == (direction < 0 ? 12 : 1)
+                    && out.fraction > 0.0 && out.fraction < 1.0,
+                "nearby points stay on their own side of the 12/1 seam", failures);
+        }
+        expect_status(calc_house_position_from_ecliptic(
+            0.0, 0.0, eps, system, TAIYIN_PI / 2.0, TAIYIN_PI / 2.0 - eps, 0, &out),
+            TAIYIN_EPHEMERIS_ERROR_EVAL_FAILED, "degenerate celestial pole projection", failures);
+        expect_true(out.house_number == 0 && std::isnan(out.continuous_house_position),
+            "failed geometric placement resets C++ output", failures);
+    }
+    expect_status(calc_house_position_from_ecliptic(
+        armc, deg_to_rad(65.0), eps, TAIYIN_HOUSE_SYSTEM_PLACIDUS,
+        TAIYIN_PI / 2.0, deg_to_rad(10.0), 0, &out),
+        TAIYIN_EPHEMERIS_ERROR_EVAL_FAILED, "Placidus circumpolar target has no semi-arc", failures);
+    expect_status(calc_house_position_from_ecliptic(
+        armc, TAIYIN_PI / 2.0 - eps, eps, TAIYIN_HOUSE_SYSTEM_PLACIDUS,
+        TAIYIN_PI / 2.0, 0.0, 0, &out),
+        TAIYIN_EPHEMERIS_ERROR_EVAL_FAILED, "Placidus horizon tangency has a zero-length arc", failures);
+    expect_status(calc_house_position_from_ecliptic(
+        armc, phi, eps, TAIYIN_HOUSE_SYSTEM_SRIPATI, lon, 0.0, 0, &out),
+        TAIYIN_ERROR_UNSUPPORTED, "no implicit longitude-only placement for Sripati", failures);
+    expect_status(calc_house_position_from_ecliptic(
+        armc, phi, eps, TAIYIN_HOUSE_SYSTEM_CAMPANUS, lon, deg_to_rad(91.0), 0, &out),
+        TAIYIN_ERROR_INVALID_ARGUMENT, "reject nonphysical ecliptic latitude", failures);
+}
+
+void test_extended_house_systems(int* failures) {
+    using namespace taiyin;
+    // Swiss Ephemeris 2.10.03 swe_houses_armc(..., hsys, ...), D/V/S/X.
+    struct Case {
+        double armc, phi, eps;
+        double cusps[4][4];  // Cusps 1, 2, 10, and 12, in degrees.
+    };
+    const Case cases[] = {
+        {123.456, 39.9167, 23.436, {
+            {211.227197185054, 241.227197185054, 121.227197185054, 181.227197185054},
+            {191.656040425304, 221.656040425304, 101.656040425304, 161.656040425304},
+            {192.417899885262, 222.417899885262, 105.465337725095, 163.941618805179},
+            {215.761215908387, 245.376538419478, 121.227197185054, 183.765879906050},
+        }},
+        {15, -33.9, 23.44, {
+            {106.280443703356, 136.280443703356, 16.280443703356, 76.280443703356},
+            {73.230412855371, 103.230412855371, 343.230412855371, 43.230412855371},
+            {76.238751330035, 106.238751330035, 358.272105228691, 52.255428279363},
+            {103.811546890758, 132.535670438098, 16.280443703356, 76.188453109242},
+        }},
+        {300, 70, 23.44, {
+            {27.910422654440, 57.910422654440, 297.910422654440, 357.910422654440},
+            {285.825070997793, 315.825070997793, 195.825070997793, 255.825070997793},
+            {300.339296273901, 330.339296273901, 268.396197378332, 299.367746826117},
+            {32.181397712530, 62.089577345560, 297.910422654440, 0.0},
+        }},
+    };
+    const int systems[] = {TAIYIN_HOUSE_SYSTEM_EQUAL_MC, TAIYIN_HOUSE_SYSTEM_VEHLOW,
+        TAIYIN_HOUSE_SYSTEM_SRIPATI, TAIYIN_HOUSE_SYSTEM_MERIDIAN};
+    const int indices[] = {0, 1, 9, 11};
+    for (const Case& c : cases) {
+        for (int s = 0; s < 4; ++s) {
+            HouseResult out;
+            expect_status(calc_houses_from_armc(deg_to_rad(c.armc), deg_to_rad(c.phi),
+                deg_to_rad(c.eps), systems[s], &out), TAIYIN_STATUS_OK,
+                "extended house system calculates its own cusps", failures);
+            expect_true(out.resolved_system_id == systems[s] && out.flags == 0,
+                "extended house system did not fall back", failures);
+            for (int i = 0; i < 4; ++i) {
+                expect_angle_close(out.cusp_longitude_rad[indices[i]], c.cusps[s][i], 1.0e-7,
+                    "Swiss extended house cusp oracle", failures);
+            }
+            for (int i = 0; i < 12; ++i) {
+                HousePositionResult position;
+                expect_status(calc_house_position_from_longitude(
+                    &out, out.cusp_longitude_rad[i], &position), TAIYIN_STATUS_OK,
+                    "extended cusps still form a longitude partition", failures);
+                expect_true(position.house_number == i + 1,
+                    "exact extended cusp belongs to the house it starts", failures);
+            }
+        }
+    }
+}
+
+void test_koch_and_meridian_geometry(int* failures) {
+    using namespace taiyin;
+    struct Case {
+        double armc, phi, eps, lon, beta, position;
+    };
+    // Swiss Ephemeris 2.10.03 swe_house_pos(..., 'K', ...). At high
+    // declination, either both horizons can give a candidate, or neither.
+    const Case koch[] = {
+        {50, 35, 23.4, 97, 5, 11.139427542579016},
+        {320, -33.86, 23.44, 10, -7, 11.817307290259524},
+        {330, 72, 23.44, 102, -20, 2.999390072288232},
+        {50, 35, 23.4, 29.311149481017768, -55.211309044142709, 8.552394126113359},
+        {50, 35, 23.4, 30.515824763439984, -55.555546389664769, 11.447605892405159},
+        // Both target and MC rise/set, but the two Koch sectors leave a gap.
+        {50, 35, 23.4, 58.189531818218008, 20.907810947668413, 0.0},
+        // Target circumpolar.
+        {50, 35, 23.4, 96.226150259254638, 36.815604784854770, 0.0},
+        // Swiss supplies a nonzero result with a circumpolar warning here.
+        // We reject it: the reference MC cannot define a physical semi-arc.
+        {90, 76, 23.44, 185, 0, 0.0},
+    };
+    for (const Case& c : koch) {
+        HousePositionResult out;
+        expect_status(calc_house_position_from_ecliptic(deg_to_rad(c.armc), deg_to_rad(c.phi),
+            deg_to_rad(c.eps), TAIYIN_HOUSE_SYSTEM_KOCH, deg_to_rad(c.lon), deg_to_rad(c.beta), 0, &out),
+            c.position == 0.0 ? TAIYIN_EPHEMERIS_ERROR_EVAL_FAILED : TAIYIN_STATUS_OK,
+            "Swiss Koch semi-arc behavior", failures);
+        if (c.position != 0.0) {
+            expect_true(std::fabs(out.continuous_house_position - c.position) < 2.0e-8
+                && out.house_number == static_cast<int>(c.position),
+                "Swiss Koch continuous house matches", failures);
+        } else {
+            expect_true(out.house_number == 0 && std::isnan(out.continuous_house_position),
+                "undefined Koch placement has no house", failures);
+        }
+    }
+
+    const double armc = deg_to_rad(50);
+    const double phi = deg_to_rad(35);
+    const double eps = deg_to_rad(23.4);
+    const int systems[] = {TAIYIN_HOUSE_SYSTEM_KOCH, TAIYIN_HOUSE_SYSTEM_MERIDIAN};
+    for (int system : systems) {
+        HouseResult houses;
+        expect_status(calc_houses_from_armc(armc, phi, eps, system, &houses),
+            TAIYIN_STATUS_OK, "Koch and Meridian cusp geometry", failures);
+        for (int i = 0; i < 12; ++i) {
+            HousePositionResult out;
+            expect_status(calc_house_position_from_ecliptic(
+                armc, phi, eps, system, houses.cusp_longitude_rad[i], 0, 0, &out),
+                TAIYIN_STATUS_OK, "geometric placement of the system's own cusp", failures);
+            expect_true(out.house_number == i + 1 && out.fraction == 0.0,
+                "exact Koch and Meridian cusps agree with geometric placement", failures);
+        }
+    }
+    HousePositionResult meridian;
+    expect_status(calc_house_position_from_ecliptic(armc, phi, eps,
+        TAIYIN_HOUSE_SYSTEM_MERIDIAN, deg_to_rad(97), deg_to_rad(5), 0, &meridian),
+        TAIYIN_STATUS_OK, "Meridian placement uses the target's right ascension", failures);
+    expect_true(std::fabs(meridian.continuous_house_position - 11.597288979304752) < 2.0e-8,
+        "Swiss Meridian continuous house matches", failures);
+}
+
+void test_alcabitius_and_polich_page_geometry(int* failures) {
+    using namespace taiyin;
+    struct Case {
+        double armc, phi, eps, lon, beta;
+        double position[2];
+    };
+    // Swiss Ephemeris 2.10.03 swe_house_pos with codes B and T. Include
+    // both hemispheres, nonzero latitude, the polar circle, and an equator.
+    const Case cases[] = {
+        {50, 35, 23.4, 97, 5, {11.452333164584662, 11.287983536720276}},
+        {320, -33.86, 23.44, 10, -7, {11.963096914019449, 11.699734538793564}},
+        {282, 64.5, 23.44, 340, 12, {11.103471241459911, 11.702836155891418}},
+        {110, -64.5, 23.44, 155, -10, {10.836752801948714, 11.451968967914581}},
+        {330, 72, 23.44, 102, -20, {12.402465178794165, 2.191898047924042}},
+        {50, 35, 23.4, 134.246618312163037, 53.381288115957396,
+            {1.778249462964755, 11.817584902048111}},
+        {209, 0, 23.44, 80, 0, {5.670705119706586, 5.670705124735832}},
+        {41, 88.5, 23.44, 223, -18, {3.529081784520799, 3.986361799761653}},
+    };
+    const int systems[] = {TAIYIN_HOUSE_SYSTEM_ALCABITIUS, TAIYIN_HOUSE_SYSTEM_POLICH_PAGE};
+    // Swiss stops its Polich/Page solve at a residual in projected latitude,
+    // which is not the same as a tolerance on the continuous house position.
+    const double tolerance[] = {1.0e-10, 1.0e-7};
+    for (const Case& c : cases) {
+        for (int i = 0; i < 2; ++i) {
+            HousePositionResult out;
+            expect_status(calc_house_position_from_ecliptic(deg_to_rad(c.armc), deg_to_rad(c.phi),
+                deg_to_rad(c.eps), systems[i], deg_to_rad(c.lon), deg_to_rad(c.beta), 0, &out),
+                TAIYIN_STATUS_OK, "Alcabitius/Polich-Page geometry status", failures);
+            expect_true(std::fabs(out.continuous_house_position - c.position[i]) < tolerance[i]
+                    && out.house_number == static_cast<int>(c.position[i]),
+                "Alcabitius/Polich-Page matches the Swiss oracle", failures);
+        }
+    }
+
+    const double armc = deg_to_rad(50);
+    const double phi = deg_to_rad(35);
+    const double eps = deg_to_rad(23.4);
+    for (int system : systems) {
+        HouseResult house;
+        expect_status(calc_houses_from_armc(armc, phi, eps, system, &house), TAIYIN_STATUS_OK,
+            "calculate cusps for geometric round trip", failures);
+        for (int i = 0; i < 12; ++i) {
+            HousePositionResult out;
+            expect_status(calc_house_position_from_ecliptic(armc, phi, eps, system,
+                house.cusp_longitude_rad[i], 0, 0, &out), TAIYIN_STATUS_OK,
+                "Alcabitius/Polich-Page cusp projects to its own house", failures);
+            expect_true(out.house_number == i + 1 && out.fraction == 0,
+                "exact axis/cusp belongs to the house it starts", failures);
+        }
+        HousePositionResult out;
+        expect_status(calc_house_position_from_ecliptic(armc, phi, eps, system,
+            TAIYIN_PI / 2.0, TAIYIN_PI / 2.0 - eps, 0, &out),
+            TAIYIN_EPHEMERIS_ERROR_EVAL_FAILED, "celestial pole has no right ascension", failures);
+    }
+}
+
+void test_morinus_equatorial_fraction(int* failures) {
+    using namespace taiyin;
+    struct Case {
+        double armc, phi, eps, lon, beta, position;
+    };
+    // Swiss Ephemeris 2.10.03 swe_house_pos(..., 'M', ...).
+    const Case cases[] = {
+        {0, 35, 23.44, 15, 0, 10.542681456778519},
+        {50, 35, 23.4, 97, 5, 11.547643864049114},
+        {320, -33.86, 23.44, 10, -7, 11.695961546960081},
+        {330, 72, 23.44, 102, -20, 2.367836012043152},
+        {209, 0, 23.44, 80, 0, 5.727017825616829},
+        {41, 88.5, 23.44, 223, -18, 4.148857575861270},
+        {300, -80, 23.44, 0, 12, 12.0},
+        {12, 13, 25, 90, -15, 12.6},
+        {250, 21, 21, 270, 6, 10.666666666666666},
+    };
+    const int system = TAIYIN_HOUSE_SYSTEM_MORINUS;
+    for (const Case& c : cases) {
+        HousePositionResult out;
+        HousePositionResult other_latitude;
+        expect_status(calc_house_position_from_ecliptic(deg_to_rad(c.armc), deg_to_rad(c.phi),
+            deg_to_rad(c.eps), system, deg_to_rad(c.lon), deg_to_rad(c.beta), 0, &out),
+            TAIYIN_STATUS_OK, "Morinus continuous position status", failures);
+        expect_true(std::fabs(out.continuous_house_position - c.position) < 1.0e-11
+                && out.house_number == static_cast<int>(c.position),
+            "Morinus equatorial fraction matches Swiss", failures);
+        expect_status(calc_house_position_from_ecliptic(deg_to_rad(c.armc), deg_to_rad(c.phi),
+            deg_to_rad(c.eps), system, deg_to_rad(c.lon), deg_to_rad(85), 0, &other_latitude),
+            TAIYIN_STATUS_OK, "Morinus placement with a different latitude", failures);
+        expect_true(out.continuous_house_position == other_latitude.continuous_house_position,
+            "Morinus measures the projected grid, not the target's actual RA", failures);
+    }
+
+    const double eps = deg_to_rad(23.44);
+    for (double armc : {0.0, deg_to_rad(123.456), deg_to_rad(359.999)}) {
+        HouseResult cusps;
+        expect_status(calc_houses_from_armc(armc, deg_to_rad(35), eps, system, &cusps),
+            TAIYIN_STATUS_OK, "calculate Morinus cusps for boundary checks", failures);
+        for (int i = 0; i < 12; ++i) {
+            const double cusp = cusps.cusp_longitude_rad[i];
+            for (int side = -1; side <= 1; ++side) {
+                HousePositionResult out;
+                expect_status(calc_house_position_from_ecliptic(armc, deg_to_rad(35),
+                    eps, system, cusp + side * 1.0e-7, deg_to_rad(5), 0, &out),
+                    TAIYIN_STATUS_OK, "Morinus cusp boundary status", failures);
+                const int expected = side < 0 ? ((i + 11) % 12) + 1 : i + 1;
+                expect_true(out.house_number == expected && (side != 0 || out.fraction == 0.0),
+                    "round trip Morinus cusps and keep cusp sides distinct", failures);
+            }
+        }
+    }
+
+    HouseResult cusps;
+    HousePositionResult longitude_arc;
+    expect_status(calc_houses_from_armc(0, deg_to_rad(35), eps, system, &cusps),
+        TAIYIN_STATUS_OK, "calculate Morinus example cusps", failures);
+    expect_status(calc_house_position_from_longitude(&cusps, deg_to_rad(15), &longitude_arc),
+        TAIYIN_STATUS_OK, "legacy Morinus longitude-arc placement", failures);
+    expect_true(longitude_arc.house_number == 10
+            && std::fabs(longitude_arc.continuous_house_position - 10.537433638526917) < 1.0e-11,
+        "old longitude-arc interpolation remains unchanged", failures);
+}
+
+void test_optional_koch_approximation(int* failures) {
+    using namespace taiyin;
+    struct Case {
+        double armc, phi, eps, lon, beta;
+        bool strict_ok;
+        double with_option;
+    };
+    // swe_house_pos from Swiss 2.10.03. A nonzero position in a circumpolar
+    // case is returned with a warning there, not a well-defined horizon arc.
+    const Case cases[] = {
+        {50, 35, 23.4, 97, 5, true, 11.139427542579016},
+        // MC always above the horizon.
+        {90, 76, 23.44, 185, 0, false, 1.209784319237579},
+        // Target always above, always below, and above in the south.
+        {50, 35, 23.4, 134.246618312163037, 53.381288115957396, false, 11.259553293142533},
+        {50, 35, 23.4, 144.322490579527226, -87.401081336565639, false, 2.305335046346808},
+        {320, -40, 23.44, -123.432057996681408, -48.370860418102787, false, 9.028517801728002},
+        // Both actual arcs exist but neither Koch sector contains the target.
+        {50, 35, 23.4, 58.189531818218008, 20.907810947668413, false, 0},
+        // Circumpolar target still outside the selected sector after clamping.
+        {50, 35, 23.4, 96.226150259254638, 36.815604784854770, false, 0},
+        // MC always below the horizon: zero limiting arc, no scale.
+        {270, 76, 23.44, 185, 0, false, 0},
+    };
+    const uint32_t allow = TAIYIN_HOUSE_POSITION_ALLOW_KOCH_APPROX;
+    for (const Case& c : cases) {
+        HousePositionResult strict;
+        HousePositionResult allowed;
+        uint32_t flags = 0xffffffffu;
+        expect_status(calc_house_position_from_ecliptic(deg_to_rad(c.armc), deg_to_rad(c.phi),
+            deg_to_rad(c.eps), TAIYIN_HOUSE_SYSTEM_KOCH, deg_to_rad(c.lon), deg_to_rad(c.beta),
+            0, &strict, &flags), c.strict_ok ? TAIYIN_STATUS_OK : TAIYIN_EPHEMERIS_ERROR_EVAL_FAILED,
+            "Koch approximation is opt-in", failures);
+        expect_true(flags == 0, "strict Koch never raises the approximation warning", failures);
+        const bool succeeded = c.with_option != 0.0;
+        expect_status(calc_house_position_from_ecliptic(deg_to_rad(c.armc), deg_to_rad(c.phi),
+            deg_to_rad(c.eps), TAIYIN_HOUSE_SYSTEM_KOCH, deg_to_rad(c.lon), deg_to_rad(c.beta),
+            allow, &allowed, &flags), succeeded ? TAIYIN_STATUS_OK : TAIYIN_EPHEMERIS_ERROR_EVAL_FAILED,
+            "Koch approximation agrees with Swiss status", failures);
+        expect_true(flags == (succeeded && !c.strict_ok ? kResultFlagKochApprox : 0u),
+            "only a successful Koch approximation emits the warning", failures);
+        if (succeeded) {
+            expect_true(std::fabs(allowed.continuous_house_position - c.with_option) < 2.0e-8,
+                "Koch approximation agrees with the Swiss oracle", failures);
+        }
+        if (c.strict_ok) {
+            expect_true(allowed.continuous_house_position == strict.continuous_house_position,
+                "enabling Koch approximation does not change a strict solution", failures);
+        } else if (!succeeded) {
+            expect_true(allowed.house_number == 0 && std::isnan(allowed.continuous_house_position),
+                "no forced placement when Koch approximation failed", failures);
+        }
+    }
+
+    HousePositionResult out;
+    uint32_t flags = kResultFlagKochApprox;
+    expect_status(calc_house_position_from_ecliptic(0.0, 0.0, deg_to_rad(23.44),
+        TAIYIN_HOUSE_SYSTEM_CAMPANUS, 0.0, 0.0, allow, &out, &flags),
+        TAIYIN_STATUS_OK, "Koch option does not affect Campanus geometry", failures);
+    expect_true(flags == 0, "unrelated systems do not emit the Koch warning", failures);
+    expect_status(calc_house_position_from_ecliptic(0.0, 0.0, deg_to_rad(23.44),
+        TAIYIN_HOUSE_SYSTEM_KOCH, 0.0, 0.0, 1u << 31, &out, &flags),
+        TAIYIN_ERROR_INVALID_ARGUMENT, "reject unknown house placement options", failures);
+    expect_true(flags == 0, "invalid options produce no warnings", failures);
+}
+
+taiyin::Status fixed_ayanamsha(const AyanamshaDispatchData* data, double* out) {
+    *out = *static_cast<const double*>(data->model_data);
+    return taiyin::TAIYIN_STATUS_OK;
+}
+
+void test_sidereal_house_cusps(int* failures) {
+    using namespace taiyin;
+    using namespace taiyin::runtime;
+    // Swiss Ephemeris 2.10.03 swe_houses_ex2(..., SEFLG_SIDEREAL, ...).
+    struct Case {
+        double jd, lon, lat;
+        int ayanamsha;
+        double asc, mc, armc, whole_sign_cusp, placidus_cusp_2;
+    };
+    const Case cases[] = {
+        {2460311, 116.4074, 39.9042, TAIYIN_SIDEREAL_AYANAMSHA_LAHIRI,
+         113.779327850706, 15.258692742191, 37.051470080111, 90, 135.734081104148},
+        {2451545, 151.21, -33.86, TAIYIN_SIDEREAL_AYANAMSHA_FAGAN_BRADLEY,
+         127.756924551450, 48.353409154802, 71.667072438026, 120, 170.940842122365},
+    };
+    const double tolerance = 0.03;  // Arcseconds; time/frame implementations differ.
+    for (const Case& c : cases) {
+        NativeCalcContext context;
+        expect_status(native_context_set_observer_location(
+            &context, native_observer_location_degrees(c.lon, c.lat, 0.0)),
+            TAIYIN_STATUS_OK, "set sidereal-house observer", failures);
+        const SplitJulianDate ut = split_jd(c.jd);
+        HouseResult whole;
+        HouseResult equal;
+        HouseResult placidus;
+        expect_status(calc_sidereal_houses_ut(&context, ut,
+            TAIYIN_HOUSE_SYSTEM_WHOLE_SIGN, c.ayanamsha, 0, &whole),
+            TAIYIN_STATUS_OK, "calculate sidereal Whole Sign cusps", failures);
+        expect_status(calc_sidereal_houses_ut(&context, ut,
+            TAIYIN_HOUSE_SYSTEM_EQUAL, c.ayanamsha, 0, &equal),
+            TAIYIN_STATUS_OK, "calculate sidereal Equal cusps", failures);
+        expect_status(calc_sidereal_houses_ut(&context, ut,
+            TAIYIN_HOUSE_SYSTEM_PLACIDUS, c.ayanamsha, 0, &placidus),
+            TAIYIN_STATUS_OK, "calculate sidereal Placidus cusps", failures);
+        expect_angle_close(whole.ascendant_rad, c.asc, tolerance, "Swiss sidereal ASC", failures);
+        expect_angle_close(whole.midheaven_rad, c.mc, tolerance, "Swiss sidereal MC", failures);
+        expect_angle_close(whole.armc_rad, c.armc, tolerance, "Swiss unshifted ARMC", failures);
+        for (int i = 0; i < 12; ++i) {
+            expect_angle_close(whole.cusp_longitude_rad[i], c.whole_sign_cusp + i * 30.0,
+                1.0e-8, "sidereal Whole Sign starts at the sign, not a shifted cusp", failures);
+            expect_angle_close(equal.cusp_longitude_rad[i], c.asc + i * 30.0,
+                tolerance, "Swiss sidereal Equal cusp", failures);
+            expect_true(whole.cusp_longitude_rate_rad_per_day[i] == 0.0,
+                "sidereal Whole Sign cusp stays fixed inside a sign", failures);
+        }
+        expect_angle_close(placidus.cusp_longitude_rad[1], c.placidus_cusp_2,
+            tolerance, "Swiss sidereal Placidus cusp 2", failures);
+        const double delta_t = dispatch::eval_delta_t_with_ephemeris_correction(
+            context.delta_t_model_id, context.ephemeris_family_id, ut, nullptr, nullptr);
+        SplitJulianDate tt;
+        expect_true(ut1_to_tt_split_jd(ut, delta_t, &tt), "sidereal UT1 to TT", failures);
+        HouseResult from_tt;
+        expect_status(calc_sidereal_houses_tt(&context, tt,
+            TAIYIN_HOUSE_SYSTEM_EQUAL, c.ayanamsha, 0, &from_tt),
+            TAIYIN_STATUS_OK, "calculate sidereal Equal cusps at TT", failures);
+        expect_angle_near(from_tt.ascendant_rad, equal.ascendant_rad, 1.0e-5,
+            "sidereal house UT1 and TT agree", failures);
+
+        AyanamshaModelEntry model;
+        expect_true(find_ayanamsha_model(c.ayanamsha, &model)
+            && model.reference_precession_model_id >= 0, "find reference precession", failures);
+        NativeCalcContext reference;
+        expect_status(native_context_set_observer_location(
+            &reference, native_observer_location_degrees(c.lon, c.lat, 0)),
+            TAIYIN_STATUS_OK, "set reference observer", failures);
+        reference.model_context.precession_model_id = model.reference_precession_model_id;
+        HouseResult tropical;
+        expect_status(taiyin::astrology::calc_houses_ut(
+            &reference, ut, TAIYIN_HOUSE_SYSTEM_EQUAL, &tropical),
+            TAIYIN_STATUS_OK, "calculate reference-precession tropical houses", failures);
+        HouseResult linked;
+        expect_status(calc_sidereal_houses_ut(&context, ut, TAIYIN_HOUSE_SYSTEM_EQUAL,
+            c.ayanamsha, TAIYIN_SIDEREAL_USE_REFERENCE_PRECESSION, &linked),
+            TAIYIN_STATUS_OK, "use ayanamsha reference precession", failures);
+        double offset = NAN;
+        expect_status(calc_ayanamsha_tt(&context, c.ayanamsha, tt,
+            TAIYIN_SIDEREAL_USE_REFERENCE_PRECESSION, &offset), TAIYIN_STATUS_OK,
+            "evaluate reference-precession ayanamsha", failures);
+        expect_angle_near(linked.ascendant_rad, tropical.ascendant_rad - offset,
+            1.0e-7, "sidereal cusp and ayanamsha use the same precession", failures);
+        expect_true(linked.armc_rad == tropical.armc_rad,
+            "ayanamsha doesn't rotate reference-precession ARMC", failures);
+    }
+
+    NativeCalcContext custom_context;
+    expect_status(native_context_set_observer_location(&custom_context,
+        native_observer_location_degrees(116.4074, 39.9042, 0)),
+        TAIYIN_STATUS_OK, "set observer for custom sidereal cusps", failures);
+    const int typed_model = TAIYIN_SIDEREAL_AYANAMSHA_CUSTOM_START + 58;
+    expect_status(add_reference_epoch_ayanamsha_model(typed_model, split_jd(2451545),
+        deg_to_rad(23.75)), TAIYIN_STATUS_OK, "register a custom epoch for sidereal houses", failures);
+    HouseResult custom_houses;
+    expect_status(calc_sidereal_houses_ut(&custom_context, split_jd(2460311),
+        TAIYIN_HOUSE_SYSTEM_PLACIDUS, typed_model, 0, &custom_houses),
+        TAIYIN_STATUS_OK, "compute cusps with a custom ayanamsha", failures);
+    expect_true(std::isfinite(custom_houses.ascendant_rad), "custom ASC is finite", failures);
+    // Swiss swe_set_sid_mode(SE_SIDM_USER, 2451545, 23.75) + swe_houses_ex.
+    expect_angle_close(custom_houses.ascendant_rad, 113.886420200850026, tolerance,
+        "custom sidereal ASC matches Swiss", failures);
+    expect_angle_close(custom_houses.cusp_longitude_rad[1], 135.841173454292800, tolerance,
+        "custom sidereal cusp 2 matches Swiss", failures);
+    expect_true(remove_ayanamsha_model(typed_model), "remove house test ayanamsha", failures);
+
+    NativeCalcContext context;
+    const SplitJulianDate ut = split_jd(cases[0].jd);
+    expect_status(native_context_set_observer_location(
+        &context, native_observer_location_degrees(cases[0].lon, cases[0].lat, 0)),
+        TAIYIN_STATUS_OK, "set the Whole Sign boundary observer", failures);
+    HouseResult tropical;
+    expect_status(taiyin::astrology::calc_houses_ut(
+        &context, ut, TAIYIN_HOUSE_SYSTEM_WHOLE_SIGN, &tropical),
+        TAIYIN_STATUS_OK, "get tropical ASC for the custom boundary", failures);
+    const double delta_t = dispatch::eval_delta_t_with_ephemeris_correction(
+        context.delta_t_model_id, context.ephemeris_family_id, ut, nullptr, nullptr);
+    SplitJulianDate tt;
+    NutationAngles nutation;
+    if (!ut1_to_tt_split_jd(ut, delta_t, &tt)
+        || !dispatch::eval_nutation(context.model_context.nutation_model_id,
+            tt, nullptr, &nutation)) {
+        expect_true(false, "compute boundary nutation", failures);
+        return;
+    }
+    // Force the sidereal ASC to cross 0° at this instant while the tropical
+    // ASC remains comfortably inside its sign.
+    const double mean_offset = tropical.ascendant_rad - nutation.dpsi_rad;
+    const int model_id = TAIYIN_SIDEREAL_AYANAMSHA_CUSTOM_START + 57;
+    if (!add_ayanamsha_model(AyanamshaModelEntry(model_id, &fixed_ayanamsha, -1, &mean_offset))) {
+        expect_true(false, "register custom ayanamsha for cusp discontinuity", failures);
+        return;
+    }
+    HouseResult crossing;
+    expect_status(calc_sidereal_houses_ut(&context, ut, TAIYIN_HOUSE_SYSTEM_WHOLE_SIGN,
+        model_id, 0, &crossing), TAIYIN_STATUS_OK, "sidereal sign boundary status", failures);
+    expect_true((crossing.flags & TAIYIN_HOUSE_RESULT_SPEED_UNAVAILABLE) != 0u
+        && std::isnan(crossing.cusp_longitude_rate_rad_per_day[0]),
+        "sidereal sign jump is not reported as a cusp speed", failures);
+    expect_true(remove_ayanamsha_model(model_id), "remove custom test ayanamsha", failures);
+}
+
 }  // namespace
 
 int main() {
@@ -314,6 +874,13 @@ int main() {
     using namespace taiyin::runtime;
 
     int failures = 0;
+    test_geometric_house_positions(&failures);
+    test_extended_house_systems(&failures);
+    test_koch_and_meridian_geometry(&failures);
+    test_alcabitius_and_polich_page_geometry(&failures);
+    test_morinus_equatorial_fraction(&failures);
+    test_optional_koch_approximation(&failures);
+    test_sidereal_house_cusps(&failures);
     HouseResult default_result;
     for (int i = 0; i < 12; ++i) {
         expect_true(
@@ -391,7 +958,7 @@ int main() {
     }
 
     for (int system_id = TAIYIN_HOUSE_SYSTEM_WHOLE_SIGN;
-         system_id <= TAIYIN_HOUSE_SYSTEM_MORINUS;
+         system_id <= TAIYIN_HOUSE_SYSTEM_MERIDIAN;
          ++system_id) {
         HouseSystemModelEntry entry;
         expect_true(has_house_system_model(system_id), "built-in house model is registered", &failures);
@@ -659,6 +1226,21 @@ int main() {
             &failures);
         expect_angle_near(tt.ascendant_rad, porphyry.ascendant_rad, 1.0e-5,
                           "UT and TT ASC agree", &failures);
+
+        HousePositionResult geometric_ut;
+        HousePositionResult geometric_tt;
+        const double target_longitude = porphyry.ascendant_rad + 0.1;
+        expect_status(calc_house_position_geometric_ut(
+            &context, house_jd_ut, TAIYIN_HOUSE_SYSTEM_CAMPANUS,
+            target_longitude, 0.02, 0, &geometric_ut), TAIYIN_STATUS_OK,
+            "geometric placement with UT1 and observer context", &failures);
+        expect_status(calc_house_position_geometric_tt(
+            &context, house_jd_tt, TAIYIN_HOUSE_SYSTEM_CAMPANUS,
+            target_longitude, 0.02, 0, &geometric_tt), TAIYIN_STATUS_OK,
+            "geometric placement with TT and observer context", &failures);
+        expect_true(std::fabs(geometric_ut.continuous_house_position
+                - geometric_tt.continuous_house_position) < 1.0e-9,
+            "UT1 and TT geometric placement agree", &failures);
     }
 
     expect_status(

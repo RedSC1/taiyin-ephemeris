@@ -3,9 +3,18 @@
 
 #include "taiyin/astrology/sidereal.h"
 
+#include <memory>
+
 namespace taiyin {
 namespace astrology {
 namespace internal {
+
+// The optional identity/keepalive pair lets C ABI cleanup use the existing
+// ownership-aware removal without recycling a detached model's data address.
+Status add_owned_reference_epoch_ayanamsha_model(
+    int model_id, SplitJulianDate reference_jd_tt, double mean_offset_rad,
+    AyanamshaModelEntry* out_identity, std::shared_ptr<const void>* out_keepalive
+) noexcept;
 
 uint32_t ayanamsha_evaluation_flags(uint32_t native_position_flags) noexcept;
 

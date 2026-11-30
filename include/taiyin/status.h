@@ -86,7 +86,9 @@ enum ResultFlag {
     // A four-pillars (ganzhi) calculation assigned its solar-term boundary
     // days using the historical profile.  Independent of lunar-calendar
     // arrangement and gated by the ganzhi module's own historical switch.
-    kResultFlagHistoricalPillarTermsApplied = 1u << 6
+    kResultFlagHistoricalPillarTermsApplied = 1u << 6,
+    // Koch placement used a limiting arc in place of a real horizon crossing.
+    kResultFlagKochApprox = 1u << 7
 };
 
 inline void set_result_flag(uint32_t* result_flags, ResultFlag flag) noexcept {

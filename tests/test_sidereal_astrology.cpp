@@ -43,6 +43,52 @@ void expect_true(bool value, const char* label, int* failures) {
     }
 }
 
+void test_reference_epoch_ayanamsha(int* failures) {
+    using namespace taiyin;
+    using namespace taiyin::astrology;
+    using namespace taiyin::runtime;
+    const NativeCalcContext context;
+    const int first = TAIYIN_SIDEREAL_AYANAMSHA_CUSTOM_START + 83;
+    const int second = first + 1;
+    const SplitJulianDate anchor(2451545, 0.0);
+    expect_status(add_reference_epoch_ayanamsha_model(first, anchor, deg_to_rad(23.75)),
+        TAIYIN_STATUS_OK, "register copied custom ayanamsha", failures);
+    expect_status(add_reference_epoch_ayanamsha_model(first, anchor, 0.1),
+        TAIYIN_ERROR_INVALID_ARGUMENT, "duplicate typed model cannot replace registry entry", failures);
+    expect_status(add_reference_epoch_ayanamsha_model(TAIYIN_SIDEREAL_AYANAMSHA_LAHIRI, anchor, 0.1),
+        TAIYIN_ERROR_INVALID_ARGUMENT, "typed registration cannot replace built-ins", failures);
+    expect_status(add_reference_epoch_ayanamsha_model(second, SplitJulianDate(0, NAN), 0.1),
+        TAIYIN_ERROR_INVALID_ARGUMENT, "typed registration rejects a non-finite epoch", failures);
+    expect_status(add_reference_epoch_ayanamsha_model(second, anchor, NAN),
+        TAIYIN_ERROR_INVALID_ARGUMENT, "typed registration rejects a non-finite offset", failures);
+    const SplitJulianDate second_anchor(2415020, 1.0e-10);
+    expect_status(add_reference_epoch_ayanamsha_model(second, second_anchor, deg_to_rad(-3.5)),
+        TAIYIN_STATUS_OK, "register another independent custom ayanamsha", failures);
+
+    // Swiss 2.10.03: SE_SIDM_USER, t0=J2000 TT, offset 23.75 degrees,
+    // SEFLG_NONUT, with the default Vondrak precession.
+    const double epochs[] = {2200000.25, 2451545.0, 2460311.25, 2500000.25};
+    const double expected[] = {14.14429686928152, 23.75, 24.08528033167124, 25.60369723317649};
+    for (int i = 0; i < 4; ++i) {
+        double actual = NAN;
+        expect_status(calc_ayanamsha_tt(&context, first, split_jd(epochs[i]),
+            TAIYIN_NATIVE_POSITION_NONUT, &actual), TAIYIN_STATUS_OK,
+            "evaluate epoch-defined ayanamsha", failures);
+        expect_true(std::fabs(normalize_signed_radians(actual - deg_to_rad(expected[i])))
+                < 1.0e-6 * TAIYIN_ARCSEC_TO_RAD,
+            "custom ayanamsha matches Swiss SE_SIDM_USER", failures);
+    }
+    double second_actual = NAN;
+    expect_status(calc_ayanamsha_tt(&context, second, second_anchor,
+        TAIYIN_NATIVE_POSITION_NONUT, &second_actual), TAIYIN_STATUS_OK,
+        "evaluate custom anchor at split TT epoch", failures);
+    expect_true(std::fabs(second_actual - deg_to_rad(356.5)) < 1.0e-14,
+        "normalize negative custom offset and preserve independent anchor", failures);
+    expect_true(remove_ayanamsha_model(first) && !has_ayanamsha_model(first)
+            && has_ayanamsha_model(second) && remove_ayanamsha_model(second),
+        "remove registered custom definitions independently", failures);
+}
+
 const int kCustomDeltaTModel = taiyin::dispatch::DELTA_T_CUSTOM_START + 911;
 const int kCustomAyanamshaModel =
     taiyin::astrology::TAIYIN_SIDEREAL_AYANAMSHA_CUSTOM_START + 17;
@@ -270,6 +316,57 @@ bool initialize_runtime(int* failures) {
     return true;
 }
 
+void test_new_ayanamsha_presets(
+    const taiyin::runtime::NativeCalcContext& native, int* failures
+) {
+    using namespace taiyin;
+    using namespace taiyin::astrology;
+    using namespace taiyin::runtime;
+    const double epochs[] = {2415020.0, 2451545.0, 2460409.0, 2488070.0};
+    // Swiss Ephemeris 2.10.04 (446744b), swe_get_ayanamsa_ex, MOSEPH:
+    // first value TRUEPOS | NONUT, second with the default apparent corrections.
+    // The tolerances allow for different catalog astrometry and nutation models.
+    const struct {
+        int id;
+        const char* label;
+        double expected[4][2];
+        double tolerance_arcsec;
+    } cases[] = {
+        {TAIYIN_SIDEREAL_AYANAMSHA_TRUE_REVATI, "True Revati", {
+            {18.64443918538416, 18.65014581008101}, {20.04421052656437, 20.04129478048281},
+            {20.38400884468240, 20.37696865559938}, {21.44459550910921, 21.44652263656604}
+        }, 0.16},
+        {TAIYIN_SIDEREAL_AYANAMSHA_TRUE_PUSHYA, "True Pushya", {
+            {21.32420823226018, 21.33415548066429}, {22.72199552408637, 22.72322168145249},
+            {23.06129757697255, 23.06185123112014}, {24.12039628315631, 24.12636777092333}
+        }, 0.16},
+        {TAIYIN_SIDEREAL_AYANAMSHA_TRUE_MULA, "True Mula", {
+            {23.18936417345304, 23.18846007962757}, {24.58571318404876, 24.57610301527330},
+            {24.92468117745108, 24.92552047987622}, {25.98270311178561, 25.97785605971705}
+        }, 0.07},
+    };
+    const uint64_t flags[] = {
+        TAIYIN_NATIVE_POSITION_TRUEPOS | TAIYIN_NATIVE_POSITION_NONUT, 0u
+    };
+    for (const auto& preset : cases) {
+        expect_true(has_ayanamsha_model(preset.id), preset.label, failures);
+        for (size_t i = 0; i < sizeof(epochs) / sizeof(epochs[0]); ++i) {
+            for (size_t mode = 0; mode < sizeof(flags) / sizeof(flags[0]); ++mode) {
+                const std::string label = std::string(preset.label)
+                    + (mode == 0 ? " geometric TT " : " apparent TT ")
+                    + std::to_string(epochs[i]);
+                double angle = NAN;
+                expect_status(taiyin::astrology::calc_ayanamsha_tt(
+                    &native, preset.id, split_jd(epochs[i]),
+                    flags[mode], &angle), TAIYIN_STATUS_OK, label.c_str(), failures);
+                expect_true(std::isfinite(angle), label.c_str(), failures);
+                expect_near(angle * TAIYIN_RAD_TO_DEG, preset.expected[i][mode],
+                    preset.tolerance_arcsec / 3600.0, label.c_str(), failures);
+            }
+        }
+    }
+}
+
 struct SwissSiderealPositionCase {
     int ayanamsha_id;
     int body_id;
@@ -313,6 +410,7 @@ int main() {
     using namespace taiyin::astrology;
     using namespace taiyin::runtime;
     int failures = 0;
+    test_reference_epoch_ayanamsha(&failures);
     NativeCalcContext native;
     TestSiderealContext sidereal;
     sidereal.native_context = &native;
@@ -667,6 +765,8 @@ int main() {
             &failures);
         apparent_native.apparent_options.flags |= TAIYIN_APPARENT_ABERRATION
             | TAIYIN_APPARENT_DEFLECTION;
+        // The catalog is still empty: these anchors are built in.
+        test_new_ayanamsha_presets(apparent_native, &failures);
         TestSiderealContext apparent_sidereal = sidereal;
         apparent_sidereal.native_context = &apparent_native;
         apparent_sidereal.sidereal_flags = 0u;

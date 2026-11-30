@@ -196,6 +196,8 @@ diagnostic record explains the details:
   boundary normalized to the assigned civil day's 00:00 UTC+08) rather
   than modern-ephemeris instants. Gated by the four-pillars' own
   historical switch, independent of the calendar arrangement mode.
+- `TAIYIN_RESULT_FLAG_KOCH_APPROX` — Koch house placement succeeded using an
+  explicitly permitted limiting arc instead of a real horizon crossing.
 
 Flags are kept on failure as well, so a negative return can still describe
 which paths were tried. Batch calls OR-merge the flags of all items into a

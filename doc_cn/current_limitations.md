@@ -211,9 +211,10 @@ deflector velocity/c^2 项未建模
 ### ASC / MC 与宫位位于 astrology extension
 
 可选 astrology extension 现已公开 ASC、MC、ARMC、Vertex、East Point、
-纯 ARMC 几何入口、可注册的宫制表和十种 typed house system。这些能力有意不进入
-core astronomy runtime。宫头/角点速度、fractional house-position 查询、
-Gauquelin sector 和其余流派宫制仍未实现。
+纯 ARMC 几何入口、可注册的宫制表和十四种宫制。这些能力有意不进入
+core astronomy runtime。已支持宫头、角点速度及按黄经的连续宫位；Placidus、Koch、
+Campanus、Regiomontanus、Alcabitius、Polich/Page、Meridian 还支持考虑黄纬的几何落宫。
+Morinus 支持按赤道刻度计算宫内比例，不使用黄纬。Gauquelin 分区和更多宫制待补。
 
 ### Phenomena API
 
@@ -243,9 +244,10 @@ compat / extension 包中：
 Swiss-shaped C API / Python API、global state、error string、文件路径语义
 TRUEPOS/NOABERR/NOGDEFL/TOPOCTR/HELCTR/BARYCTR/SIDEREAL 等 Swiss flag 组合语义
 Swiss body id、fixed-star name/alias、asteroid 文件约定和 hypothetical bodies
-可选 astrology extension 已提供十种 typed house system、平均/真月球交点、Delaunay 平均远地点和
+astrology extension 已提供十四种宫制、平均/真月球交点、Delaunay 平均远地点和
 瞬时月球远地点，以及小型 typed sidereal baseline（Fagan/Bradley、Lahiri、Raman、
-Krishnamurti、true Chitra/Spica 和 true Galactic-Center 0 Sagittarius）。当前已有
+Krishnamurti、True Chitra、True Revati、True Pushya、True Mula 和
+Galactic Center 0 Sagittarius）。当前已有
 Taiyin-native 自定义 ayanamsha 注册表，但仍未内置完整的兼容模式表，也尚未提供
 自然/插值 Lilith、lots 和其他流派 synthetic points
 城市光害组件、月牙专用的月球初见模型和更完整的 limiting-magnitude profile；点源 heliacal 事件搜索已提供
@@ -280,7 +282,7 @@ Swiss-compatible refraction、太阳盘内光线偏折、半径常数和经验�
 更清晰的 horizontal/refraction convention 文档和对照
 太阳、月亮和行星 visibility 的更广外部表格
 更高保真的光度和天空亮度模型
-宫头/角点速度、fractional house-position 查询和其余宫制
+更多宫制的几何落宫和非传统恒星黄道投影
 Engine / Store facade，用于多实例和长期运行服务
 ```
 

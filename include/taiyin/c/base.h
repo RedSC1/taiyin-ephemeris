@@ -176,7 +176,9 @@ enum taiyin_result_flag {
     /* A four-pillars (ganzhi) calculation assigned its solar-term boundary
      * days using the historical profile.  Independent of lunar-calendar
      * arrangement and gated by the ganzhi module's own historical switch. */
-    TAIYIN_RESULT_FLAG_HISTORICAL_PILLAR_TERMS_APPLIED = 1u << 6
+    TAIYIN_RESULT_FLAG_HISTORICAL_PILLAR_TERMS_APPLIED = 1u << 6,
+    /* Koch placement used a limiting arc in place of a real horizon crossing. */
+    TAIYIN_RESULT_FLAG_KOCH_APPROX = 1u << 7
 };
 
 typedef struct taiyin_split_julian_date {

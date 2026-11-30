@@ -22,9 +22,18 @@
 - Krishnamurti
 - Galactic Center 0 Sagittarius，使用内置 Sgr A* 天体测量参数锚定
 - True Chitra，使用内置 Spica 天体测量参数锚定
+- True Revati（28），将双鱼座 ζ A 锚定于黄经 359°50′
+- True Pushya（29），将巨蟹座 δ 锚定于黄经 106°
+- True Mula（35），将天蝎座 λ 锚定于黄经 240°
 
 参考历元型模型会保留其历史参考岁差模型。恒星锚定型模型通过正常的固定星位置
 链路传播内置 ICRF 天体测量参数，不依赖调用方安装的恒星表。
+
+Revati、Pushya 和 Mula 的零点定义沿用
+[Swiss Ephemeris 的约定](https://www.astro.com/swisseph/swisseph.htm)，
+锚星参数取自 Taiyin 的 Gaia DR3（Revati、Pushya）和 Hipparcos（Mula）记录，
+保留各自星表历元。因此偏移值可能与 Swiss Ephemeris 略有不同。
+这三个都是可选预设，不改变默认值。
 
 ## 岁差策略 Flags
 
@@ -40,6 +49,25 @@
 
 ## 自定义模型
 
+如果定义只需要一个基准历元和偏移角，可以直接注册数值，不用写回调：
+
+```cpp
+const int model_id = 10000;
+const auto status = taiyin::astrology::add_reference_epoch_ayanamsha_model(
+    model_id, taiyin::SplitJulianDate(2451545, 0.0), taiyin::deg_to_rad(23.75));
+```
+
+库会复制输入。基准历元用 **TT**，偏移角是该时刻的**平**回归黄经减恒星黄经，单位
+为弧度。其他日期沿用计算 context 的岁差模型；这个历元是零点的锚，不代表固定输出参考面。
+注册好的 ID 可像内置 ID 一样用于查 ayanamsha、算恒星黄道星体位置和传统恒星黄道宫头。
+如果用 `calc_ayanamsha_tt()` 查询平偏移，记得传 `NONUT`。
+
+C ABI 用 `taiyin_register_reference_epoch_ayanamsha_model()`，输入 split TT 历元。
+最后一个参数可传 `NULL`，也可取 token，再用 `taiyin_unregister_ayanamsha_model_with_token()`
+注销。和已有注册接口一样，注册或注销应在计算之外进行。
+
+如果需要直接定义偏移随时间的变化，仍可用回调。
+
 自定义 ID 从 `TAIYIN_SIDEREAL_AYANAMSHA_CUSTOM_START` 开始。调用方用
 `add_ayanamsha_model()` 注册 `AyanamshaModelEntry`。内置 ID 和已经注册的
 自定义 ID 不能被覆盖；未知 ID 会明确报错，不会静默替换成另一个流派。
@@ -53,9 +81,6 @@ ID、TT 时刻、native position flags、sidereal flags 和条目的 `model_data
 `reference_precession_model_id` 是可选元数据。负值表示即使选择
 `TAIYIN_SIDEREAL_USE_REFERENCE_PRECESSION`，也继续使用 native context 的
 岁差模型；非负值必须对应一个已经注册的岁差模型。
-
-这个注册表是底层扩展点。以后可以在其上增加“用户给定参考历元与偏移”的强类型
-便捷对象，而不需要引入可变的全局恒星黄道状态。
 
 ## 位置 API
 

@@ -13,7 +13,10 @@ enum taiyin_ayanamsha_id {
     TAIYIN_C_AYANAMSHA_RAMAN = 3,
     TAIYIN_C_AYANAMSHA_KRISHNAMURTI = 5,
     TAIYIN_C_AYANAMSHA_GALACTIC_CENTER_0_SAGITTARIUS = 17,
-    TAIYIN_C_AYANAMSHA_TRUE_CHITRA = 27
+    TAIYIN_C_AYANAMSHA_TRUE_CHITRA = 27,
+    TAIYIN_C_AYANAMSHA_TRUE_REVATI = 28,
+    TAIYIN_C_AYANAMSHA_TRUE_PUSHYA = 29,
+    TAIYIN_C_AYANAMSHA_TRUE_MULA = 35
 };
 
 #define TAIYIN_C_SIDEREAL_REFERENCE_ECL_T0 (UINT64_C(1) << 32)
@@ -42,13 +45,21 @@ enum taiyin_house_system_id {
     TAIYIN_C_HOUSE_SYSTEM_CAMPANUS = 6,
     TAIYIN_C_HOUSE_SYSTEM_ALCABITIUS = 7,
     TAIYIN_C_HOUSE_SYSTEM_POLICH_PAGE = 8,
-    TAIYIN_C_HOUSE_SYSTEM_MORINUS = 9
+    TAIYIN_C_HOUSE_SYSTEM_MORINUS = 9,
+    TAIYIN_C_HOUSE_SYSTEM_EQUAL_MC = 10,
+    TAIYIN_C_HOUSE_SYSTEM_VEHLOW = 11,
+    TAIYIN_C_HOUSE_SYSTEM_SRIPATI = 12,
+    TAIYIN_C_HOUSE_SYSTEM_MERIDIAN = 13
 };
 
 enum taiyin_house_result_flags {
     TAIYIN_C_HOUSE_RESULT_USED_FALLBACK = 1u << 0,
     TAIYIN_C_HOUSE_RESULT_FALLBACK_PORPHYRY = 1u << 1,
     TAIYIN_C_HOUSE_RESULT_SPEED_UNAVAILABLE = 1u << 2
+};
+
+enum taiyin_house_position_options {
+    TAIYIN_C_HOUSE_POSITION_ALLOW_KOCH_APPROX = 1u << 0
 };
 
 enum taiyin_lunar_node_kind {
@@ -248,10 +259,67 @@ TAIYIN_C_ASTROLOGY_API taiyin_call_result TAIYIN_C_CALL taiyin_calc_houses_tt(
     int32_t house_system_id,
     taiyin_house_result* out
 );
+/* Traditional sidereal zodiac of date. Cusps and zodiac angles are sidereal;
+ * ARMC remains equatorial. sidereal_flags is zero or one of
+ * TAIYIN_C_SIDEREAL_RAW_REFERENCE_OFFSET / TAIYIN_C_SIDEREAL_USE_REFERENCE_PRECESSION. */
+TAIYIN_C_ASTROLOGY_API taiyin_call_result TAIYIN_C_CALL taiyin_calc_sidereal_houses_ut(
+    const taiyin_context* context,
+    const taiyin_split_julian_date* jd_ut,
+    int32_t house_system_id,
+    int32_t ayanamsha_id,
+    uint64_t sidereal_flags,
+    taiyin_house_result* out
+);
+TAIYIN_C_ASTROLOGY_API taiyin_call_result TAIYIN_C_CALL taiyin_calc_sidereal_houses_tt(
+    const taiyin_context* context,
+    const taiyin_split_julian_date* jd_tt,
+    int32_t house_system_id,
+    int32_t ayanamsha_id,
+    uint64_t sidereal_flags,
+    taiyin_house_result* out
+);
 TAIYIN_C_ASTROLOGY_API taiyin_call_result TAIYIN_C_CALL
 taiyin_calc_house_position_from_longitude(
     const taiyin_house_result* houses,
     double ecliptic_longitude_rad,
+    taiyin_house_position_result* out
+);
+
+/* Geometric placement for Placidus, Koch, Regiomontanus, Campanus,
+ * Alcabitius, Polich/Page and Meridian, plus longitude-only Morinus. Inputs
+ * use true tropical ecliptic coordinates of date, in radians.
+ * The UT1/TT variants obtain observer location and Earth orientation from
+ * context. Pass options=0 for strict geometry. Only a successful call that
+ * actually used a Koch approximation returns TAIYIN_RESULT_FLAG_KOCH_APPROX. */
+TAIYIN_C_ASTROLOGY_API taiyin_call_result TAIYIN_C_CALL
+taiyin_calc_house_position_from_ecliptic(
+    double armc_rad,
+    double observer_latitude_rad,
+    double true_obliquity_rad,
+    int32_t house_system_id,
+    double ecliptic_longitude_rad,
+    double ecliptic_latitude_rad,
+    uint32_t options,
+    taiyin_house_position_result* out
+);
+TAIYIN_C_ASTROLOGY_API taiyin_call_result TAIYIN_C_CALL
+taiyin_calc_house_position_geometric_ut(
+    const taiyin_context* context,
+    const taiyin_split_julian_date* jd_ut,
+    int32_t house_system_id,
+    double ecliptic_longitude_rad,
+    double ecliptic_latitude_rad,
+    uint32_t options,
+    taiyin_house_position_result* out
+);
+TAIYIN_C_ASTROLOGY_API taiyin_call_result TAIYIN_C_CALL
+taiyin_calc_house_position_geometric_tt(
+    const taiyin_context* context,
+    const taiyin_split_julian_date* jd_tt,
+    int32_t house_system_id,
+    double ecliptic_longitude_rad,
+    double ecliptic_latitude_rad,
+    uint32_t options,
     taiyin_house_position_result* out
 );
 TAIYIN_C_ASTROLOGY_API taiyin_bool TAIYIN_C_CALL taiyin_has_house_system_model(
@@ -282,6 +350,17 @@ TAIYIN_C_ASTROLOGY_API taiyin_call_result TAIYIN_C_CALL taiyin_register_ayanamsh
     taiyin_ayanamsha_evaluator_fn evaluator,
     int32_t reference_precession_model_id,
     void* user_data
+);
+/* Copies the split TT epoch and the mean ayanamsha in radians (tropical
+ * longitude minus sidereal longitude). Uses the calculation context's
+ * precession model. Registration is setup-only, in the shared custom-ID
+ * namespace. A non-NULL token can be used with the existing token unregister. */
+TAIYIN_C_ASTROLOGY_API taiyin_call_result TAIYIN_C_CALL
+taiyin_register_reference_epoch_ayanamsha_model(
+    int32_t model_id,
+    const taiyin_split_julian_date* reference_jd_tt,
+    double mean_offset_rad,
+    uint64_t* out_registration_token
 );
 TAIYIN_C_ASTROLOGY_API taiyin_call_result TAIYIN_C_CALL taiyin_register_house_system_model(
     int32_t model_id,

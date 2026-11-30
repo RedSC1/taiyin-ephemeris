@@ -10,9 +10,9 @@ ABI。详见[兼容性策略](doc_cn/c_api.md#兼容性策略)。
 Taiyin Ephemeris 是一个可嵌入的天文库，用于计算太阳系天体位置、观测坐标、
 可见性、天文事件、日月食、掩星、固定星、历法和真太阳时。它使用 C++ 编写，
 并为应用程序和 FFI 绑定提供带版本号的 C99 ABI。
-[Python](https://github.com/RedSC1/py-ephemeris) 与
-[Dart](https://github.com/RedSC1/dart-ephemeris) 包已经可用；JavaScript wrapper
-仍在开发中。
+[Python](https://github.com/RedSC1/py-ephemeris)、
+[Dart](https://github.com/RedSC1/dart-ephemeris) 和
+[JavaScript / WebAssembly](https://github.com/RedSC1/js-ephemeris) 绑定均已可用。
 
 > **民用时间限制：** Taiyin 的 native 历法和紫微层只使用固定 UTC offset（或显式
 > 地方平太阳时经线），不内置命名时区数据库。对于实行夏令时/冬令时切换的国家和地区，
@@ -190,6 +190,20 @@ const Status status = calc_positions_ut(
 球坐标输出时，`positions[i][0..2]` 是经度、纬度和距离。加入
 `TAIYIN_NATIVE_POSITION_SPEED` 后，`positions[i][3..5]` 输出对应速度。
 稳定 C 接口见 [`doc_cn/c_api.md`](doc_cn/c_api.md)；C++ 的 typed API 见相应头文件。
+
+### 跑一个星盘示例
+
+在仓库根目录执行：
+
+```sh
+cmake -S . -B build
+cmake --build build --target example_astrology_house_chart
+./build/example_astrology_house_chart data
+```
+
+[示例](examples/astrology_house_chart.cpp)从 UTC 时间和地点出发，计算月球位置，
+再分别排回归黄道 Placidus 盘和 Lahiri 恒星黄道整宫盘。Placidus 部分会同时打印
+按黄经查宫头、按黄经和黄纬算几何落宫的结果。两者的区别见[宫位文档](doc_cn/astrology_houses.md)。
 
 ## 构建结构与可选扩展
 

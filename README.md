@@ -13,9 +13,10 @@ Taiyin Ephemeris is an embeddable astronomy library for computing Solar System
 positions, observer coordinates, visibility, astronomical events, eclipses,
 occultations, fixed-star positions, calendars, and local solar time. It is
 written in C++ and also provides a versioned C99 ABI for applications and FFI
-bindings. [Python](https://github.com/RedSC1/py-ephemeris) and
-[Dart](https://github.com/RedSC1/dart-ephemeris) packages are available;
-the JavaScript wrapper remains under development.
+bindings. [Python](https://github.com/RedSC1/py-ephemeris),
+[Dart](https://github.com/RedSC1/dart-ephemeris), and
+[JavaScript / WebAssembly](https://github.com/RedSC1/js-ephemeris) bindings
+are available.
 
 > **Civil-time limitation:** Taiyin's native calendar and Ziwei layers use a
 > fixed UTC offset (or an explicit mean-solar meridian), not a named time-zone
@@ -228,6 +229,23 @@ For spherical output, `positions[i][0..2]` contains longitude, latitude, and
 distance. Add `TAIYIN_NATIVE_POSITION_SPEED` to request rates in
 `positions[i][3..5]`. See [`docs/c_api.md`](docs/c_api.md) for the stable C
 interface and the native API headers for typed C++ entry points.
+
+### Run a house chart
+
+From the repository root:
+
+```sh
+cmake -S . -B build
+cmake --build build --target example_astrology_house_chart
+./build/example_astrology_house_chart data
+```
+
+The [example](examples/astrology_house_chart.cpp) starts with a UTC timestamp
+and an observer location. It computes the Moon's position and places it in
+both a tropical Placidus chart and a Lahiri sidereal Whole Sign chart. The
+Placidus output shows the difference between reading a longitude against the
+cusps and placing the Moon using both longitude and latitude. See the
+[house API guide](docs/astrology_houses.md) for the two definitions.
 
 ## Build Structure And Optional Extensions
 

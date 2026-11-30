@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+- Add traditional sidereal house cusps, latitude-aware house placement, and
+  four house systems: Equal MC, Vehlow, Sripati, and Meridian.
+- Keep Koch placement strict by default. An opt-in limiting-arc approximation
+  reports `KOCH_APPROX` on the successful call that used it.
+- Add geometric placement for Alcabitius and Polich/Page, equatorial-grid
+  placement for Morinus, and callback-free registration of TT-epoch and
+  mean-offset ayanamsha definitions.
+- Add a runnable UTC-to-house-chart example. Existing published house symbols
+  and result structure layouts are unchanged.
+
 ## 1.1.0
 
 - Add native C++/C ABI BaZi reverse lookup, returning maximal matching

@@ -18,7 +18,7 @@ namespace astrology {
 namespace {
 
 struct ReferenceEpochAyanamshaData {
-    double reference_jd_tt;
+    SplitJulianDate reference_jd_tt;
     double offset_rad;
     int reference_precession_model_id;
 };
@@ -28,8 +28,10 @@ struct StarAnchoredAyanamshaData {
     double assigned_longitude_rad;
 };
 
-bool model_epoch(double jd, SplitJulianDate* out) noexcept {
-    return split_julian_date_from_double(jd, out);
+SplitJulianDate model_epoch(double jd) noexcept {
+    SplitJulianDate result;
+    split_julian_date_from_double(jd, &result);
+    return result;
 }
 
 constexpr double kJ1900 = 2415020.0;
@@ -37,12 +39,12 @@ constexpr double kJ1900 = 2415020.0;
 constexpr double kFaganBradleyReferenceJd = 2433282.42346;
 
 const ReferenceEpochAyanamshaData kFaganBradleyData = {
-    kFaganBradleyReferenceJd,
+    model_epoch(kFaganBradleyReferenceJd),
     deg_to_rad(24.0 + 2.0 / 60.0 + 31.36 / 3600.0),
     dispatch::PRECESSION_NEWCOMB1895
 };
 const ReferenceEpochAyanamshaData kLahiriData = {
-    2435553.5,
+    model_epoch(2435553.5),
     // Standard mean-Lahiri anchor used by modern sidereal ephemerides.
     // The separately published 23d15'00.658" value is a true-equinoctial
     // convention and will be exposed later as a distinct ICRC mode.
@@ -50,12 +52,12 @@ const ReferenceEpochAyanamshaData kLahiriData = {
     dispatch::PRECESSION_IAU1976
 };
 const ReferenceEpochAyanamshaData kRamanData = {
-    kJ1900,
+    model_epoch(kJ1900),
     deg_to_rad(360.0 - 338.98556),
     dispatch::PRECESSION_NEWCOMB1895
 };
 const ReferenceEpochAyanamshaData kKrishnamurtiData = {
-    kJ1900,
+    model_epoch(kJ1900),
     deg_to_rad(360.0 - 337.636111),
     dispatch::PRECESSION_NEWCOMB1895
 };
@@ -71,11 +73,43 @@ const runtime::BuiltinStarAstrometry kSgrAAstrometry = {
     deg_to_rad(266.416816625), deg_to_rad(-29.007824972222222),
     -2.755718425, -5.547, 0.125, 0.0, JD_J2000
 };
+
+// Same measurements as Taiyin's bright-star catalog. Keep each source's
+// native epoch. No radial velocities are present in these catalog records.
+const double kGaiaDr3EpochJd = JD_J2000 + 16.0 * DAYS_PER_JULIAN_YEAR;
+const double kHipparcosEpochJd = JD_J2000 - 8.75 * DAYS_PER_JULIAN_YEAR;
+const runtime::BuiltinStarAstrometry kRevatiAstrometry = {
+    // Zeta Piscium A, HIP 5737 / Gaia DR3 2577061092921353984.
+    deg_to_rad(18.433498115965318), deg_to_rad(7.575124155405294),
+    142.69253661320377, -53.05106618089854, 24.459463797530493,
+    0.0, kGaiaDr3EpochJd
+};
+const runtime::BuiltinStarAstrometry kPushyaAstrometry = {
+    // Delta Cancri, HIP 42911 / Gaia DR3 660136821288588416.
+    deg_to_rad(131.17116036160883), deg_to_rad(18.153295569011824),
+    -18.435108978431952, -227.81251386276287, 23.827111033669258,
+    0.0, kGaiaDr3EpochJd
+};
+const runtime::BuiltinStarAstrometry kMulaAstrometry = {
+    // Lambda Scorpii (Shaula), HIP 85927 (Hipparcos I/239).
+    deg_to_rad(263.40219373), deg_to_rad(-37.10374835),
+    -8.9, -29.95, 4.64, 0.0, kHipparcosEpochJd
+};
+
 const StarAnchoredAyanamshaData kSgrAData = {
     &kSgrAAstrometry, deg_to_rad(240.0)
 };
 const StarAnchoredAyanamshaData kTrueChitraData = {
     &kSpicaAstrometry, TAIYIN_PI
+};
+const StarAnchoredAyanamshaData kTrueRevatiData = {
+    &kRevatiAstrometry, deg_to_rad(359.0 + 50.0 / 60.0)
+};
+const StarAnchoredAyanamshaData kTruePushyaData = {
+    &kPushyaAstrometry, deg_to_rad(106.0)
+};
+const StarAnchoredAyanamshaData kTrueMulaData = {
+    &kMulaAstrometry, deg_to_rad(240.0)
 };
 
 bool valid_sidereal_flags(uint64_t flags) noexcept {
@@ -110,13 +144,9 @@ bool ayanamsha_raw(
 ) noexcept {
     Matrix3x3 date_ecliptic;
     Matrix3x3 reference_ecliptic;
-    SplitJulianDate reference_jd_tt;
-    if (!model_epoch(definition.reference_jd_tt, &reference_jd_tt)) {
-        return false;
-    }
     if (!eval_ecliptic_matrix(precession_model_id, jd_tt, &date_ecliptic)
         || !eval_ecliptic_matrix(
-            precession_model_id, reference_jd_tt, &reference_ecliptic)) {
+            precession_model_id, definition.reference_jd_tt, &reference_ecliptic)) {
         return false;
     }
     const Vector3 date_equinox = { 1.0, 0.0, 0.0 };
@@ -135,15 +165,11 @@ bool ayanamsha_compensation(
     Matrix3x3 current;
     Matrix3x3 reference;
     double reference_obliquity = 0.0;
-    SplitJulianDate reference_jd_tt;
-    if (!model_epoch(definition.reference_jd_tt, &reference_jd_tt)) {
-        return false;
-    }
     if (!dispatch::eval_precession(
-            current_precession_model_id, reference_jd_tt, nullptr,
+            current_precession_model_id, definition.reference_jd_tt, nullptr,
             &current, nullptr)
         || !dispatch::eval_precession(
-            definition.reference_precession_model_id, reference_jd_tt,
+            definition.reference_precession_model_id, definition.reference_jd_tt,
             nullptr, &reference, &reference_obliquity)) {
         return false;
     }
@@ -179,7 +205,8 @@ Status eval_reference_epoch_ayanamsha(
     if (!ayanamsha_raw(*definition, model, data->jd_tt, &result)) {
         return TAIYIN_ERROR_UNSUPPORTED;
     }
-    if ((data->sidereal_flags & TAIYIN_SIDEREAL_PRECESSION_POLICY_FLAGS) == 0u) {
+    if (definition->reference_precession_model_id >= 0
+        && (data->sidereal_flags & TAIYIN_SIDEREAL_PRECESSION_POLICY_FLAGS) == 0u) {
         double correction = 0.0;
         if (!ayanamsha_compensation(*definition, current_model, &correction)) {
             return TAIYIN_ERROR_UNSUPPORTED;
@@ -225,40 +252,55 @@ std::mutex& ayanamsha_model_mutex() {
     return mutex;
 }
 
-std::unordered_map<int, AyanamshaModelEntry>& ayanamsha_models() {
-    static std::unordered_map<int, AyanamshaModelEntry> models = [] {
-        std::unordered_map<int, AyanamshaModelEntry> value;
-        value[TAIYIN_SIDEREAL_AYANAMSHA_FAGAN_BRADLEY] = AyanamshaModelEntry(
+struct RegisteredAyanamsha {
+    AyanamshaModelEntry model;
+    std::shared_ptr<const ReferenceEpochAyanamshaData> owned_definition;
+};
+using AyanamshaModels = std::unordered_map<int, RegisteredAyanamsha>;
+
+AyanamshaModels& ayanamsha_models() {
+    static AyanamshaModels models = [] {
+        AyanamshaModels value;
+        value[TAIYIN_SIDEREAL_AYANAMSHA_FAGAN_BRADLEY].model = AyanamshaModelEntry(
             TAIYIN_SIDEREAL_AYANAMSHA_FAGAN_BRADLEY,
             &eval_reference_epoch_ayanamsha,
             kFaganBradleyData.reference_precession_model_id,
             &kFaganBradleyData);
-        value[TAIYIN_SIDEREAL_AYANAMSHA_LAHIRI] = AyanamshaModelEntry(
+        value[TAIYIN_SIDEREAL_AYANAMSHA_LAHIRI].model = AyanamshaModelEntry(
             TAIYIN_SIDEREAL_AYANAMSHA_LAHIRI,
             &eval_reference_epoch_ayanamsha,
             kLahiriData.reference_precession_model_id,
             &kLahiriData);
-        value[TAIYIN_SIDEREAL_AYANAMSHA_RAMAN] = AyanamshaModelEntry(
+        value[TAIYIN_SIDEREAL_AYANAMSHA_RAMAN].model = AyanamshaModelEntry(
             TAIYIN_SIDEREAL_AYANAMSHA_RAMAN,
             &eval_reference_epoch_ayanamsha,
             kRamanData.reference_precession_model_id,
             &kRamanData);
-        value[TAIYIN_SIDEREAL_AYANAMSHA_KRISHNAMURTI] = AyanamshaModelEntry(
+        value[TAIYIN_SIDEREAL_AYANAMSHA_KRISHNAMURTI].model = AyanamshaModelEntry(
             TAIYIN_SIDEREAL_AYANAMSHA_KRISHNAMURTI,
             &eval_reference_epoch_ayanamsha,
             kKrishnamurtiData.reference_precession_model_id,
             &kKrishnamurtiData);
-        value[TAIYIN_SIDEREAL_AYANAMSHA_GALACTIC_CENTER_0_SAGITTARIUS] =
+        value[TAIYIN_SIDEREAL_AYANAMSHA_GALACTIC_CENTER_0_SAGITTARIUS].model =
             AyanamshaModelEntry(
                 TAIYIN_SIDEREAL_AYANAMSHA_GALACTIC_CENTER_0_SAGITTARIUS,
                 &eval_star_anchored_ayanamsha,
                 -1,
                 &kSgrAData);
-        value[TAIYIN_SIDEREAL_AYANAMSHA_TRUE_CHITRA] = AyanamshaModelEntry(
+        value[TAIYIN_SIDEREAL_AYANAMSHA_TRUE_CHITRA].model = AyanamshaModelEntry(
             TAIYIN_SIDEREAL_AYANAMSHA_TRUE_CHITRA,
             &eval_star_anchored_ayanamsha,
             -1,
             &kTrueChitraData);
+        value[TAIYIN_SIDEREAL_AYANAMSHA_TRUE_REVATI].model = AyanamshaModelEntry(
+            TAIYIN_SIDEREAL_AYANAMSHA_TRUE_REVATI, &eval_star_anchored_ayanamsha,
+            -1, &kTrueRevatiData);
+        value[TAIYIN_SIDEREAL_AYANAMSHA_TRUE_PUSHYA].model = AyanamshaModelEntry(
+            TAIYIN_SIDEREAL_AYANAMSHA_TRUE_PUSHYA, &eval_star_anchored_ayanamsha,
+            -1, &kTruePushyaData);
+        value[TAIYIN_SIDEREAL_AYANAMSHA_TRUE_MULA].model = AyanamshaModelEntry(
+            TAIYIN_SIDEREAL_AYANAMSHA_TRUE_MULA, &eval_star_anchored_ayanamsha,
+            -1, &kTrueMulaData);
         return value;
     }();
     return models;
@@ -303,14 +345,21 @@ bool add_ayanamsha_model(const AyanamshaModelEntry& entry) noexcept {
         }
     }
     std::lock_guard<std::mutex> lock(ayanamsha_model_mutex());
-    std::unordered_map<int, AyanamshaModelEntry>& models = ayanamsha_models();
+    AyanamshaModels& models = ayanamsha_models();
     if (models.find(entry.model_id) != models.end()) return false;
     try {
-        models[entry.model_id] = entry;
+        models[entry.model_id].model = entry;
     } catch (...) {
         return false;
     }
     return true;
+}
+
+Status add_reference_epoch_ayanamsha_model(
+    int model_id, SplitJulianDate reference_jd_tt, double mean_offset_rad
+) noexcept {
+    return internal::add_owned_reference_epoch_ayanamsha_model(
+        model_id, reference_jd_tt, mean_offset_rad, nullptr, nullptr);
 }
 
 bool remove_ayanamsha_model(int model_id) noexcept {
@@ -325,13 +374,12 @@ bool remove_ayanamsha_model_if_matches(
     if (model_id < TAIYIN_SIDEREAL_AYANAMSHA_CUSTOM_START) return false;
     try {
         std::lock_guard<std::mutex> lock(ayanamsha_model_mutex());
-        std::unordered_map<int, AyanamshaModelEntry>& models = ayanamsha_models();
-        const std::unordered_map<int, AyanamshaModelEntry>::iterator it =
-            models.find(model_id);
+        AyanamshaModels& models = ayanamsha_models();
+        const auto it = models.find(model_id);
         if (it == models.end()
             || (expected_eval
-                && (it->second.eval != expected_eval
-                    || it->second.model_data != expected_model_data))) {
+                && (it->second.model.eval != expected_eval
+                    || it->second.model.model_data != expected_model_data))) {
             return false;
         }
         models.erase(it);
@@ -345,11 +393,10 @@ bool find_ayanamsha_model(int model_id, AyanamshaModelEntry* out) noexcept {
     if (out) *out = AyanamshaModelEntry();
     if (!out) return false;
     std::lock_guard<std::mutex> lock(ayanamsha_model_mutex());
-    const std::unordered_map<int, AyanamshaModelEntry>& models = ayanamsha_models();
-    const std::unordered_map<int, AyanamshaModelEntry>::const_iterator it =
-        models.find(model_id);
-    if (it == models.end() || !it->second.eval) return false;
-    *out = it->second;
+    const AyanamshaModels& models = ayanamsha_models();
+    const auto it = models.find(model_id);
+    if (it == models.end() || !it->second.model.eval) return false;
+    *out = it->second.model;
     return true;
 }
 
@@ -390,6 +437,35 @@ Status eval_ayanamsha_model(
 }
 
 namespace internal {
+
+Status add_owned_reference_epoch_ayanamsha_model(
+    int model_id, SplitJulianDate reference_jd_tt, double mean_offset_rad,
+    AyanamshaModelEntry* out_identity, std::shared_ptr<const void>* out_keepalive
+) noexcept {
+    SplitJulianDate normalized_epoch;
+    if (model_id < TAIYIN_SIDEREAL_AYANAMSHA_CUSTOM_START
+        || !std::isfinite(mean_offset_rad)
+        || !normalize_split_julian_date(
+            reference_jd_tt.day_number, reference_jd_tt.day_fraction, &normalized_epoch)) {
+        return TAIYIN_ERROR_INVALID_ARGUMENT;
+    }
+    try {
+        std::lock_guard<std::mutex> lock(ayanamsha_model_mutex());
+        auto& models = ayanamsha_models();
+        if (models.find(model_id) != models.end()) return TAIYIN_ERROR_INVALID_ARGUMENT;
+        auto definition = std::make_shared<const ReferenceEpochAyanamshaData>(
+            ReferenceEpochAyanamshaData{normalized_epoch, normalize_radians(mean_offset_rad), -1});
+        const AyanamshaModelEntry model(model_id, &eval_reference_epoch_ayanamsha, -1, definition.get());
+        models.emplace(model_id, RegisteredAyanamsha{model, definition});
+        if (out_identity) *out_identity = model;
+        if (out_keepalive) *out_keepalive = definition;
+        return TAIYIN_STATUS_OK;
+    } catch (const std::bad_alloc&) {
+        return TAIYIN_ERROR_OUT_OF_MEMORY;
+    } catch (...) {
+        return TAIYIN_ERROR_INTERNAL;
+    }
+}
 
 uint32_t ayanamsha_evaluation_flags(uint32_t native_position_flags) noexcept {
     return native_position_flags & kAyanamshaCorrectionFlags;

@@ -29,11 +29,20 @@ The `ayanamsha_id` argument currently accepts:
 - Krishnamurti
 - Galactic Center 0 Sagittarius, anchored to built-in Sgr A* astrometry
 - True Chitra, anchored to built-in Spica astrometry
+- True Revati (28), placing ζ Piscium A at ecliptic longitude 359°50′
+- True Pushya (29), placing δ Cancri at ecliptic longitude 106°
+- True Mula (35), placing λ Scorpii at ecliptic longitude 240°
 
 Reference-epoch models retain their historical reference precession model.
 Star-anchored models propagate their built-in ICRF astrometry through the
 normal fixed-star position pipeline and do not depend on a caller-installed
 star catalog.
+
+The Revati, Pushya, and Mula definitions follow the
+[Swiss Ephemeris conventions](https://www.astro.com/swisseph/swisseph.htm).
+They use Taiyin's Gaia DR3 (Revati, Pushya) and Hipparcos (Mula) astrometry at
+their catalog epochs, so offsets can differ slightly from Swiss Ephemeris.
+These are opt-in conventions; the default does not change.
 
 ## Precession Policy Flags
 
@@ -50,6 +59,28 @@ high-word flags override that default:
 No policy mutates process-global precession configuration.
 
 ## Custom Models
+
+For a model defined by an epoch and an offset, register the values directly:
+
+```cpp
+const int model_id = 10000;
+const auto status = taiyin::astrology::add_reference_epoch_ayanamsha_model(
+    model_id, taiyin::SplitJulianDate(2451545, 0.0), taiyin::deg_to_rad(23.75));
+```
+
+The inputs are copied. The epoch is **TT**, and the offset is the **mean**
+tropical-minus-sidereal longitude at that epoch, in radians. Away from the
+anchor, the calculation context supplies the precession model. This does not
+select a fixed output plane: the registered model ID can be used like a built-in
+ID for ayanamsha queries, sidereal positions, and traditional sidereal cusps.
+As usual, request `NONUT` to read the mean offset from `calc_ayanamsha_tt()`.
+
+In C, use `taiyin_register_reference_epoch_ayanamsha_model()` with a split TT
+date. Pass `NULL` if an ownership token is not needed, or retain the returned
+token for `taiyin_unregister_ayanamsha_model_with_token()`. Registration and
+removal are setup-time changes and must not overlap calculations.
+
+For other conventions, a callback can supply the ayanamsha directly.
 
 Custom IDs start at `TAIYIN_SIDEREAL_AYANAMSHA_CUSTOM_START`. Register an
 `AyanamshaModelEntry` with `add_ayanamsha_model()`. Built-in and already
@@ -68,10 +99,6 @@ Evaluators return a `Status`, and successful finite results are normalized to
 context's selected precession model even under
 `TAIYIN_SIDEREAL_USE_REFERENCE_PRECESSION`. A nonnegative value must identify
 an already registered precession model.
-
-The registry is a low-level extension point. A typed convenience object for a
-user-supplied reference epoch and offset can be layered over it later without
-introducing global mutable sidereal state.
 
 ## Position APIs
 

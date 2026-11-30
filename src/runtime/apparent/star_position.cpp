@@ -1058,8 +1058,8 @@ Status calc_builtin_star_position_tt(
 ) noexcept {
     clear_out(out);
     if (!context || !out || !split_julian_date_is_finite(jd_tt)
-        || !std::isfinite(astrometry.ra_j2000_rad)
-        || !std::isfinite(astrometry.dec_j2000_rad)
+        || !std::isfinite(astrometry.ra_icrf_rad)
+        || !std::isfinite(astrometry.dec_icrf_rad)
         || !std::isfinite(astrometry.pm_ra_mas_per_year)
         || !std::isfinite(astrometry.pm_dec_mas_per_year)
         || !std::isfinite(astrometry.parallax_mas)
@@ -1080,14 +1080,14 @@ Status calc_builtin_star_position_tt(
         ? TAIYIN_AU_PER_PARALLAX_MAS / astrometry.parallax_mas
         : 1.0e9;
     const Vector3 direction = spherical_to_cartesian(
-        astrometry.ra_j2000_rad, astrometry.dec_j2000_rad, 1.0);
+        astrometry.ra_icrf_rad, astrometry.dec_icrf_rad, 1.0);
     const Vector3 e_alpha = {
-        -std::sin(astrometry.ra_j2000_rad), std::cos(astrometry.ra_j2000_rad), 0.0
+        -std::sin(astrometry.ra_icrf_rad), std::cos(astrometry.ra_icrf_rad), 0.0
     };
     const Vector3 e_delta = {
-        -std::sin(astrometry.dec_j2000_rad) * std::cos(astrometry.ra_j2000_rad),
-        -std::sin(astrometry.dec_j2000_rad) * std::sin(astrometry.ra_j2000_rad),
-        std::cos(astrometry.dec_j2000_rad)
+        -std::sin(astrometry.dec_icrf_rad) * std::cos(astrometry.ra_icrf_rad),
+        -std::sin(astrometry.dec_icrf_rad) * std::sin(astrometry.ra_icrf_rad),
+        std::cos(astrometry.dec_icrf_rad)
     };
     const double radial_velocity_au_per_day = astrometry.radial_velocity_km_per_second
         * TAIYIN_KM_PER_S_TO_AU_PER_DAY;

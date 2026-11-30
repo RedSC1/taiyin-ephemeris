@@ -22,6 +22,9 @@ enum SiderealAyanamshaId {
     // user star catalog.
     TAIYIN_SIDEREAL_AYANAMSHA_GALACTIC_CENTER_0_SAGITTARIUS = 17,
     TAIYIN_SIDEREAL_AYANAMSHA_TRUE_CHITRA = 27,
+    TAIYIN_SIDEREAL_AYANAMSHA_TRUE_REVATI = 28,
+    TAIYIN_SIDEREAL_AYANAMSHA_TRUE_PUSHYA = 29,
+    TAIYIN_SIDEREAL_AYANAMSHA_TRUE_MULA = 35,
 };
 
 constexpr int TAIYIN_SIDEREAL_AYANAMSHA_CUSTOM_START = 10000;
@@ -108,8 +111,8 @@ struct AyanamshaModelEntry {
     // Used only by TAIYIN_SIDEREAL_USE_REFERENCE_PRECESSION. A negative value
     // keeps the precession model selected by NativeCalcContext.
     int reference_precession_model_id;
-    // The registry does not own this pointer. It may be read concurrently and
-    // must remain valid until this model is removed.
+    // Callback registrants own their data, which may be read concurrently and
+    // must remain valid until removal. find_ayanamsha_model() returns borrowed data.
     const void* model_data;
 
     AyanamshaModelEntry() noexcept;
@@ -167,6 +170,12 @@ struct SiderealCoordinates {
 // Custom model IDs must be at least TAIYIN_SIDEREAL_AYANAMSHA_CUSTOM_START.
 // Built-in IDs and duplicate custom IDs cannot be replaced.
 bool add_ayanamsha_model(const AyanamshaModelEntry& entry) noexcept;
+// Register a model from copied values, without a callback. The normalized
+// mean offset (tropical minus sidereal, radians) applies at reference_jd_tt.
+// Precession away from the anchor uses the calculation context's model.
+Status add_reference_epoch_ayanamsha_model(
+    int model_id, SplitJulianDate reference_jd_tt, double mean_offset_rad
+) noexcept;
 // Removes one custom model. Built-in IDs cannot be removed. Registration and
 // removal are setup-time changes and must not overlap evaluation.
 bool remove_ayanamsha_model(int model_id) noexcept;

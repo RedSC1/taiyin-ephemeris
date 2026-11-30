@@ -1,5 +1,6 @@
 #include "taiyin/c/astrology.h"
 
+#include "../astrology/sidereal_internal.h"
 #include "astrology_lifecycle_internal.h"
 #include "c_api_internal.h"
 #include "taiyin/astrology/houses.h"
@@ -24,6 +25,8 @@ struct CAyanamshaBridge {
     taiyin_ayanamsha_evaluator_fn evaluator;
     void* user_data;
     uint64_t registration_token;
+    taiyin::astrology::AyanamshaModelEntry identity;
+    std::shared_ptr<const void> owned_definition;
 };
 
 struct CHouseBridge {
@@ -193,6 +196,63 @@ taiyin::astrology::HouseResult to_cpp_house(
     return out;
 }
 
+void copy_house_position(
+    const taiyin::astrology::HousePositionResult& source,
+    taiyin_house_position_result* out
+) noexcept {
+    out->house_number = source.house_number;
+    out->fraction = source.fraction;
+    out->continuous_house_position = source.continuous_house_position;
+}
+
+template <typename CalcFn>
+taiyin_call_result calc_sidereal_houses_result(
+    const taiyin_context* context,
+    const taiyin_split_julian_date* jd,
+    int32_t house_system_id,
+    int32_t ayanamsha_id,
+    uint64_t flags,
+    taiyin_house_result* out,
+    CalcFn calc
+) noexcept {
+    if (!context || !taiyin_c_internal::valid_split_jd(jd)
+        || !taiyin_c_internal::valid_struct(out)) {
+        return taiyin_c_internal::pack_call_result(taiyin_c_internal::invalid_argument());
+    }
+    taiyin_c_internal::TrackedCalcContext tracked(context->value);
+    taiyin::astrology::HouseResult cpp_out;
+    const taiyin::Status status = calc(
+        &tracked.value, taiyin_c_internal::to_cpp_split_jd(*jd),
+        house_system_id, ayanamsha_id, flags, &cpp_out);
+    if (status == taiyin::TAIYIN_STATUS_OK) copy_house(cpp_out, out);
+    return taiyin_c_internal::pack_call_result(status, tracked.flags);
+}
+
+template <typename CalcFn>
+taiyin_call_result calc_geometric_house_position(
+    const taiyin_context* context,
+    const taiyin_split_julian_date* jd,
+    int32_t house_system_id,
+    double ecliptic_longitude_rad,
+    double ecliptic_latitude_rad,
+    uint32_t options,
+    taiyin_house_position_result* out,
+    CalcFn calc
+) noexcept {
+    if (!context || !taiyin_c_internal::valid_split_jd(jd)
+        || !taiyin_c_internal::valid_struct(out)) {
+        return taiyin_c_internal::pack_call_result(taiyin_c_internal::invalid_argument());
+    }
+    taiyin_c_internal::TrackedCalcContext tracked(context->value);
+    taiyin::astrology::HousePositionResult cpp_out;
+    uint32_t result_flags = 0;
+    const taiyin::Status status = calc(
+        &tracked.value, taiyin_c_internal::to_cpp_split_jd(*jd), house_system_id,
+        ecliptic_longitude_rad, ecliptic_latitude_rad, options, &cpp_out, &result_flags);
+    if (status == taiyin::TAIYIN_STATUS_OK) copy_house_position(cpp_out, out);
+    return taiyin_c_internal::pack_call_result(status, tracked.flags | result_flags);
+}
+
 void copy_node(
     const taiyin::astrology::LunarNodePosition& source,
     taiyin_lunar_node_position* out
@@ -262,7 +322,7 @@ void clear_c_ayanamsha_models_locked() noexcept {
             // unsafe to remove the current same-ID model and safe to release
             // this now-detached bridge.
             taiyin::astrology::remove_ayanamsha_model_if_matches(
-                it->first, &c_ayanamsha_bridge, it->second.get());
+                it->first, it->second->identity.eval, it->second->identity.model_data);
             it = g_c_ayanamsha_models.erase(it);
         }
     } catch (...) {
@@ -307,16 +367,14 @@ bool clear_c_house_system_models_locked() noexcept {
 
 namespace {
 
-taiyin_status register_ayanamsha_model_impl(
+template <typename Register>
+taiyin_status register_c_ayanamsha_model(
     int32_t model_id,
-    taiyin_ayanamsha_evaluator_fn evaluator,
-    int32_t reference_precession_model_id,
-    void* user_data,
-    uint64_t* out_registration_token
+    uint64_t* out_registration_token,
+    const Register& register_model
 ) {
     if (out_registration_token) *out_registration_token = 0;
-    if (model_id < taiyin::astrology::TAIYIN_SIDEREAL_AYANAMSHA_CUSTOM_START
-        || !evaluator) {
+    if (model_id < taiyin::astrology::TAIYIN_SIDEREAL_AYANAMSHA_CUSTOM_START) {
         return taiyin_c_internal::invalid_argument();
     }
     try {
@@ -326,19 +384,17 @@ taiyin_status register_ayanamsha_model_impl(
         if (g_c_ayanamsha_models.find(model_id) != g_c_ayanamsha_models.end()) {
             return TAIYIN_ERROR_INVALID_ARGUMENT;
         }
-        std::unique_ptr<CAyanamshaBridge> bridge(new CAyanamshaBridge{
-            evaluator, user_data, next_c_model_registration_token()});
+        std::unique_ptr<CAyanamshaBridge> bridge(new CAyanamshaBridge{});
+        bridge->registration_token = next_c_model_registration_token();
         const std::pair<
             std::unordered_map<int, std::unique_ptr<CAyanamshaBridge>>::iterator,
             bool> inserted = g_c_ayanamsha_models.emplace(
                 model_id, std::move(bridge));
         if (!inserted.second) return TAIYIN_ERROR_INVALID_ARGUMENT;
-        const taiyin::astrology::AyanamshaModelEntry entry(
-            model_id, &c_ayanamsha_bridge, reference_precession_model_id,
-            inserted.first->second.get());
-        if (!taiyin::astrology::add_ayanamsha_model(entry)) {
+        const taiyin_status status = register_model(*inserted.first->second);
+        if (status != TAIYIN_STATUS_OK) {
             g_c_ayanamsha_models.erase(inserted.first);
-            return TAIYIN_ERROR_INVALID_ARGUMENT;
+            return status;
         }
         if (out_registration_token) {
             *out_registration_token = inserted.first->second->registration_token;
@@ -349,6 +405,28 @@ taiyin_status register_ayanamsha_model_impl(
     } catch (...) {
         return TAIYIN_ERROR_INTERNAL;
     }
+}
+
+taiyin_status register_ayanamsha_model_impl(
+    int32_t model_id,
+    taiyin_ayanamsha_evaluator_fn evaluator,
+    int32_t reference_precession_model_id,
+    void* user_data,
+    uint64_t* out_registration_token
+) {
+    if (!evaluator) {
+        if (out_registration_token) *out_registration_token = 0;
+        return TAIYIN_ERROR_INVALID_ARGUMENT;
+    }
+    return register_c_ayanamsha_model(model_id, out_registration_token,
+        [&](CAyanamshaBridge& bridge) -> taiyin_status {
+            bridge.evaluator = evaluator;
+            bridge.user_data = user_data;
+            bridge.identity = taiyin::astrology::AyanamshaModelEntry(
+                model_id, &c_ayanamsha_bridge, reference_precession_model_id, &bridge);
+            return taiyin::astrology::add_ayanamsha_model(bridge.identity)
+                ? TAIYIN_STATUS_OK : TAIYIN_ERROR_INVALID_ARGUMENT;
+        });
 }
 
 taiyin_status register_house_system_model_impl(
@@ -417,7 +495,7 @@ taiyin_status unregister_ayanamsha_model_impl(
             return TAIYIN_ERROR_INVALID_ARGUMENT;
         }
         const bool removed = taiyin::astrology::remove_ayanamsha_model_if_matches(
-            model_id, &c_ayanamsha_bridge, it->second.get());
+            model_id, it->second->identity.eval, it->second->identity.model_data);
         g_c_ayanamsha_models.erase(it);
         return removed ? TAIYIN_STATUS_OK : TAIYIN_ERROR_INVALID_ARGUMENT;
     } catch (...) {
@@ -732,6 +810,22 @@ taiyin_call_result TAIYIN_C_CALL taiyin_calc_houses_tt(
     return taiyin_c_internal::pack_call_result(status, tracked.flags);
 }
 
+taiyin_call_result TAIYIN_C_CALL taiyin_calc_sidereal_houses_ut(
+    const taiyin_context* context, const taiyin_split_julian_date* jd_ut,
+    int32_t house_system_id, int32_t ayanamsha_id, uint64_t flags, taiyin_house_result* out
+) {
+    return calc_sidereal_houses_result(context, jd_ut, house_system_id,
+        ayanamsha_id, flags, out, &taiyin::astrology::calc_sidereal_houses_ut);
+}
+
+taiyin_call_result TAIYIN_C_CALL taiyin_calc_sidereal_houses_tt(
+    const taiyin_context* context, const taiyin_split_julian_date* jd_tt,
+    int32_t house_system_id, int32_t ayanamsha_id, uint64_t flags, taiyin_house_result* out
+) {
+    return calc_sidereal_houses_result(context, jd_tt, house_system_id,
+        ayanamsha_id, flags, out, &taiyin::astrology::calc_sidereal_houses_tt);
+}
+
 taiyin_call_result TAIYIN_C_CALL taiyin_calc_house_position_from_longitude(
     const taiyin_house_result* houses, double ecliptic_longitude_rad,
     taiyin_house_position_result* out
@@ -745,12 +839,45 @@ taiyin_call_result TAIYIN_C_CALL taiyin_calc_house_position_from_longitude(
     const taiyin::Status status =
         taiyin::astrology::calc_house_position_from_longitude(
             &cpp_houses, ecliptic_longitude_rad, &cpp_out);
-    if (status == taiyin::TAIYIN_STATUS_OK) {
-        out->house_number = cpp_out.house_number;
-        out->fraction = cpp_out.fraction;
-        out->continuous_house_position = cpp_out.continuous_house_position;
-    }
+    if (status == taiyin::TAIYIN_STATUS_OK) copy_house_position(cpp_out, out);
     return taiyin_c_internal::pack_call_result(status);
+}
+
+taiyin_call_result TAIYIN_C_CALL taiyin_calc_house_position_from_ecliptic(
+    double armc_rad, double observer_latitude_rad, double true_obliquity_rad,
+    int32_t house_system_id, double ecliptic_longitude_rad,
+    double ecliptic_latitude_rad, uint32_t options, taiyin_house_position_result* out
+) {
+    if (!taiyin_c_internal::valid_struct(out)) {
+        return taiyin_c_internal::pack_call_result(taiyin_c_internal::invalid_argument());
+    }
+    taiyin::astrology::HousePositionResult cpp_out;
+    uint32_t result_flags = 0;
+    const taiyin::Status status = taiyin::astrology::calc_house_position_from_ecliptic(
+        armc_rad, observer_latitude_rad, true_obliquity_rad, house_system_id,
+        ecliptic_longitude_rad, ecliptic_latitude_rad, options, &cpp_out, &result_flags);
+    if (status == taiyin::TAIYIN_STATUS_OK) copy_house_position(cpp_out, out);
+    return taiyin_c_internal::pack_call_result(status, result_flags);
+}
+
+taiyin_call_result TAIYIN_C_CALL taiyin_calc_house_position_geometric_ut(
+    const taiyin_context* context, const taiyin_split_julian_date* jd_ut,
+    int32_t house_system_id, double ecliptic_longitude_rad,
+    double ecliptic_latitude_rad, uint32_t options, taiyin_house_position_result* out
+) {
+    return calc_geometric_house_position(
+        context, jd_ut, house_system_id, ecliptic_longitude_rad, ecliptic_latitude_rad,
+        options, out, &taiyin::astrology::calc_house_position_geometric_ut);
+}
+
+taiyin_call_result TAIYIN_C_CALL taiyin_calc_house_position_geometric_tt(
+    const taiyin_context* context, const taiyin_split_julian_date* jd_tt,
+    int32_t house_system_id, double ecliptic_longitude_rad,
+    double ecliptic_latitude_rad, uint32_t options, taiyin_house_position_result* out
+) {
+    return calc_geometric_house_position(
+        context, jd_tt, house_system_id, ecliptic_longitude_rad, ecliptic_latitude_rad,
+        options, out, &taiyin::astrology::calc_house_position_geometric_tt);
 }
 
 taiyin_bool TAIYIN_C_CALL taiyin_has_house_system_model(int32_t model_id) {
@@ -773,6 +900,22 @@ taiyin_call_result TAIYIN_C_CALL taiyin_register_ayanamsha_model(
 ) {
     return taiyin_c_internal::pack_call_result(register_ayanamsha_model_impl(
         model_id, evaluator, reference_precession_model_id, user_data, nullptr));
+}
+
+taiyin_call_result TAIYIN_C_CALL taiyin_register_reference_epoch_ayanamsha_model(
+    int32_t model_id, const taiyin_split_julian_date* reference_jd_tt,
+    double mean_offset_rad, uint64_t* out_registration_token
+) {
+    if (out_registration_token) *out_registration_token = 0;
+    if (!taiyin_c_internal::valid_split_jd(reference_jd_tt) || !std::isfinite(mean_offset_rad)) {
+        return taiyin_c_internal::pack_call_result(TAIYIN_ERROR_INVALID_ARGUMENT);
+    }
+    const auto epoch = taiyin_c_internal::to_cpp_split_jd(*reference_jd_tt);
+    return taiyin_c_internal::pack_call_result(register_c_ayanamsha_model(
+        model_id, out_registration_token, [&](CAyanamshaBridge& bridge) -> taiyin_status {
+            return taiyin::astrology::internal::add_owned_reference_epoch_ayanamsha_model(
+                model_id, epoch, mean_offset_rad, &bridge.identity, &bridge.owned_definition);
+        }));
 }
 
 taiyin_call_result TAIYIN_C_CALL taiyin_register_house_system_model(

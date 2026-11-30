@@ -224,9 +224,11 @@ Low-level kernels such as `calc_apparent_batch` still use explicit-parameter sig
 
 The optional astrology extension now exposes ASC, MC, ARMC, Vertex, East
 Point, a pure ARMC geometry entry point, a custom house-system registry, and
-ten typed house systems. This is intentionally not part of the core astronomy
-runtime. Cusp/angle speeds, fractional house-position queries, Gauquelin
-sectors, and the remaining school-specific house variants are not implemented.
+fourteen typed house systems. This is intentionally not part of the core astronomy
+runtime. Cusp/angle speeds and longitude-only fractional placement are
+available; geometric placement currently supports Placidus, Koch, Campanus,
+Regiomontanus, Alcabitius, Polich/Page, and Meridian, plus Morinus on its
+equatorial grid. Gauquelin sectors and more house variants remain open.
 
 ### Phenomena API
 
@@ -256,13 +258,13 @@ incomplete or belong in a separate compatibility/extension package:
 Swiss-shaped C API / Python API, global state, error strings, file-path semantics
 exact Swiss flag interactions for TRUEPOS/NOABERR/NOGDEFL/TOPOCTR/HELCTR/BARYCTR/SIDEREAL
 Swiss body IDs, fixed-star names/aliases, asteroid file conventions, and hypothetical bodies
-the optional astrology extension provides ten typed house systems, mean and true lunar
+the astrology extension provides fourteen typed house systems, mean and true lunar
 nodes, Delaunay-mean and osculating lunar apogees, and a small typed sidereal
-baseline (Fagan/Bradley, Lahiri, Raman, Krishnamurti, true Chitra/Spica, and
-true Galactic-Center 0 Sagittarius). A native custom ayanamsha registry is
-available, but the extension does not provide the complete catalog of named
-compatibility modes, natural/interpolated Lilith, lots, or other
-school-specific synthetic points
+baseline (Fagan/Bradley, Lahiri, Raman, Krishnamurti, True Chitra, True Revati,
+True Pushya, True Mula, and Galactic Center 0 Sagittarius). A native custom
+ayanamsha registry is available, but the extension does not provide the
+complete catalog of named compatibility modes, natural/interpolated Lilith,
+lots, or other school-specific synthetic points
 artificial-sky components, crescent-specific lunar first-visibility, and broader limiting-magnitude profiles; point-source heliacal event searches are available
 complete lunar occultation region/path products, local rise/set intervals during occultation, and Swiss-style attr[] fields
 complete eclipse/occultation attr-style output and all Swiss local circumstance fields
@@ -296,7 +298,7 @@ more complete observed UTC/EOP/CPO external verification
 clearer horizontal/refraction convention documentation and comparisons
 broader external tables for solar, lunar, and planetary visibility
 higher-fidelity photometry and sky-brightness models
-house cusp/angle speeds, fractional house-position queries, and remaining house variants
+geometric placement for more house variants and non-traditional sidereal projections
 Engine / Store facade for multi-instance and long-running services
 ```
 

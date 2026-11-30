@@ -10,6 +10,7 @@ accepts an optional Taiyin data-root argument and otherwise tries
 | `example_observed_ut_bare_chart` | Topocentric observed positions, horizontal coordinates, and refraction | 1046 BCE-01-20 06:30 UT |
 | `example_observed_utc_eop_bare_chart` | Precise modern UTC conversion with leap seconds and EOP | 2024-01-01 12:00 UTC |
 | `example_apparent_ut_chart_table` | Geocentric apparent positions and correction/model choices | 1046 BCE-01-20 06:30 UT |
+| `example_astrology_house_chart` | UTC and observer to Moon position, tropical Placidus and Lahiri Whole Sign placement | 2024-01-01 12:00 UTC |
 | `example_eclipse_search` | Lunar/solar search, local circumstances, and route-map polygons | 2024/2025 eclipses |
 | `example_chinese_calendar_han` | Historical Chinese lunisolar conversion across the modeled Taichu reform, round trip, and solar terms | 104 BCE-01-20 UTC+08 |
 | `example_ganzhi_bce` | Four Ganzhi pillars and NaYin without the BaZi extension | 1046 BCE-01-20 06:30 UTC+08 |
@@ -23,6 +24,7 @@ cmake --build build --target \
   example_observed_ut_bare_chart \
   example_observed_utc_eop_bare_chart \
   example_apparent_ut_chart_table \
+  example_astrology_house_chart \
   example_eclipse_search \
   example_chinese_calendar_han \
   example_ganzhi_bce
