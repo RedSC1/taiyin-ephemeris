@@ -2,8 +2,8 @@
 
 [中文版 README](README_CN.md) · [Documentation](docs/index.md) · [Roadmap](ROADMAP.md)
 
-**Version 1.1.0** adds native BaZi reverse lookup and an opt-in experimental
-Wasm bridge, retaining the compatibility policy established in 1.0.0.
+**Version 1.2.0** adds traditional sidereal houses, geometric house placement,
+four house systems, and three opt-in ayanamsha presets.
 The versioned C99 API uses
 **C ABI 11**; compatible 1.x releases preserve existing C symbols, flags, and
 structure contracts. The C++ API remains implementation-facing and does not

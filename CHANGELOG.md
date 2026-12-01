@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.2.0
 
 - Add traditional sidereal house cusps, latitude-aware house placement, and
   four house systems: Equal MC, Vehlow, Sripati, and Meridian.
@@ -11,6 +11,8 @@
   mean-offset ayanamsha definitions.
 - Add a runnable UTC-to-house-chart example. Existing published house symbols
   and result structure layouts are unchanged.
+- Add the optional True Revati, True Pushya, and True Mula ayanamsha presets.
+  The default ayanamsha and C ABI 11 are unchanged.
 
 ## 1.1.0
 
