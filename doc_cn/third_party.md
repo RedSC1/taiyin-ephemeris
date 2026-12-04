@@ -3,10 +3,10 @@
 状态：当前说明
 
 Taiyin 包含项目原创代码，也使用了少量第三方源码、公开天文模型、生成数据和
-外部参考结果。本文面向用户与集成者，提供一份便于查阅的总览。具有法律效力的
-署名与再分发条款以仓库根目录的 [`NOTICE`](../NOTICE)、
-[`LICENSE`](../LICENSE)、源码内保留的声明，以及各数据产品旁的 README 或
-manifest 为准。
+外部参考结果。致谢和来源见 [`NOTICE`](../NOTICE)，项目原创部分的许可证见
+[`LICENSE`](../LICENSE)。第三方条款保留在源码、[`LICENSES/`](../LICENSES/)
+及各数据产品旁的说明中。CMake 安装和 CPack 打包默认把完整的软件声明放在
+`share/doc/taiyin/LICENSES/`。
 
 ## 软件与算法来源
 
@@ -15,6 +15,8 @@ manifest 为准。
 | ERFA / IAU SOFA | CIRS 与天体测量相关函数的精简子集 | [`src/internal/erfa_cirs_subset.cpp`](../src/internal/erfa_cirs_subset.cpp) 保留 ERFA/SOFA 声明和 BSD-3-Clause 再分发条款。 |
 | miniz | 运行时数据容器使用的 ZIP/deflate 支持 | [`src/third_party/miniz/`](../src/third_party/miniz/) 中拆分的 C 源码保留 MIT 声明；`miniz.c` 还完整保留上游 Unlicense/public-domain dedication。 |
 | Astronomy Engine | 紧凑 L1.2 木星伽利略卫星系数子集 | [`src/third_party/astronomy_engine/`](../src/third_party/astronomy_engine/) 保留改编后的系数子集和 Don Cross 的 MIT 许可证；Taiyin 自行实现状态微分与参考架集成。 |
+| toml11 | 读取紫微斗数规则资源 | v4.4.0 单头文件旁保留其 [MIT 许可原文](../ziwei_astrology/third_party/toml11/LICENSE)。 |
+| Dart ziwei_core | 随附紫微斗数默认查找表的来源 | [规则资源](../ziwei_astrology/rules/) 记录源自 0.13.0 的默认规则，并保留[原 MIT 声明](../LICENSES/ziwei-core.txt)。 |
 | 寿星天文历（sxwnl） | 归档的日月食实现、中国历法行为参考及回归 oracle | 归档源码集中在 [`legacy/sxwnl/`](../legacy/sxwnl/)，不链入生产 runtime；完整署名和上游声明收录在 [`NOTICE`](../NOTICE)。 |
 
 Taiyin 曾使用 sxwnl 的部分日食和月食几何。这些移植以及固定路线/oracle
@@ -46,10 +48,10 @@ planetary perturbations*, Astronomy & Astrophysics 404 (2003), 735–742。
 DOI：`10.1051/0004-6361:20030529`。
 
 35,901 项候选池由公开的 `ELP_MAIN.S1`–`S3` 和 `ELP_PERT.S1`–`S3` 六个
-文件按 DE405 模式转换得到。准确的转换输入校验和、来源 revision 和处理链保留在
-私有维护 provenance 记录中；这六个完整上游系数文件不随 Taiyin 分发。读取 JPL
-BSP 的再生成与验证工具会选用 NumPy、jplephem、PyERFA 等 Python 包；它们不是
-运行时依赖，也不属于公开源码快照。
+文件按 DE405 模式转换得到。行星和月球表各自的输入、校验和及转换方式见
+[系数来源记录（英文）](../docs/ephemeris_provenance.md)。完整的上游发行包
+不随 Taiyin 分发。读取 JPL BSP 的再生成与验证工具会选用 NumPy、jplephem、
+PyERFA 等 Python 包；它们不是运行时依赖，也不属于公开源码快照。
 
 ## 随包提供和可选的数据
 
@@ -59,6 +61,7 @@ BSP 的再生成与验证工具会选用 NumPy、jplephem、PyERFA 等 Python �
 | Kepler/TKC1 小天体包 | NASA/JPL Small-Body Database Query API | [`data/kepler/sbdb/manifest.json`](../data/kepler/sbdb/manifest.json) |
 | TSC1 恒星表 | Gaia DR3、ESA Hipparcos、Yale Bright Star Catalogue/BSC5、项目维护的特殊方向，以及 Stellarium sky-cultures 的中国星官/西方星座连线选星和名称（CC BY-SA） | [`tsc1_v1_known_limitations.md`](tsc1_v1_known_limitations.md) 说明来源优先级和记录数量；[`data/stars/catalogs/lite/required_stars.json`](../data/stars/catalogs/lite/required_stars.json) 固定 Stellarium 来源 revision。 |
 | TLL1 月缘表 | ISAS/JAXA SELENE Data Archive 发布的 SELENE（Kaguya）LALT 全球地形 | [`data/lunar-limb/README.md`](../data/lunar-limb/README.md) 记录源产品、致谢要求、生成方法和校验和。 |
+| 内置地球定向数据 | ΔT 控制点来自 IERS 20 C04 与公开的 TAI−UTC 历史表；另内置 USNO 的 IERS 快速服务／预报中心发布的 `finals2000A.all` 压缩快照 | [`NOTICE`](../NOTICE) 分别记录两套来源。 |
 
 OPM2、TKC1、TSC1 和 TLL1 是 Taiyin 的运行时格式。把外部数据转换为这些
 格式不会替代原数据提供方的条款。再分发数据包时，应同时保留相邻的 README

@@ -478,8 +478,23 @@ install(
     FILES_MATCHING PATTERN "*.h"
 )
 install(
-    FILES LICENSE NOTICE
+    FILES LICENSE NOTICE docs/ephemeris_provenance.md
     DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/doc/taiyin
+)
+set(taiyin_license_install_dir "${CMAKE_INSTALL_DATAROOTDIR}/doc/taiyin/LICENSES")
+install(
+    FILES LICENSES/erfa.txt LICENSES/miniz.txt LICENSES/ziwei-core.txt
+    DESTINATION "${taiyin_license_install_dir}"
+)
+install(
+    FILES src/third_party/astronomy_engine/LICENSE
+    DESTINATION "${taiyin_license_install_dir}"
+    RENAME astronomy-engine.txt
+)
+install(
+    FILES ziwei_astrology/third_party/toml11/LICENSE
+    DESTINATION "${taiyin_license_install_dir}"
+    RENAME toml11.txt
 )
 
 set(CPACK_PACKAGE_NAME "taiyin")

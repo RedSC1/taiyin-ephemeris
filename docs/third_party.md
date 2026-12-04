@@ -4,10 +4,12 @@ Status: Current
 
 Taiyin combines original project code with third-party source, published
 astronomical models, generated datasets, and external reference results. This
-page is a practical overview for users and integrators. The authoritative
-attribution and redistribution terms are in the
-root [`NOTICE`](../NOTICE), [`LICENSE`](../LICENSE), retained source headers,
-and the README or manifest stored beside each data product.
+page is a practical overview for users and integrators. See
+[`NOTICE`](../NOTICE) for acknowledgments and [`LICENSE`](../LICENSE) for
+Taiyin's original work. Third-party terms are retained in the source files,
+[`LICENSES/`](../LICENSES/), and the documentation beside each data product.
+CMake installations and CPack archives put the full software notices in
+`share/doc/taiyin/LICENSES/` by default.
 
 ## Software and algorithm sources
 
@@ -16,6 +18,8 @@ and the README or manifest stored beside each data product.
 | ERFA / IAU SOFA | A focused subset of CIRS and astrometry routines | [`src/internal/erfa_cirs_subset.cpp`](../src/internal/erfa_cirs_subset.cpp) retains the ERFA/SOFA notices and BSD-3-Clause redistribution terms. |
 | miniz | ZIP/deflate support used by runtime data containers | The split C sources in [`src/third_party/miniz/`](../src/third_party/miniz/) retain MIT notices; `miniz.c` also retains the complete upstream Unlicense/public-domain dedication. |
 | Astronomy Engine | Compact L1.2 Galilean-moon coefficient subset | [`src/third_party/astronomy_engine/`](../src/third_party/astronomy_engine/) retains the adapted subset and Don Cross's MIT license. Taiyin supplies its own differentiated state evaluation and frame integration. |
+| toml11 | Parser for Ziwei rule resources | The bundled v4.4.0 header has its [MIT license](../ziwei_astrology/third_party/toml11/LICENSE) alongside it. |
+| Dart ziwei_core | Source of the bundled default Ziwei lookup tables | The [rule resources](../ziwei_astrology/rules/) credit the 0.13.0 defaults; the [original MIT notice](../LICENSES/ziwei-core.txt) is retained. |
 | Shouxing Astronomical Calendar (sxwnl) | Archived eclipse implementations, Chinese-calendar behavior references, and regression oracles | Archived source is isolated under [`legacy/sxwnl/`](../legacy/sxwnl/) and is not linked into the production runtime. Full attribution and the upstream source statement are retained in [`NOTICE`](../NOTICE). |
 
 Taiyin previously adapted selected sxwnl solar- and lunar-eclipse geometry.
@@ -54,12 +58,13 @@ perturbations*, Astronomy & Astrophysics 404 (2003), 735–742,
 doi:10.1051/0004-6361:20030529.
 
 The 35,901-term candidate pool was converted in DE405 mode from the published
-`ELP_MAIN.S1`–`S3` and `ELP_PERT.S1`–`S3` files. The exact converted-input
-checksum, source revision, and transformation chain are retained in the
-private maintainer provenance record; the six complete upstream coefficient
-files are not bundled with Taiyin. Regeneration and validation tooling that
-reads JPL BSP files uses optional Python packages such as NumPy, jplephem, and
-PyERFA; none is a runtime dependency or part of the public source snapshot.
+`ELP_MAIN.S1`–`S3` and `ELP_PERT.S1`–`S3` files. See the
+[coefficient provenance record](ephemeris_provenance.md) for the input
+identities, checksums, and transformations for both the lunar and planetary
+tables. The complete upstream packages are not bundled. Regeneration and
+validation tooling that reads JPL BSP files uses optional Python packages
+such as NumPy, jplephem, and PyERFA; none is a runtime dependency or part of
+the public source snapshot.
 
 ## Packaged and optional data
 
@@ -69,6 +74,7 @@ PyERFA; none is a runtime dependency or part of the public source snapshot.
 | Kepler/TKC1 small-body packs | NASA/JPL Small-Body Database Query API | [`data/kepler/sbdb/manifest.json`](../data/kepler/sbdb/manifest.json) |
 | TSC1 star catalogs | Gaia DR3, ESA Hipparcos, Yale Bright Star Catalogue/BSC5, project-maintained special directions, and the Stellarium sky-cultures Chinese/western line-star selection and names (CC BY-SA) | [`tsc1_v1_known_limitations.md`](tsc1_v1_known_limitations.md) describes the source priority and record counts; [`data/stars/catalogs/lite/required_stars.json`](../data/stars/catalogs/lite/required_stars.json) pins the Stellarium source revision. |
 | TLL1 lunar-limb table | SELENE (Kaguya) LALT global topography from the SELENE Data Archive at ISAS/JAXA | [`data/lunar-limb/README.md`](../data/lunar-limb/README.md) contains the source product, requested acknowledgment, generation method, and checksum. |
+| Embedded Earth-orientation data | IERS 20 C04 and published TAI−UTC history for built-in ΔT control points; IERS Rapid Service/Prediction Center at USNO for the separate compressed `finals2000A.all` snapshot | [`NOTICE`](../NOTICE) records both sources. |
 
 OPM2, TKC1, TSC1, and TLL1 are Taiyin runtime formats. Converting source data
 into one of these formats does not replace the source provider's terms. When a
