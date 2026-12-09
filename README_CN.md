@@ -9,7 +9,7 @@
 语言绑定：[Python](https://github.com/RedSC1/py-ephemeris) ·
 [Dart](https://github.com/RedSC1/dart-ephemeris) ·
 [JavaScript / WebAssembly](https://github.com/RedSC1/js-ephemeris)。
-代码许可证：[MPL-2.0](LICENSE)。
+原创代码许可证：[Apache-2.0](LICENSE)。
 
 ## 快速开始
 
@@ -59,13 +59,14 @@ Moon         165.09890     9.39892    56.44370   -21.20311      -21.20311    0.0
 | 数据源 | 覆盖和用途 |
 | --- | --- |
 | DE442 来源 OPM2 | C++ 仓库自带，约 **1550–2650 年**；和随附的 DE441 产品重叠时，AUTO 默认优先用它。 |
-| DE441 来源 OPM2 | 仓库自带 **1800–2400 年**的数据；[全量数据包](doc_cn/ephemeris_data_packages.md)另行下载，覆盖约 **30,370 年**（ZIP 约 85.3 MiB）。 |
+| DE441 来源 OPM2 | 仓库自带 **1800–2400 年**的数据；[全量数据包](doc_cn/ephemeris_data_packages.md#全量-de441-下载)另行下载，覆盖约 **30,370 年**（ZIP 约 85.3 MiB）。 |
 | JPL BSP/SPK | 自行加载，支持的天体和时段取决于文件。 |
 | 内置半解析星历 | 不用额外文件。主要天体约覆盖天文年份 **−6000 至 +10000**，精度不及数值星历；卫星模型有各自更窄的覆盖区间。 |
 
-典型主天体 OPM2 相对于源 DE441 或 DE442 的还原差异约为 **0.001 角秒**。
-这是压缩误差，不是最终观测位置的精度。分天体的实测结果和加载方式见
-[星历数据包](doc_cn/ephemeris_data_packages.md)，无文件时的精度见
+随附的 DE442 主天体文件合计约 **3.59 MB**。对比原始 DE442，采样得到的地心
+几何方向最大误差为 **0.368 毫角秒**，视方向最大误差为 **0.364 毫角秒**，均小于
+0.0004 角秒。这是压缩误差，不是最终位置的绝对精度。详见
+[DE442 分天体验证结果](doc_cn/ephemeris_data_packages.md#随附-de442-精度验证)；无文件时的精度见
 [半解析星历说明](doc_cn/semi_analytic_ephemeris.md)。
 
 ## 构建结构与可选扩展
@@ -97,6 +98,11 @@ DE431 年代的潮汐加速度补偿约定。其他限制见
 
 Copyright 2026 RedSC1.
 
-太阴原创代码和文档使用 [Mozilla Public License 2.0](LICENSE)。
-第三方代码和随仓库分发的数据继续遵守 [NOTICE](NOTICE) 及相邻来源文件中
-记录的许可证和条款。另见[第三方软件与数据说明](doc_cn/third_party.md)。
+除另有注明外，太阴原创代码和文档使用 [Apache License 2.0](LICENSE)。
+此前发布的版本仍按当时随附的许可证分发。第三方代码、改编材料和随仓库分发的数据
+保留各自的条款，详见 [NOTICE](NOTICE)、相邻的来源文件及[第三方说明](doc_cn/third_party.md)。
+
+内置月球半解析备用模型的 [ELP/MPP02 派生系数表](docs/ephemeris_provenance.md)
+与实现代码分开存放，保留上游署名及相关版权。系数表的再分发条款尚未确认，
+计划重写替换这套级数。太阴的代码许可证不授权这些上游系数；
+随包的 JPL 来源 OPM2 月球文件是另一套数据。

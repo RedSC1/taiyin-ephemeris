@@ -4,6 +4,7 @@
 #include "taiyin/internal/ephemeris_source_identity.h"
 #include "taiyin/internal/opm2.h"
 #include "taiyin/internal/opm2_catalog_discovery.h"
+#include "taiyin/physical_constants.h"
 #include "taiyin/runtime/ephemeris_engine.h"
 #include "taiyin/runtime/runtime.h"
 #include "taiyin/state.h"
@@ -12,6 +13,7 @@
 
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <iostream>
 #include <iterator>
@@ -95,6 +97,143 @@ void expect_state_near(
     expect_vector_near(actual.position_au, expected.position_au, tolerance, label, failures);
     expect_vector_near(actual.velocity_au_per_day, expected.velocity_au_per_day, tolerance, label, failures);
     expect_vector_near(actual.acceleration_au_per_day2, expected.acceleration_au_per_day2, tolerance, label, failures);
+}
+
+void put_le(std::vector<uint8_t>& bytes, size_t offset, uint64_t value, size_t width) {
+    for (size_t i = 0; i < width; ++i) {
+        bytes[offset + i] = static_cast<uint8_t>(value >> (8u * i));
+    }
+}
+
+void put_f64(std::vector<uint8_t>& bytes, size_t offset, double value) {
+    uint64_t bits = 0;
+    std::memcpy(&bits, &value, sizeof(bits));
+    put_le(bytes, offset, bits, sizeof(bits));
+}
+
+void test_opm2_degree_128(bool lunar, int* failures) {
+    using namespace taiyin;
+    using namespace taiyin::internal;
+    const size_t count = 129;
+    const size_t total_coeffs = OPM2_AXIS_COUNT * count;
+    const double start = 2451545.0;
+    const double period = 4.0;
+
+    // One segment, no padding, and only T_128 nonzero on each axis.
+    std::vector<uint8_t> ephe(48);
+    put_le(ephe, 0, lunar ? TAIYIN_BODY_MOON : TAIYIN_BODY_SUN, 4);
+    put_le(ephe, 4, lunar ? TAIYIN_BODY_EARTH : TAIYIN_BODY_SSB, 4);
+    put_le(ephe, 8, OPM2_FRAME_ECLIPTIC_J2000, 4);
+    put_le(ephe, 12, OPM2_TIME_SCALE_TDB, 4);
+    put_le(ephe, 16, lunar ? OPM2_MODEL_LUNAR_FIXED_COEFF_REF_V1 : OPM2_MODEL_RAW_XYZ_CHEB_V1, 4);
+    put_le(ephe, 24, OPM2_AXIS_COUNT, 4);
+    put_f64(ephe, 32, start);
+    put_f64(ephe, 40, start + period);
+
+    std::vector<uint8_t> grid(56);
+    put_le(grid, 0, lunar ? OPM2_GRID_AFFINE_FIXED_MOON : OPM2_GRID_AFFINE_FIXED_SAFE_GLOBAL, 4);
+    put_le(grid, 16, 1, 8);
+    put_f64(grid, 24, start);
+    put_f64(grid, 32, period);
+    std::vector<uint8_t> domain(24);
+    put_le(domain, 0, OPM2_DOMAIN_AFFINE_EXPANSION_DAYS, 4);
+
+    std::vector<uint8_t> quant(8 + 8 * count);
+    put_le(quant, 0, OPM2_AXIS_COUNT, 2);
+    put_le(quant, 2, count, 2);
+    put_le(quant, 4, OPM2_QNTB_SHARED_AXIS_STEPS, 4);
+    for (size_t i = 0; i < count; ++i) {
+        put_f64(quant, 8 + 8 * i, 0.5);
+    }
+
+    const size_t widths_offset = 24;
+    const size_t packed_offset = widths_offset + total_coeffs;
+    std::vector<uint8_t> residuals(packed_offset + total_coeffs);
+    put_le(residuals, 0, OPM2_AXIS_COUNT, 2);
+    put_le(residuals, 2, count, 2);
+    put_le(residuals, 4, total_coeffs, 4);
+    put_le(residuals, 8, widths_offset, 8);
+    put_le(residuals, 16, packed_offset, 8);
+    const uint8_t encoded[] = {4, 7, 12};  // zigzag(2, -4, 6)
+    const double ref[] = {3.0, 6.0, -9.0};
+    std::vector<uint8_t> model;
+    if (lunar) {
+        // Zero frame coefficients give an identity transform.
+        model.resize(32 + 8 * (12 + total_coeffs));
+        put_le(model, 0, count - 1, 2);
+        put_le(model, 2, OPM2_AXIS_COUNT, 2);
+        put_le(model, 4, OPM2_FRAME_BASIS_AFFINE_PLUS_SINCOS_PERIOD, 2);
+        put_f64(model, 8, start);
+        put_f64(model, 16, 1.0);
+        put_f64(model, 24, 1.0);
+    }
+    for (size_t i = 0; i < total_coeffs; ++i) {
+        residuals[widths_offset + i] = 8;
+    }
+    for (size_t axis = 0; axis < OPM2_AXIS_COUNT; ++axis) {
+        const size_t last = (axis + 1) * count - 1;
+        residuals[packed_offset + last] = encoded[axis];
+        if (lunar) {
+            put_f64(model, 32 + 8 * (12 + last), ref[axis]);
+        }
+    }
+
+    const uint32_t kinds[] = {
+        OPM2_SEC_EPHE, OPM2_SEC_GRID, OPM2_SEC_DOMN, OPM2_SEC_MODL, OPM2_SEC_QNTB, OPM2_SEC_RCOF};
+    const std::vector<uint8_t>* sections[] = {&ephe, &grid, &domain, &model, &quant, &residuals};
+    const size_t section_count = sizeof(kinds) / sizeof(kinds[0]);
+    std::vector<uint8_t> bytes(OPM2_HEADER_LEN + OPM2_SECTION_ENTRY_LEN * section_count);
+    std::memcpy(bytes.data(), "OPM2", 4);
+    put_le(bytes, 4, OPM2_HEADER_LEN, 2);
+    put_le(bytes, 6, OPM2_CONTAINER_VERSION, 2);
+    put_le(bytes, 12, OPM2_HEADER_LEN, 8);
+    put_le(bytes, 20, section_count, 4);
+    for (size_t i = 0; i < section_count; ++i) {
+        const size_t entry = OPM2_HEADER_LEN + i * OPM2_SECTION_ENTRY_LEN;
+        put_le(bytes, entry, kinds[i], 4);
+        put_le(bytes, entry + 4, 1, 2);
+        put_le(bytes, entry + 6, OPM2_SECTION_REQUIRED, 2);
+        put_le(bytes, entry + 8, bytes.size(), 8);
+        put_le(bytes, entry + 16, sections[i]->size(), 8);
+        bytes.insert(bytes.end(), sections[i]->begin(), sections[i]->end());
+    }
+
+    Opm2EphemerisData* data = 0;
+    if (!compile_opm2_ephemeris_data(bytes.data(), bytes.size(), &data)) {
+        expect_true(false, lunar ? "load degree-128 lunar OPM2" : "load degree-128 raw OPM2", failures);
+        return;
+    }
+
+    // tau = 1/2: T_128 = -1/2, T'_128 = 128 and T''_128 = 11008.
+    // d(tau)/d(JD) = 1/2 day^-1. Expected values do not use Clenshaw.
+    const SplitJulianDate jd = split_jd(start + 3.0);
+    const Vector3 amplitude = lunar ? Vector3{4.0, 4.0, -6.0} : Vector3{1.0, -2.0, 3.0};
+    const Vector3 expected_position = vector3_scale(amplitude, -0.5 / TAIYIN_AU_KM);
+    const Vector3 expected_velocity = vector3_scale(amplitude, 64.0 / TAIYIN_AU_KM);
+    const Vector3 expected_acceleration = vector3_scale(amplitude, 2752.0 / TAIYIN_AU_KM);
+    const double tolerance = 1.0e-14;
+    Vector3 position;
+    Vector3 velocity;
+    if (calc_opm2_position(jd, data, &position)) {
+        expect_vector_near(position, expected_position, tolerance, "T_128 position-only", failures);
+    } else {
+        expect_true(false, "evaluate T_128 position-only", failures);
+    }
+    if (calc_opm2_position_velocity(jd, data, &position, &velocity)) {
+        expect_vector_near(position, expected_position, tolerance, "T_128 position with velocity", failures);
+        expect_vector_near(velocity, expected_velocity, tolerance, "T_128 velocity", failures);
+    } else {
+        expect_true(false, "evaluate T_128 position and velocity", failures);
+    }
+    CartesianState state;
+    if (calc_opm2_state(jd, data, &state)) {
+        expect_vector_near(state.position_au, expected_position, tolerance, "T_128 state position", failures);
+        expect_vector_near(state.velocity_au_per_day, expected_velocity, tolerance, "T_128 state velocity", failures);
+        expect_vector_near(state.acceleration_au_per_day2, expected_acceleration, tolerance, "T_128 state acceleration", failures);
+    } else {
+        expect_true(false, "evaluate T_128 full state", failures);
+    }
+    opm2_ephemeris_data_destroy(data);
 }
 
 double vector_norm(const taiyin::Vector3& value) {
@@ -736,6 +875,8 @@ void test_de442_package_auto_route_preference(int* failures) {
 
 int main() {
     int failures = 0;
+    test_opm2_degree_128(false, &failures);
+    test_opm2_degree_128(true, &failures);
     test_major_body_staged_opm2(&failures);
     test_asteroid_staged_opm2(&failures);
     test_cob_staged_opm2(&failures);

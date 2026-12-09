@@ -35,11 +35,11 @@ fixture 同样保留 sxwnl 结果。
 | ELP/MPP02 月球理论 | 内置全年代月球模型的频率基底 | 运行时包含由 DE405 常数组 ELP/MPP02 表派生、使用 763 个共享参数的 1,241 个折叠项；完整 ELP 表只用于再生成，不随仓库分发。 |
 | NASA/JPL DE441 | 月球与行星半解析模型、事件 seed 模型和打包星历的拟合/验证参考 | DE441 BSP 不随仓库分发，仓库只包含生成后的 Taiyin 系数和数据产品。 |
 
-VSOP2013 与 TOP2013 的发行包和文档由 IMCCE 发布，见
-<https://ftp.imcce.fr/pub/ephem/planets/>。Taiyin 离线把公开理论／表转换成统一的
-`T^n A cos(phase + frequency*T)` 运行时形式，并把另行拟合的 DE441 残差系数折入
-生成表。准确范围和验证结果见根目录 NOTICE 与
-[`semi_analytic_ephemeris.md`](semi_analytic_ephemeris.md)。
+VSOP2013 和 TOP2013 的官方系数数据按 [SE-OP 数据条款](https://seop.obspm.fr/en/terms/)
+所列的 [Licence Ouverte 2.0](https://www.data.gouv.fr/pages/legal/licences/etalab-2-0)
+注明来源。Taiyin 将原表转换成统一的 `T^n A cos(phase + frequency*T)` 形式，并折入
+另行拟合的 DE441 残差。文件和日期见[系数来源说明](../docs/ephemeris_provenance.md#vsop2013-and-top2013-planetary-models)，
+验证结果见[半解析星历说明](semi_analytic_ephemeris.md)。
 
 ELP 月球理论由 Michelle Chapront-Touzé 与 Jean Chapront 建立；ELP/MPP02
 是 Jean Chapront 与 Gérard Francou 完成的修订，并纳入 P. Bidart 的 MPP01
@@ -49,8 +49,9 @@ DOI：`10.1051/0004-6361:20030529`。
 
 35,901 项候选池由公开的 `ELP_MAIN.S1`–`S3` 和 `ELP_PERT.S1`–`S3` 六个
 文件按 DE405 模式转换得到。行星和月球表各自的输入、校验和及转换方式见
-[系数来源记录（英文）](../docs/ephemeris_provenance.md)。完整的上游发行包
-不随 Taiyin 分发。读取 JPL BSP 的再生成与验证工具会选用 NumPy、jplephem、
+[系数来源记录（英文）](../docs/ephemeris_provenance.md)。ELP/MPP02 派生的月球
+系数表单独存放，保留上游署名，再分发条款尚待确认，计划替换相关级数。
+完整的上游发行包不随 Taiyin 分发。读取 JPL BSP 的再生成与验证工具会选用 NumPy、jplephem、
 PyERFA 等 Python 包；它们不是运行时依赖，也不属于公开源码快照。
 
 ## 随包提供和可选的数据

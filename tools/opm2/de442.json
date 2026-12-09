@@ -1,0 +1,21 @@
+{
+  "label": "DE442",
+  "source_id": 2,
+  "spk_sha256": "8d5001fab315eeff222cc51f7cf7ffcdb43fb38fb9ac73ff09e09a5b361fd388",
+  "moon_sha256": "7b0abb972c3130020babc26440bf8757f45c56642c18c2356dc5020f0899fc81",
+  "fit_grid_arithmetic": "fused",
+  "validation_jd_tdb": [2289434.5, 2687684.5],
+  "bodies": {
+    "sun":     {"residual_degree": 25, "projection_degree": 33, "reference_padding_degree": 25, "original_step_multiplier": 0.5},
+    "moon":    {"residual_degree": 28, "copy": true},
+    "mercury": {"residual_degree": 24, "projection_degree": 32, "reference_padding_degree": 24, "original_step_multiplier": 0.25},
+    "venus":   {"residual_degree": 40, "projection_degree": 42, "reference_padding_degree": 24, "original_step_multiplier": 0.0625},
+    "emb":     {"residual_degree": 44, "projection_degree": 44, "reference_padding_degree": 28, "original_step_multiplier": 0.125},
+    "mars":    {"residual_degree": 44, "projection_degree": 44, "reference_padding_degree": 28, "original_step_multiplier": 0.0625},
+    "jupiter": {"residual_degree": 36, "projection_degree": 36, "reference_padding_degree": 24, "original_step_multiplier": 0.125},
+    "saturn":  {"residual_degree": 32, "projection_degree": 40, "reference_padding_degree": 24, "original_step_multiplier": 0.125},
+    "uranus":  {"residual_degree": 18, "projection_degree": 20, "reference_padding_degree": 16, "original_step_multiplier": 0.125},
+    "neptune": {"residual_degree": 18, "projection_degree": 20, "reference_padding_degree": 16, "original_step_multiplier": 0.125},
+    "pluto":   {"residual_degree": 16, "projection_degree": 20, "reference_padding_degree": 16, "original_step_multiplier": 0.125}
+  }
+}

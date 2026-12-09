@@ -11,7 +11,7 @@ own JPL BSP/SPK files.
 Language bindings: [Python](https://github.com/RedSC1/py-ephemeris) ·
 [Dart](https://github.com/RedSC1/dart-ephemeris) ·
 [JavaScript / WebAssembly](https://github.com/RedSC1/js-ephemeris).
-Code license: [MPL-2.0](LICENSE).
+Original code: [Apache-2.0](LICENSE).
 
 ## Quick Start
 
@@ -68,15 +68,16 @@ geometric placement can differ from longitude-only placement.
 | Source | Coverage and use |
 | --- | --- |
 | DE442-derived OPM2 | Bundled in the C++ repository. Approx. **1550–2650**; preferred by AUTO where it overlaps the bundled DE441 product. |
-| DE441-derived OPM2 | The repository includes coverage for **1800–2400**. The [full-range archive](docs/ephemeris_data_packages.md) is a separate download covering about **30,370 years** (85.3 MiB ZIP). |
+| DE441-derived OPM2 | The repository includes coverage for **1800–2400**. The [full-range archive](docs/ephemeris_data_packages.md#full-range-de441-download) is a separate download covering about **30,370 years** (85.3 MiB ZIP). |
 | JPL BSP/SPK | Supply your own kernel. Targets and dates depend on the file. |
 | Built-in semi-analytical model | No external files required. Major-body coverage is roughly astronomical years **−6000 to +10000**, at lower accuracy than the numerical products. Satellite models have separate, narrower coverage. |
 
-Typical major-body OPM2 reconstruction differs from the source DE441 or DE442
-ephemeris by about **0.001 arcseconds**. This measures compression error, not the
-accuracy of a final observed position. See the [validation results and loading
-instructions](docs/ephemeris_data_packages.md) and
-[semi-analytical model notes](docs/semi_analytic_ephemeris.md).
+The bundled DE442 major-body files total **3.59 MB**. Against the original
+DE442 kernel, the largest sampled geocentric direction errors were
+**0.368 mas** (geometric) and **0.364 mas** (apparent), both under
+0.0004 arcseconds. These are compression errors, not absolute positional
+accuracy. See the [per-body DE442 results](docs/ephemeris_data_packages.md#bundled-de442-validation)
+and [semi-analytical model notes](docs/semi_analytic_ephemeris.md).
 
 ## Build Structure And Optional Extensions
 
@@ -113,7 +114,15 @@ time. This does not change the astronomical instant.
 
 Copyright 2026 RedSC1.
 
-Taiyin's original code and documentation are licensed under the [Mozilla Public
-License 2.0](LICENSE). Third-party code and packaged data remain subject to the
-licenses and terms recorded in [NOTICE](NOTICE) and the adjacent provenance
-files. See the [third-party software and data overview](docs/third_party.md).
+Taiyin's original code and documentation are licensed under the [Apache License,
+Version 2.0](LICENSE), unless noted otherwise. Earlier releases retain the
+licenses they were distributed under. Third-party code, adapted material, and
+packaged data retain their own terms; see [NOTICE](NOTICE), the adjacent
+provenance files, and the [third-party overview](docs/third_party.md).
+
+The built-in lunar fallback uses [ELP/MPP02-derived coefficient tables](docs/ephemeris_provenance.md)
+kept separately from the implementation. The upstream attribution and any
+applicable copyrights are retained. Redistribution terms for those tables
+remain unconfirmed, and a replacement lunar series is planned. Taiyin's code
+license does not cover those upstream coefficients. The JPL-derived OPM2
+Moon file is a separate data product.

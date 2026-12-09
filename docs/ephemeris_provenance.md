@@ -22,8 +22,8 @@ perturbations (DOI: `10.1051/0004-6361:20030529`).
   SHA-256 `e1fe9e6f9487d05a7dd70eb01edf74d59334147aa253a62d9ec1f2676a12248d`).
   It retained 1,175 phase terms before fitting a sparse DE441 residual. Its fit
   artifact SHA-256 is `9cf1c94126c3a3d031546cd68da3474f99ba74a33d95661875252b4c16ce10ea`,
-  recorded in `src/legacy/compact_primary_coefficients.inc`.
-- The current long-range model, in `src/internal/long_range_lbr_coefficients.inc`,
+  recorded in `src/legacy/compact_lunar_elp_coefficients.inc`.
+- The current long-range model, in `src/internal/long_range_lunar_elp_coefficients.inc`,
   uses the ELP/MPP02-derived basis with 1,241 folded terms and 763 shared phase
   arguments. It was imported from the same frozen composite payload as the
   planetary model below. The older fit's checksum does not identify this table.
@@ -43,13 +43,13 @@ perturbations (DOI: `10.1051/0004-6361:20030529`).
   source frame to the mean J2000 ecliptic frame. The generated C++ table
   contains 8,697 planetary terms in 209 groups.
 
-| IMCCE source file | SHA-256 |
-| --- | --- |
-| `VSOP2013p1.dat` | `5f23200176fbf5375f0601743cc1fcc743c3dbec86364a6615b1c98a5ba66a2f` |
-| `VSOP2013p2.dat` | `1c79c368f8ba68ed5bf98468bb7c4188421fee8a8555e0d42aa313daae8e22f6` |
-| `VSOP2013p3.dat` | `5f620e683e620e011ea3468ecadea0332094e0c22e208c06860bc2e16ddc4a76` |
-| `VSOP2013p4.dat` | `6ff5680e11a24740ae452a0c9d9dbcd047af5d3653a4f1289209c52fc4767e1e` |
-| `TOP2013LBR.dat` | `1cff6f0eedbe7d1907d3f8a13c2fe0254ebe2cd72d5519fa625457c12151dea0` |
+| IMCCE source file | Last modified (official FTP listing) | SHA-256 |
+| --- | --- | --- |
+| `VSOP2013p1.dat` | 2013-06-12 | `5f23200176fbf5375f0601743cc1fcc743c3dbec86364a6615b1c98a5ba66a2f` |
+| `VSOP2013p2.dat` | 2013-06-12 | `1c79c368f8ba68ed5bf98468bb7c4188421fee8a8555e0d42aa313daae8e22f6` |
+| `VSOP2013p3.dat` | 2013-06-12 | `5f620e683e620e011ea3468ecadea0332094e0c22e208c06860bc2e16ddc4a76` |
+| `VSOP2013p4.dat` | 2013-06-12 | `6ff5680e11a24740ae452a0c9d9dbcd047af5d3653a4f1289209c52fc4767e1e` |
+| `TOP2013LBR.dat` | 2013-06-12 | `1cff6f0eedbe7d1907d3f8a13c2fe0254ebe2cd72d5519fa625457c12151dea0` |
 
 The checked-in C++ artifact records the source revision
 `98cb7a07db154dd779815699af7b8ee4dca8674a` and the normalized composite
@@ -59,10 +59,40 @@ lunar model, not the original distributions or the emitted C++ file.
 
 ## Upstream terms
 
-The recorded ELP/MPP02 release material identifies the authors and their
-publications but does not document explicit terms for redistributing the
-derived coefficients. IMCCE publishes its [data-use and reproduction
-conditions](https://www.imcce.fr/mentions-legales); the project has not
-confirmed which terms apply to redistribution of its derived VSOP2013 and
-TOP2013 coefficients. This provenance record is not a grant of rights in the
-source tables or their contributions to the fitted models.
+### VSOP2013 and TOP2013
+
+The Space Service of the Paris Observatory (SE-OP) lists both theories in
+its [product catalogue](https://seop.obspm.fr/en/products/). The five inputs
+above are the coefficient files currently available from the official IMCCE
+data directories. For those files, Taiyin follows the [SE-OP data terms](https://seop.obspm.fr/en/terms/),
+which apply [Licence Ouverte 2.0](https://www.data.gouv.fr/pages/legal/licences/etalab-2-0)
+to data the service produces and makes available. The licence permits
+adaptation, redistribution, and commercial reuse with attribution to the
+source and the last data update. See the official directory links and dates
+above and the attribution in `NOTICE`.
+
+Taiyin distributes a transformed, DE441-calibrated series rather than the
+original coefficient files. Apache-2.0 applies to Taiyin's own
+implementation and contributions, not as a replacement for the source
+data licence. This attribution is for the coefficient data, not for the
+Fortran code or documentation in the separate
+[VSOP/TOP construction archive](https://ftp.imcce.fr/pub/ephem/theory/construction_VSOP%2BTOP/),
+whose README refers to the [IMCCE legal notice](https://www.imcce.fr/mentions-legales).
+
+### ELP/MPP02 — pending confirmation
+
+The historical SYRTE release material identifies the authors and publications
+but does not state explicit redistribution terms. We have not confirmed that
+the current SE-OP data policy covers this release or Taiyin's fitted lunar
+table. The lunar fit recalibrates phases and adds DE441 residual terms, but
+it is not a refit of every upstream amplitude.
+
+Both derived tables retain the upstream attribution and any applicable
+copyrights. They are kept separate from the planetary tables and evaluation
+code pending a replacement lunar series. Apache-2.0 covers Taiyin's own
+implementation and original contributions; it does not grant rights to the
+underlying coefficients. This issue is specific to the ELP/MPP02-based
+fallback and does not apply to the separately generated JPL OPM2 Moon file.
+
+See `LICENSE` at the repository root or alongside this file in the installed
+package. Taiyin's code license does not assign a license to upstream data.

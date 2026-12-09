@@ -1,12 +1,15 @@
 # Ephemeris Data Packages
 
 Status: Current  
-Last reviewed: 2026-10-13
+Last reviewed: 2026-12-09
 
 Taiyin keeps large ephemeris products outside the native library and language
 bindings. Small products used by ordinary contemporary calculations remain in
 the repository or wrapper wheel; long-range products are independent GitHub
 Release assets.
+
+For the compression model rather than a particular release, see
+[OPM2: how Taiyin compresses JPL ephemerides](opm2.md).
 
 ## Available major-body products
 
@@ -22,6 +25,56 @@ Kepler files, and the lite star catalog; it does not bundle the DE441 600-year
 product. Dart bundles the lite star catalog and native semi-analytical models,
 but no OPM2 solar-system dataset. Dart users can register these external OPM2
 products or raw SPK files explicitly.
+
+## Bundled DE442 validation
+
+The updated C++ bundle has 11 [OPM2 files](../data/ephemerides/opm2/major-bodies/de442-full/README.md)
+totaling **3,587,309 bytes (3.59 MB)**, up from 3.28 MB (+9.5%, OPM2 files only).
+The ten non-lunar files were rebuilt from the original JPL polynomial
+coefficients with per-body degrees and quantization steps. The lunar file is
+byte-for-byte unchanged, as are the source ID (`2`) and coverage grids.
+These results apply to this C++ data revision; installed wheels may contain
+an earlier bundle.
+
+The reference is the original JPL DE442, not DE441. The geometric run used
+1,024 independent interior epochs per segment plus probes around OPM2 and
+JPL segment boundaries
+(32.9 million body/epoch pairs across all 11 vectors). Another 3.4 million
+samples refined the observed peaks. The apparent run used 302,367 TT epochs
+per body, spaced 1.3171 days apart, with the same light-time, aberration,
+solar deflection and true ecliptic-of-date frame on both routes.
+The table uses the DE442 system barycenter for the planetary rows.
+
+| Body | Geometric P99 (mas) | Geometric sampled max (mas) | Apparent mean (mas) | Apparent sampled max (mas) |
+| --- | ---: | ---: | ---: | ---: |
+| Sun | 0.068 | 0.102 | 0.028 | 0.100 |
+| Moon | 0.181 | 0.252 | 0.090 | 0.239 |
+| Mercury | 0.108 | 0.226 | 0.035 | 0.225 |
+| Venus | 0.183 | 0.368 | 0.039 | 0.364 |
+| Mars | 0.115 | 0.209 | 0.026 | 0.205 |
+| Jupiter | 0.155 | 0.239 | 0.048 | 0.239 |
+| Saturn | 0.062 | 0.094 | 0.023 | 0.094 |
+| Uranus | 0.046 | 0.074 | 0.018 | 0.074 |
+| Neptune | 0.044 | 0.056 | 0.018 | 0.056 |
+| Pluto | 0.038 | 0.059 | 0.015 | 0.059 |
+
+On the same samples, Venus's geometric maximum fell from **2.710 to
+0.368 mas**, and its maximum velocity-vector error from **2.508 to
+0.578 mm/s**. Its largest excess angular change across a segment boundary
+fell from **1.176 to 0.126 mas**, after subtracting the motion in the
+original DE442 over the same interval. The Earth–Moon barycenter is not a
+geocentric sky direction: measured relative to the solar-system barycenter,
+its maximum position error fell from **502.2 to 72.2 m**.
+
+Geometric P99 excludes the peak-refinement pass; the sampled maxima include
+it. A milliarcsecond (mas) is 0.001 arcseconds. These are reconstruction
+errors at the tested epochs, not absolute astrometric accuracy or continuous
+error bounds. The [manifest](../data/ephemerides/opm2/major-bodies/de442-full/MANIFEST.json)
+records the exact test intervals, aggregate metrics, and file hashes.
+The [OPM2 build and verification tools](../tools/opm2/README.md) include the
+DE442 release recipe and accept other compatible BSP/template pairs.
+
+## Full-range DE441 download
 
 The full-range archive is named `taiyin-opm2-de441-full-v1.zip`. It is about
 85.3 MiB and expands to 87.98 MiB of OPM2 payload plus manifests and the OPC

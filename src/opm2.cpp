@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <memory>
 #include <new>
 
 namespace taiyin {
@@ -625,22 +626,60 @@ bool normalize_domain_for_segment(
     return true;
 }
 
-size_t qcoeff_index(const Opm2EphemerisData* data, size_t segment, int axis, size_t coeff) noexcept {
-    return (segment * OPM2_AXIS_COUNT + static_cast<size_t>(axis)) * data->quant_steps.size() + coeff;
-}
+class SegmentCoefficients {
+public:
+    SegmentCoefficients() noexcept = default;
+    SegmentCoefficients(const SegmentCoefficients&) = delete;
+    SegmentCoefficients& operator=(const SegmentCoefficients&) = delete;
 
-bool segment_coeffs(const Opm2EphemerisData* data, size_t segment, double coeffs[OPM2_AXIS_COUNT][128]) noexcept {
-    const size_t coeff_count = data->quant_steps.size();
-    if (coeff_count == 0 || coeff_count > 128) {
-        return false;
-    }
-    for (int axis = 0; axis < OPM2_AXIS_COUNT; ++axis) {
-        for (size_t coeff = 0; coeff < coeff_count; ++coeff) {
-            coeffs[axis][coeff] = static_cast<double>(data->qcoeffs[qcoeff_index(data, segment, axis, coeff)]) * data->quant_steps[coeff];
+    bool load(const Opm2EphemerisData* data, size_t segment) noexcept {
+        const size_t count = data->quant_steps.size();
+        // QNTB and RCOF both store the coefficient count as a uint16_t.
+        if (count == 0 || count > std::numeric_limits<uint16_t>::max()) {
+            return false;
         }
+        const size_t total = OPM2_AXIS_COUNT * count;
+        const bool lunar = data->ephe.model_id == OPM2_MODEL_LUNAR_FIXED_COEFF_REF_V1;
+        if (lunar && data->lunar_model.ref_coeffs.size() != total) {
+            return false;
+        }
+
+        double* storage = inline_;
+        size_t stride = kInlineCount;
+        if (count > kInlineCount) {
+            overflow_.reset(new (std::nothrow) double[total]);
+            if (!overflow_) {
+                return false;
+            }
+            storage = overflow_.get();
+            stride = count;
+        }
+
+        const int64_t* quantized = data->qcoeffs.data() + segment * total;
+        for (size_t axis = 0; axis < OPM2_AXIS_COUNT; ++axis) {
+            const size_t offset = axis * count;
+            double* row = storage + axis * stride;
+            for (size_t i = 0; i < count; ++i) {
+                row[i] = static_cast<double>(quantized[offset + i]) * data->quant_steps[i];
+            }
+            if (lunar) {
+                for (size_t i = 0; i < count; ++i) {
+                    row[i] = data->lunar_model.ref_coeffs[offset + i] + row[i];
+                }
+            }
+            axes_[axis] = row;
+        }
+        return true;
     }
-    return true;
-}
+
+    const double* operator[](size_t axis) const noexcept { return axes_[axis]; }
+
+private:
+    static const size_t kInlineCount = 128;  // Stack capacity, not a format limit.
+    double inline_[OPM2_AXIS_COUNT * kInlineCount];
+    std::unique_ptr<double[]> overflow_;
+    const double* axes_[OPM2_AXIS_COUNT];
+};
 
 Vector3 frame_column_from_normal_x(const Vector3& n) noexcept {
     if (n.z > -1.0 + 1.0e-12) {
@@ -814,8 +853,8 @@ bool eval_opm2_state_km(const SplitJulianDate& jd_tdb, const Opm2EphemerisData* 
         return false;
     }
 
-    double coeffs[OPM2_AXIS_COUNT][128];
-    if (!segment_coeffs(data, segment, coeffs)) {
+    SegmentCoefficients coeffs;
+    if (!coeffs.load(data, segment)) {
         return false;
     }
     const int coeff_count = static_cast<int>(data->quant_steps.size());
@@ -841,20 +880,9 @@ bool eval_opm2_state_km(const SplitJulianDate& jd_tdb, const Opm2EphemerisData* 
     }
 
     if (data->ephe.model_id == OPM2_MODEL_LUNAR_FIXED_COEFF_REF_V1) {
-        if (data->lunar_model.ref_coeffs.size() != OPM2_AXIS_COUNT * data->quant_steps.size()) {
-            return false;
-        }
-        double local_coeffs[OPM2_AXIS_COUNT][128];
-        for (int axis = 0; axis < OPM2_AXIS_COUNT; ++axis) {
-            for (size_t coeff = 0; coeff < data->quant_steps.size(); ++coeff) {
-                local_coeffs[axis][coeff] =
-                    data->lunar_model.ref_coeffs[axis * data->quant_steps.size() + coeff]
-                    + coeffs[axis][coeff];
-            }
-        }
-        const ChebyshevValue x = chebyshev_eval_with_derivative(local_coeffs[0], coeff_count, tau);
-        const ChebyshevValue y = chebyshev_eval_with_derivative(local_coeffs[1], coeff_count, tau);
-        const ChebyshevValue z = chebyshev_eval_with_derivative(local_coeffs[2], coeff_count, tau);
+        const ChebyshevValue x = chebyshev_eval_with_derivative(coeffs[0], coeff_count, tau);
+        const ChebyshevValue y = chebyshev_eval_with_derivative(coeffs[1], coeff_count, tau);
+        const ChebyshevValue z = chebyshev_eval_with_derivative(coeffs[2], coeff_count, tau);
         aligned_position = Vector3{x.value, y.value, z.value};
         aligned_velocity = Vector3{x.derivative * scale, y.derivative * scale, z.derivative * scale};
         aligned_acceleration = Vector3{
@@ -945,8 +973,8 @@ bool eval_opm2_position_velocity_km(
         return false;
     }
 
-    double coeffs[OPM2_AXIS_COUNT][128];
-    if (!segment_coeffs(data, segment, coeffs)) {
+    SegmentCoefficients coeffs;
+    if (!coeffs.load(data, segment)) {
         return false;
     }
     const int coeff_count = static_cast<int>(data->quant_steps.size());
@@ -966,20 +994,9 @@ bool eval_opm2_position_velocity_km(
     }
 
     if (data->ephe.model_id == OPM2_MODEL_LUNAR_FIXED_COEFF_REF_V1) {
-        if (data->lunar_model.ref_coeffs.size() != OPM2_AXIS_COUNT * data->quant_steps.size()) {
-            return false;
-        }
-        double local_coeffs[OPM2_AXIS_COUNT][128];
-        for (int axis = 0; axis < OPM2_AXIS_COUNT; ++axis) {
-            for (size_t coeff = 0; coeff < data->quant_steps.size(); ++coeff) {
-                local_coeffs[axis][coeff] =
-                    data->lunar_model.ref_coeffs[axis * data->quant_steps.size() + coeff]
-                    + coeffs[axis][coeff];
-            }
-        }
-        const ChebyshevValueWithDerivative x = chebyshev_eval_with_first_derivative(local_coeffs[0], coeff_count, tau);
-        const ChebyshevValueWithDerivative y = chebyshev_eval_with_first_derivative(local_coeffs[1], coeff_count, tau);
-        const ChebyshevValueWithDerivative z = chebyshev_eval_with_first_derivative(local_coeffs[2], coeff_count, tau);
+        const ChebyshevValueWithDerivative x = chebyshev_eval_with_first_derivative(coeffs[0], coeff_count, tau);
+        const ChebyshevValueWithDerivative y = chebyshev_eval_with_first_derivative(coeffs[1], coeff_count, tau);
+        const ChebyshevValueWithDerivative z = chebyshev_eval_with_first_derivative(coeffs[2], coeff_count, tau);
         aligned_position = Vector3{x.value, y.value, z.value};
         aligned_velocity = Vector3{x.derivative * scale, y.derivative * scale, z.derivative * scale};
 
@@ -1046,8 +1063,8 @@ bool calc_opm2_position_only(const SplitJulianDate& jd_tdb, const Opm2EphemerisD
         return false;
     }
 
-    double coeffs[OPM2_AXIS_COUNT][128];
-    if (!segment_coeffs(data, segment, coeffs)) {
+    SegmentCoefficients coeffs;
+    if (!coeffs.load(data, segment)) {
         return false;
     }
     const int coeff_count = static_cast<int>(data->quant_steps.size());
@@ -1061,19 +1078,10 @@ bool calc_opm2_position_only(const SplitJulianDate& jd_tdb, const Opm2EphemerisD
     }
 
     if (data->ephe.model_id == OPM2_MODEL_LUNAR_FIXED_COEFF_REF_V1) {
-        if (data->lunar_model.ref_coeffs.size() != OPM2_AXIS_COUNT * data->quant_steps.size()) {
-            return false;
-        }
-        double local_coeffs[OPM2_AXIS_COUNT][128];
-        for (int axis = 0; axis < OPM2_AXIS_COUNT; ++axis) {
-            for (size_t coeff = 0; coeff < data->quant_steps.size(); ++coeff) {
-                local_coeffs[axis][coeff] = data->lunar_model.ref_coeffs[axis * data->quant_steps.size() + coeff] + coeffs[axis][coeff];
-            }
-        }
         Vector3 local_aligned;
-        local_aligned.x = chebyshev_eval(local_coeffs[0], coeff_count, tau);
-        local_aligned.y = chebyshev_eval(local_coeffs[1], coeff_count, tau);
-        local_aligned.z = chebyshev_eval(local_coeffs[2], coeff_count, tau);
+        local_aligned.x = chebyshev_eval(coeffs[0], coeff_count, tau);
+        local_aligned.y = chebyshev_eval(coeffs[1], coeff_count, tau);
+        local_aligned.z = chebyshev_eval(coeffs[2], coeff_count, tau);
         double lunar_params[3];
         if (!eval_lunar_params(data, segment, lunar_params)) {
             return false;

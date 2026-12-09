@@ -188,6 +188,7 @@ struct AstronomyEngineJupiterMoonModel {
 // component for the Pluto and Sun/SSB composite routes. New primary planet
 // and lunar requests use long_range_analytic.cpp.
 #include "legacy/compact_primary_coefficients.inc"
+#include "legacy/compact_lunar_elp_coefficients.inc"
 #include "internal/charon_plu060_coefficients.inc"
 #include "internal/mars_satellite_coefficients.inc"
 #include "internal/triton_nep098_coefficients.inc"

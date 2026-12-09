@@ -56,6 +56,7 @@ struct LongRangeMoonGroup {
 };
 
 #include "internal/long_range_lbr_coefficients.inc"
+#include "internal/long_range_lunar_elp_coefficients.inc"
 
 struct Jet2 {
     double value;

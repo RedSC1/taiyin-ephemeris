@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- License Taiyin's original code and documentation under Apache-2.0 unless
+  otherwise noted. Third-party licenses and data terms are unchanged.
+- Rebuild the bundled DE442 OPM2 major-body data while keeping the Moon file,
+  source ID, and coverage unchanged. The new bundle is 3.59 MB. Against the
+  original DE442 kernel, the largest sampled geocentric direction errors
+  were 0.368 mas (geometric) and 0.364 mas (apparent). See the
+  [validation results](docs/ephemeris_data_packages.md#bundled-de442-validation).
+
 ## 1.2.0
 
 - Add traditional sidereal house cusps, latitude-aware house placement, and

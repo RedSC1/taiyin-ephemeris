@@ -7,12 +7,6 @@
         "jd_start": 2287230.157457084
       },
       "file": "emb.opm2",
-      "fit_validation_arcsec": {
-        "max": 0.0007608173946507269,
-        "p50": 9.166821105548074e-05,
-        "p95": 0.00031495467234304625,
-        "p99": 0.000487652767489639
-      },
       "frame_id": 1,
       "grid": {
         "origin_jd": 2287230.157457084,
@@ -20,10 +14,13 @@
         "segment_count": 1099
       },
       "model_id": 2,
-      "size_bytes": 143203,
+      "size_bytes": 209726,
       "storage_kind": 2,
       "target_id": 3,
-      "time_scale_id": 1
+      "time_scale_id": 1,
+      "sha256": "cf33457c44a89dd663678cbb728a7d2b73da10ef1741730b6a34fb93e7997a49",
+      "residual_degree": 44,
+      "case": "d44_q0.125"
     },
     "jupiter": {
       "center_id": 0,
@@ -32,12 +29,6 @@
         "jd_start": 2289434.5
       },
       "file": "jupiter.opm2",
-      "fit_validation_arcsec": {
-        "max": 0.0007149507420605122,
-        "p50": 0.00021338491123649455,
-        "p95": 0.0004060522770491649,
-        "p99": 0.000492805894200142
-      },
       "frame_id": 1,
       "grid": {
         "origin_jd": 2289434.5,
@@ -45,10 +36,13 @@
         "segment_count": 133
       },
       "model_id": 2,
-      "size_bytes": 16968,
+      "size_bytes": 21252,
       "storage_kind": 2,
       "target_id": 5,
-      "time_scale_id": 1
+      "time_scale_id": 1,
+      "sha256": "79ac3b1048f3a83e8870cca82248960fe24aae417e2eb5e9dae32e69b4bb14be",
+      "residual_degree": 36,
+      "case": "d36_q0.125"
     },
     "mars": {
       "center_id": 0,
@@ -57,12 +51,6 @@
         "jd_start": 2287356.2490065154
       },
       "file": "mars.opm2",
-      "fit_validation_arcsec": {
-        "max": 0.0008885982784215851,
-        "p50": 0.00016275673290646735,
-        "p95": 0.0004131606407313024,
-        "p99": 0.0005558730382388404
-      },
       "frame_id": 1,
       "grid": {
         "origin_jd": 2287356.2490065154,
@@ -70,10 +58,13 @@
         "segment_count": 584
       },
       "model_id": 2,
-      "size_bytes": 75876,
+      "size_bytes": 120236,
       "storage_kind": 2,
       "target_id": 4,
-      "time_scale_id": 1
+      "time_scale_id": 1,
+      "sha256": "86d7574d66a1b7a867a0c19fb1624631352e4183c44ee3fb7deed89aaae20a94",
+      "residual_degree": 44,
+      "case": "d44_q0.0625"
     },
     "mercury": {
       "center_id": 10,
@@ -82,12 +73,6 @@
         "jd_start": 2287349.4425303224
       },
       "file": "mercury.opm2",
-      "fit_validation_arcsec": {
-        "max": 0.0008957874730219654,
-        "p50": 0.00021878420078305582,
-        "p95": 0.0004250989830064335,
-        "p99": 0.0005261141387095505
-      },
       "frame_id": 1,
       "grid": {
         "origin_jd": 2287261.473180817,
@@ -95,10 +80,13 @@
         "segment_count": 4564
       },
       "model_id": 3,
-      "size_bytes": 365837,
+      "size_bytes": 436732,
       "storage_kind": 3,
       "target_id": 1,
-      "time_scale_id": 1
+      "time_scale_id": 1,
+      "sha256": "af89ad5591601872ff426df998fd320786f7172f475adf74e7bb2b51fd0a23b3",
+      "residual_degree": 24,
+      "case": "d24_q0.25"
     },
     "moon": {
       "center_id": 399,
@@ -123,7 +111,10 @@
       "size_bytes": 2289498,
       "storage_kind": 4,
       "target_id": 301,
-      "time_scale_id": 1
+      "time_scale_id": 1,
+      "case": "shipped",
+      "sha256": "7b0abb972c3130020babc26440bf8757f45c56642c18c2356dc5020f0899fc81",
+      "residual_degree": 28
     },
     "neptune": {
       "center_id": 0,
@@ -132,12 +123,6 @@
         "jd_start": 2287684.5
       },
       "file": "neptune.opm2",
-      "fit_validation_arcsec": {
-        "max": 0.00047091534058604854,
-        "p50": 0.00017257779200243267,
-        "p95": 0.00030396004816276055,
-        "p99": 0.0003609757518434811
-      },
       "frame_id": 1,
       "grid": {
         "origin_jd": 2287684.5,
@@ -145,10 +130,13 @@
         "segment_count": 100
       },
       "model_id": 2,
-      "size_bytes": 5538,
+      "size_bytes": 6565,
       "storage_kind": 2,
       "target_id": 8,
-      "time_scale_id": 1
+      "time_scale_id": 1,
+      "sha256": "b8c34734e591e142149ee3f60cd35cb6f8da6de57b5fad47f4893058f020a2c6",
+      "residual_degree": 18,
+      "case": "d18_q0.125"
     },
     "pluto": {
       "center_id": 0,
@@ -157,12 +145,6 @@
         "jd_start": 2288684.5
       },
       "file": "pluto.opm2",
-      "fit_validation_arcsec": {
-        "max": 0.0004833314831001422,
-        "p50": 0.00012975256458924478,
-        "p95": 0.0002530922937203391,
-        "p99": 0.000314426484809481
-      },
       "frame_id": 1,
       "grid": {
         "origin_jd": 2288684.5,
@@ -170,10 +152,13 @@
         "segment_count": 100
       },
       "model_id": 2,
-      "size_bytes": 6400,
+      "size_bytes": 7317,
       "storage_kind": 2,
       "target_id": 9,
-      "time_scale_id": 1
+      "time_scale_id": 1,
+      "sha256": "5362fe91a35b3e0f33677cca046fdd8134e4f702d94a99dc1c257c798f561ff7",
+      "residual_degree": 16,
+      "case": "d16_q0.125"
     },
     "saturn": {
       "center_id": 0,
@@ -182,12 +167,6 @@
         "jd_start": 2289372.0
       },
       "file": "saturn.opm2",
-      "fit_validation_arcsec": {
-        "max": 0.0007778331781825795,
-        "p50": 0.00021286643887896808,
-        "p95": 0.00041339187557942747,
-        "p99": 0.0005223866851689802
-      },
       "frame_id": 1,
       "grid": {
         "origin_jd": 2289372.0,
@@ -195,10 +174,13 @@
         "segment_count": 114
       },
       "model_id": 2,
-      "size_bytes": 13599,
+      "size_bytes": 17086,
       "storage_kind": 2,
       "target_id": 6,
-      "time_scale_id": 1
+      "time_scale_id": 1,
+      "sha256": "f7515e4b121e92d4bd38762839013acc1d5347e61efe66a8d4a2ef3ae227e926",
+      "residual_degree": 32,
+      "case": "d32_q0.125"
     },
     "sun": {
       "center_id": 0,
@@ -207,12 +189,6 @@
         "jd_start": 2287207.0
       },
       "file": "sun.opm2",
-      "fit_validation_arcsec": {
-        "max": 0.6466253183408951,
-        "p50": 0.004543020275989825,
-        "p95": 0.014419538846756726,
-        "p99": 0.03326534520416057
-      },
       "frame_id": 1,
       "grid": {
         "origin_jd": 2287207.0,
@@ -220,10 +196,13 @@
         "segment_count": 2232
       },
       "model_id": 1,
-      "size_bytes": 186200,
+      "size_bytes": 206725,
       "storage_kind": 2,
       "target_id": 10,
-      "time_scale_id": 1
+      "time_scale_id": 1,
+      "sha256": "f0cdca6af84635c99239b5620cf8fe1e9a05d655c23f809092bbb68402785c11",
+      "case": "d25_q0.5",
+      "residual_degree": 25
     },
     "uranus": {
       "center_id": 0,
@@ -232,12 +211,6 @@
         "jd_start": 2288184.5
       },
       "file": "uranus.opm2",
-      "fit_validation_arcsec": {
-        "max": 0.0005237723055145682,
-        "p50": 0.0001616885432974872,
-        "p95": 0.0003071145373262102,
-        "p99": 0.0003771473817838741
-      },
       "frame_id": 1,
       "grid": {
         "origin_jd": 2288184.5,
@@ -245,10 +218,13 @@
         "segment_count": 100
       },
       "model_id": 2,
-      "size_bytes": 7512,
+      "size_bytes": 8990,
       "storage_kind": 2,
       "target_id": 7,
-      "time_scale_id": 1
+      "time_scale_id": 1,
+      "sha256": "0809c54ac2c6102052d0231a9a3623c4655c1e918c08452a5c56311622136ddd",
+      "residual_degree": 18,
+      "case": "d18_q0.125"
     },
     "venus": {
       "center_id": 10,
@@ -257,12 +233,6 @@
         "jd_start": 2287549.638500877
       },
       "file": "venus.opm2",
-      "fit_validation_arcsec": {
-        "max": 0.000651880679552733,
-        "p50": 0.00018844201206435313,
-        "p95": 0.00034615761063141987,
-        "p99": 0.00041967509052154794
-      },
       "frame_id": 1,
       "grid": {
         "origin_jd": 2287324.937884953,
@@ -270,21 +240,166 @@
         "segment_count": 1785
       },
       "model_id": 3,
-      "size_bytes": 166369,
+      "size_bytes": 263182,
       "storage_kind": 3,
       "target_id": 2,
-      "time_scale_id": 1
+      "time_scale_id": 1,
+      "sha256": "5e93cb0e1fe2e79b788b7bdf0ad8ad5418bb12593bd3ffbcebde4f1f6a3e0aef",
+      "residual_degree": 40,
+      "case": "d40_q0.0625"
     }
   },
   "description": "DE442 full-coverage major-body OPM2 package",
-  "node_oversample": 3,
   "opm2_source_id": 2,
-  "phase_sweep": "DE442 affine-grid phase sweep (8 candidates per body), followed by native-vector 512-node Chebyshev polishing with a shifted guard grid",
+  "phase_sweep": "Original affine grids and reference models; DE442 coefficient-domain direct quantization for the updated vectors; shipped lunar file unchanged.",
   "product": "DE442",
   "schema_version": 1,
   "source_common_coverage_jd": [
     2287184.5,
     2688976.5
   ],
-  "source_spk": "JPL DE442 BSP"
+  "source_spk": "JPL DE442 BSP",
+  "minor_planets_included": false,
+  "byte_count": 3587309,
+  "independent_validation": {
+    "geometric": {
+      "common_jd_tdb": [
+        2289434.5,
+        2687684.5
+      ],
+      "interior_nodes_per_segment": 1024,
+      "interior_samples": 25790464,
+      "boundary_samples": 7138200,
+      "peak_refinement_samples": 3427840,
+      "opm_seam_comparisons": 169486,
+      "errors_by_body": {
+        "emb": {
+          "position_m": {
+            "p99": 56.28975981859471,
+            "max": 72.23551975686098
+          }
+        },
+        "jupiter": {
+          "angle_mas": {
+            "p99": 0.15547330599924988,
+            "max": 0.23906322147508832
+          }
+        },
+        "mars": {
+          "angle_mas": {
+            "p99": 0.11468084107778191,
+            "max": 0.20921391840481948
+          }
+        },
+        "mercury": {
+          "angle_mas": {
+            "p99": 0.10806132822916377,
+            "max": 0.22597342534579565
+          }
+        },
+        "moon": {
+          "angle_mas": {
+            "p99": 0.18121378056724088,
+            "max": 0.2515892830153337
+          }
+        },
+        "neptune": {
+          "angle_mas": {
+            "p99": 0.043532884149175666,
+            "max": 0.05563152584251192
+          }
+        },
+        "pluto": {
+          "angle_mas": {
+            "p99": 0.038265695479159624,
+            "max": 0.05930241839215283
+          }
+        },
+        "saturn": {
+          "angle_mas": {
+            "p99": 0.061974426532893145,
+            "max": 0.09417568241691121
+          }
+        },
+        "sun": {
+          "angle_mas": {
+            "p99": 0.06842631856293135,
+            "max": 0.10208777154739099
+          }
+        },
+        "uranus": {
+          "angle_mas": {
+            "p99": 0.04579422353725541,
+            "max": 0.07414690829990005
+          }
+        },
+        "venus": {
+          "angle_mas": {
+            "p99": 0.18337199285310002,
+            "max": 0.36843282921366566
+          }
+        }
+      }
+    },
+    "apparent": {
+      "common_jd_tt": [
+        2289436.4584999997,
+        2687682.7171
+      ],
+      "step_days": 1.3171,
+      "samples_per_body": 302367,
+      "angle_mas_by_body": {
+        "sun": {
+          "mean": 0.02821519499475193,
+          "p99": 0.06836802275645591,
+          "max": 0.10001774917293796
+        },
+        "moon": {
+          "mean": 0.09033235638156446,
+          "p99": 0.18137795193566994,
+          "max": 0.23865346675116444
+        },
+        "mercury": {
+          "mean": 0.03491747557261835,
+          "p99": 0.10788803765334011,
+          "max": 0.22462324762564456
+        },
+        "venus": {
+          "mean": 0.03850254853443333,
+          "p99": 0.1832814637056035,
+          "max": 0.363698199032106
+        },
+        "mars": {
+          "mean": 0.02554494802178767,
+          "p99": 0.11451657055185764,
+          "max": 0.2053805108329212
+        },
+        "jupiter": {
+          "mean": 0.0481868593115483,
+          "p99": 0.15554172675065375,
+          "max": 0.2390388087019775
+        },
+        "saturn": {
+          "mean": 0.023261618604089384,
+          "p99": 0.061880591786855364,
+          "max": 0.09417218556083304
+        },
+        "uranus": {
+          "mean": 0.018352194054245916,
+          "p99": 0.0457805458401779,
+          "max": 0.07411522902381855
+        },
+        "neptune": {
+          "mean": 0.018381103175960214,
+          "p99": 0.04347475079327847,
+          "max": 0.05561855684693397
+        },
+        "pluto": {
+          "mean": 0.014838600803350694,
+          "p99": 0.038286815228492636,
+          "max": 0.05929431125213748
+        }
+      }
+    }
+  }
 }

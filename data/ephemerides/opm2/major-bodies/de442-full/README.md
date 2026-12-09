@@ -6,11 +6,11 @@ The files carry source id `2` (`OPM2_SOURCE_TAIYIN_DE442_REBUILT`), so the
 runtime prefers them over the retained prerelease OPM2 product where coverage
 overlaps.
 
-Every stored vector then received post-quantization polishing in its native
-coordinate convention, with 512 Chebyshev nodes per segment and a
-same-density shifted guard grid. This is one continuous package: all files
-share the original phase-aligned segment grids rather than being independently
-restarted calendar-range shards.
+The ten non-lunar files were rebuilt from the original JPL polynomials with
+per-body coefficient degrees and quantization steps. Their phase-aligned
+segment grids and reference models are unchanged. The original polished lunar
+file was retained byte for byte. The 11 OPM2 files total **3,587,309 bytes**
+(about 3.59 MB), excluding the catalog and documentation.
 
 ## Coverage
 
@@ -21,13 +21,32 @@ slightly by model.
 
 ## Validation
 
-The generation settings and raw-fit metrics are recorded per file in
-`MANIFEST.json`. A 512-node-per-segment geocentric report against DE442 gives
-a worst p99 of 1.689 mas and a worst maximum of 3.164 mas (both Venus).
-The Moon is 0.194 mas at p99 and 0.251 mas maximum. The validation grid is
-the same Chebyshev density as the active polishing grid; the shifted guard
-grid is also evaluated during polishing, so these are release-quality
-consistency measurements rather than a wholly held-out phase sweep.
+The frozen package was evaluated through the C API against original DE442.
+Geometric validation used 1,024 independent interior epochs per segment plus
+boundary probes (32.9 million body/epoch pairs), followed by 3.4 million more
+points near observed peaks. Geocentric apparent directions were tested
+separately at 302,367 TT epochs per body, every 1.3171 days, with identical
+corrections on the compressed and original routes. The largest sampled
+direction errors were 0.368 mas (geometric) and 0.364 mas (apparent), both
+for Venus.
 
-The detailed report is maintained with the OPM2 reference tooling in
-`opm-python-demo/docs/opm2-de442-full-accuracy.md`.
+| Body | Geocentric geometric P99 (mas) | Geometric sampled maximum (mas) | Apparent sampled maximum (mas) |
+| --- | ---: | ---: | ---: |
+| Sun | 0.068 | 0.102 | 0.100 |
+| Moon | 0.181 | 0.252 | 0.239 |
+| Mercury | 0.108 | 0.226 | 0.225 |
+| Venus | 0.183 | 0.368 | 0.364 |
+| Mars | 0.115 | 0.209 | 0.205 |
+| Jupiter | 0.155 | 0.239 | 0.239 |
+| Saturn | 0.062 | 0.094 | 0.094 |
+| Uranus | 0.046 | 0.074 | 0.074 |
+| Neptune | 0.044 | 0.056 | 0.056 |
+| Pluto | 0.038 | 0.059 | 0.059 |
+
+The sampling and unrounded metrics are in [`MANIFEST.json`](MANIFEST.json).
+These numbers measure reconstruction against DE442, not absolute astrometric
+accuracy or a certified continuous maximum.
+For velocity and segment-boundary comparisons, see the
+[English](../../../../../docs/ephemeris_data_packages.md#bundled-de442-validation)
+or [Chinese](../../../../../doc_cn/ephemeris_data_packages.md#随附-de442-精度验证)
+data-package guide.

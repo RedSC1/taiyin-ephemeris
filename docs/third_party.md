@@ -42,13 +42,14 @@ sxwnl results.
 | ELP/MPP02 lunar theory | Frequency basis for the built-in global lunar model | The runtime contains 1,241 folded terms using 763 shared arguments derived from the DE405-constant-set ELP/MPP02 tables. The complete ELP table is a regeneration input and is not bundled. |
 | NASA/JPL DE441 | Fit and validation reference for the lunar and planetary semi-analytical models, event seed models, and packaged ephemerides | DE441 BSP files are not bundled. Generated Taiyin coefficients and data products are distributed instead. |
 
-The VSOP2013 and TOP2013 distributions and documentation are published by
-IMCCE at <https://ftp.imcce.fr/pub/ephem/planets/>. Taiyin converts their
-published theory/table forms offline into a common
-`T^n A cos(phase + frequency*T)` runtime representation and folds separately
-fitted DE441 residual coefficients into the generated tables. See the root
-NOTICE and [`semi_analytic_ephemeris.md`](semi_analytic_ephemeris.md) for exact
-scope and validation results.
+Taiyin attributes the official VSOP2013 and TOP2013 coefficient data under
+[Licence Ouverte 2.0](https://www.data.gouv.fr/pages/legal/licences/etalab-2-0),
+following the [SE-OP data terms](https://seop.obspm.fr/en/terms/). Taiyin
+converts the source tables into a common `T^n A cos(phase + frequency*T)`
+representation and adds separately fitted DE441 residuals. See the
+[provenance record](ephemeris_provenance.md#vsop2013-and-top2013-planetary-models)
+for the source files and dates, and the
+[semi-analytical ephemeris notes](semi_analytic_ephemeris.md) for validation.
 
 The ELP lunar theory was developed by Michelle Chapront-Touzé and Jean
 Chapront. ELP/MPP02 is the revision by Jean Chapront and Gérard Francou and
@@ -61,8 +62,11 @@ The 35,901-term candidate pool was converted in DE405 mode from the published
 `ELP_MAIN.S1`–`S3` and `ELP_PERT.S1`–`S3` files. See the
 [coefficient provenance record](ephemeris_provenance.md) for the input
 identities, checksums, and transformations for both the lunar and planetary
-tables. The complete upstream packages are not bundled. Regeneration and
-validation tooling that reads JPL BSP files uses optional Python packages
+tables. The ELP/MPP02-derived lunar tables retain upstream attribution and
+are isolated in separate files. Their redistribution terms have not been
+confirmed, and a replacement series is planned. The complete upstream
+packages are not bundled. Regeneration and validation tooling that reads
+JPL BSP files uses optional Python packages
 such as NumPy, jplephem, and PyERFA; none is a runtime dependency or part of
 the public source snapshot.
 

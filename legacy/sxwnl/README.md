@@ -17,7 +17,7 @@ The active eclipse and occultation implementations live under `src/runtime/`
 and use Taiyin's own three-dimensional shadow, ellipsoid-intersection, route,
 and local-observer geometry. The archived sources remain subject to the
 upstream copyright and usage statement reproduced in the repository
-[`NOTICE`](../../NOTICE); they are not covered by Taiyin's MPL-2.0 grant.
+[`NOTICE`](../../NOTICE); Taiyin's Apache-2.0 license does not replace those terms.
 
 The archived C++ sources are compiled only by explicit regression/comparison
 test targets. The old route fixture is no longer a CTest requirement because
