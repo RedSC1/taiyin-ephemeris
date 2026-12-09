@@ -36,7 +36,11 @@ topocentric 位置改正不参与宫位几何。
 位置结果仍有效，速度保持 `NAN`，并设置
 `TAIYIN_HOUSE_RESULT_SPEED_UNAVAILABLE`。
 
-## 已支持系统
+## 支持计算宫头的宫制
+
+下列 14 种内置宫制都能算十二宫头。只要宫头有效，就能用
+[宫头弧入口](#连续宫头弧位置)按黄经查落宫；这和
+[几何落宫](#几何落宫)是两套入口，并非每种宫制都支持后者。
 
 | 标识 | 含义 |
 | --- | --- |
@@ -92,7 +96,14 @@ calc_house_position_from_longitude(&houses, longitude_rad, &position)
 
 它只算黄经在宫头弧上的位置，不代表按该宫制几何定义算出的落宫。
 
-## 考虑黄纬的几何落宫
+## 几何落宫
+
+- **用目标的黄经和黄纬：** Placidus、Koch、Regiomontanus、Campanus、
+  Alcabitius、Polich/Page、Meridian。
+- **走几何入口，但不使用目标黄纬：** Morinus 将目标黄经映射到该宫制的赤道刻度。
+- **用已有宫头按黄经查落宫：** Whole Sign（整宫）、Equal（等宫）、Porphyry、
+  Equal MC、Vehlow、Sripati。这六种宫制和自定义宫制调用几何入口时返回
+  `TAIYIN_ERROR_UNSUPPORTED`。
 
 `calc_house_position_geometric_ut()` 和 `calc_house_position_geometric_tt()`
 沿用 context 的观察地点、岁差和章动模型。调用者传入同一历元下目标在**当日真回归黄道**
@@ -119,9 +130,8 @@ Meridian 直接用目标的赤经；Morinus 则把目标**黄经**映射回分�
 即使黄纬为零，几何宫位的小数部分也不一定等于黄经弧上的比例。几何边界归入从该边界
 开始的宫，包括第 12 宫到第 1 宫的接缝。
 
-其他宫制调用几何入口会得到 `TAIYIN_ERROR_UNSUPPORTED`。Equal MC、Vehlow、
-Sripati 可拿已有宫头，用 `calc_house_position_from_longitude()` 查落宫。没有升落半弧、
-Koch 的东西半区均无解，或目标恰落在投影的奇点时，默认返回 `TAIYIN_EPHEMERIS_ERROR_EVAL_FAILED`。
+没有升落半弧、Koch 的东西半区均无解，或目标恰落在投影的奇点时，
+默认返回 `TAIYIN_EPHEMERIS_ERROR_EVAL_FAILED`。
 几何入口不沿用**宫头**的 Porphyry 回退，也不按极区宫头的显示约定重新编号。几何定义见
 [Swiss Ephemeris 手册 §6.2、§6.5](https://www.astro.com/swisseph/swisseph.htm)。
 

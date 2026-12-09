@@ -47,7 +47,12 @@ If either neighboring sample resolves to a different fallback model, the
 position result remains valid, rates remain `NAN`, and
 `TAIYIN_HOUSE_RESULT_SPEED_UNAVAILABLE` is set.
 
-## Supported Systems
+## House Cusp Systems
+
+The following 14 built-in systems return twelve house cusps. A valid set of
+cusps can be used for [longitude-only placement](#continuous-cusp-arc-position)
+in all 14. That does not imply support for
+[geometric placement](#geometric-house-placement), which uses a separate API.
 
 | Identifier | Meaning |
 | --- | --- |
@@ -111,7 +116,15 @@ house number, a fraction from that cusp to the next cusp, and
 This is deliberately a longitude/cusp-partition operation. It does not claim
 to measure positions along a house system's own geometry.
 
-## Geometric Placement With Ecliptic Latitude
+## Geometric House Placement
+
+- **Uses the target's longitude and latitude:** Placidus, Koch, Regiomontanus,
+  Campanus, Alcabitius, Polich/Page, and Meridian.
+- **Uses the geometric API but ignores the target's latitude:** Morinus maps
+  the target's longitude to the system's equatorial grid.
+- **Use longitude-only placement from the cusps:** Whole Sign, Equal,
+  Porphyry, Equal MC, Vehlow, and Sripati. The geometric API returns
+  `TAIYIN_ERROR_UNSUPPORTED` for these systems and for custom cusp systems.
 
 Use `calc_house_position_geometric_ut()` or `calc_house_position_geometric_tt()`
 with the same observer, epoch, and Earth-orientation models used for the chart.
@@ -147,8 +160,6 @@ with ARMC 0°, obliquity 23.44° and longitude 15°, the Morinus position is
 latitude, the geometric fraction need not equal the fraction along the ecliptic.
 Exact geometric boundaries start the next house, including the 12-to-1 seam.
 
-Other systems return `TAIYIN_ERROR_UNSUPPORTED` from this API. For Equal MC,
-Vehlow and Sripati, use `calc_house_position_from_longitude()` with their cusps.
 A missing semi-arc, a Koch gap with neither sector valid, or a singular
 projection returns `TAIYIN_EPHEMERIS_ERROR_EVAL_FAILED` by default. The separate
 Porphyry fallback for polar **cusps** does not apply to geometric placement.

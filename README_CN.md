@@ -46,8 +46,10 @@ Moon         165.09890     9.39892    56.44370   -21.20311      -21.20311    0.0
   [日月食](doc_cn/eclipse_search.md) · [掩星](doc_cn/occultation_search.md)
 - **中国历法：** 农历与公历互转、查节气和干支，支持部分历史历法规则。
   [农历指南](doc_cn/chinese_calendar.md)
-- **占星排盘：** 回归黄道与恒星黄道宫头、几何落宫、ayanamsha、月球交点和远地点。
-  [宫位](doc_cn/astrology_houses.md) · [恒星黄道](doc_cn/astrology_sidereal.md)
+- **占星排盘：** 14 种宫制可算回归黄道与传统恒星黄道的
+  [宫头](doc_cn/astrology_houses.md#支持计算宫头的宫制)，其中 8 种支持
+  [几何落宫](doc_cn/astrology_houses.md#几何落宫)。也支持
+  [ayanamsha](doc_cn/astrology_sidereal.md)、月球交点和远地点。
 
 [示例目录](examples/README.md)还有日月食搜索、汉代农历等可运行程序。
 想排个星盘，把上面的目标换成 `example_astrology_house_chart` 即可：它会对比

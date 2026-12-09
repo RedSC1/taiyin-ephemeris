@@ -53,9 +53,11 @@ To call the library from your own application, start with the
 - **Chinese calendars:** lunisolar date conversion, solar terms, and the
   sexagenary cycle (Ganzhi), including supported historical calendar rules.
   [Calendar guide](docs/chinese_calendar.md)
-- **Astrology charts:** tropical and sidereal house cusps, geometric house
-  placement, ayanamsha, and lunar nodes and apsides.
-  [Houses](docs/astrology_houses.md) · [Sidereal zodiac](docs/astrology_sidereal.md)
+- **Astrology charts:** 14 systems for tropical and traditional sidereal
+  [house cusps](docs/astrology_houses.md#house-cusp-systems), with
+  [geometric placement](docs/astrology_houses.md#geometric-house-placement)
+  for eight. Also includes [ayanamsha](docs/astrology_sidereal.md), lunar
+  nodes, and apsides.
 
 The [examples directory](examples/README.md) has runnable programs for eclipse
 search, Han-era lunisolar dates, and more. For a chart, build and run

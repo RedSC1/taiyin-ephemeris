@@ -1,14 +1,21 @@
 # Changelog
 
-## Unreleased
+## 1.3.0
 
 - License Taiyin's original code and documentation under Apache-2.0 unless
-  otherwise noted. Third-party licenses and data terms are unchanged.
-- Rebuild the bundled DE442 OPM2 major-body data while keeping the Moon file,
-  source ID, and coverage unchanged. The new bundle is 3.59 MB. Against the
-  original DE442 kernel, the largest sampled geocentric direction errors
-  were 0.368 mas (geometric) and 0.364 mas (apparent). See the
-  [validation results](docs/ephemeris_data_packages.md#bundled-de442-validation).
+  otherwise noted. Third-party terms are unchanged. The ELP/MPP02-derived
+  lunar fallback tables are kept separate with their upstream attribution;
+  [redistribution terms are pending confirmation](docs/ephemeris_provenance.md#elpmpp02--pending-confirmation).
+- Rebuild ten bundled DE442 OPM2 vectors without changing the Moon file,
+  source ID, or coverage. The new bundle is 3.59 MB. The largest sampled
+  direction errors against the original DE442 are 0.258 mas heliocentric
+  geometric, 0.368 mas geocentric geometric, and 0.364 mas geocentric apparent.
+  See [per-body direction and velocity errors](docs/ephemeris_data_packages.md#bundled-de442-validation).
+- Ship [offline tools](tools/opm2/README.md) to reproduce and validate the
+  DE442 bundle. OPM2 evaluation now handles more than 128 residual coefficients
+  per axis without changing the file format.
+- Document [house cusp and geometric placement support](docs/astrology_houses.md)
+  separately. The supported systems and C ABI 11 are unchanged.
 
 ## 1.2.0
 
