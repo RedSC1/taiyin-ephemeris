@@ -3,13 +3,15 @@ import pathlib
 import tempfile
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 import numpy as np
 
 import codec
 from common import fresh_output
+from dense import errors, raw_states
 from fit import Source, widths_for
-from validate import tt_epochs
+from validate import prepare_specs, tt_epochs
 
 
 class OfflineToolsTest(unittest.TestCase):
@@ -40,6 +42,57 @@ class OfflineToolsTest(unittest.TestCase):
 
     def test_release_tt_grid_count(self):
         self.assertEqual(len(tt_epochs(2289434.5, 2687684.5, 1.3171, -3027215.5)), 302367)
+
+    def test_heliocentric_earth_and_moon_use_separate_spk_edges(self):
+        class Edge:
+            def __init__(self, x, v):
+                self.x = x
+                self.v = v
+
+            def evaluate(self, epochs, derivative=False):
+                return np.broadcast_to([self.v if derivative else self.x, 0., 0.], (len(epochs), 3))
+
+        raw = {(0, 10): Edge(1., .1), (0, 3): Edge(20., 2.),
+               (3, 399): Edge(-.1, -.01), (3, 301): Edge(4., .4),
+               (0, 2): Edge(22., 2.2)}
+        states = raw_states(raw, np.array([2451545.]), 10, [399, 301, 3])
+        np.testing.assert_allclose(states[0, :, 0], [18.9, 23., 19.])
+        np.testing.assert_allclose(states[0, :, 3], [1.89, 2.3, 1.9])
+
+        geocentric = raw_states(raw, np.array([2451545.]), 399, [301, 2])
+        np.testing.assert_allclose(geocentric[0, :, 0], [4.1, 2.1])
+        np.testing.assert_allclose(geocentric[0, :, 3], [.41, .21])
+
+        def probe(_path, _epochs, _bodies, _center):
+            shifted = states[:, :1, :].copy()
+            shifted[:, :, 1] = 1e-6
+            return shifted
+
+        epoch = np.array([2451545.])
+        native = errors(probe, ("candidate",), raw, epoch, 399, 10, False)
+        angle = errors(probe, ("candidate",), raw, epoch, 399, 10, True)
+        self.assertAlmostEqual(native[0, 0, 0], .001)
+        self.assertAlmostEqual(angle[0, 0, 0], np.arctan2(1e-6, 18.9) * 180 / np.pi * 3600000)
+
+    def test_heliocentric_specs_skip_sun_and_include_derived_earth(self):
+        def model(target, center):
+            return SimpleNamespace(
+                ephe=SimpleNamespace(body_id=target, center_id=center,
+                                     coverage_start_jd=2451545., coverage_end_jd=2451547.),
+                grid=SimpleNamespace(origin_jd=2451545., period_days=1., first_segment_index=0,
+                                     segment_count=2),
+            )
+
+        bundles = {"sun": model(10, 0), "emb": model(3, 0),
+                   "moon": model(301, 399), "venus": model(2, 10)}
+        files = {name: name for name in bundles}
+        with patch("validate.codec.read_opm2", side_effect=bundles.__getitem__):
+            *_, requests = prepare_specs(files, None, "heliocentric", "plain")
+            self.assertEqual([(name, target, center, len(deps)) for name, target, center, deps in requests],
+                             [("emb", 3, 10, 2), ("moon", 301, 10, 3), ("venus", 2, 10, 1),
+                              ("earth", 399, 10, 3)])
+            with self.assertRaisesRegex(ValueError, "Sun has no heliocentric direction"):
+                prepare_specs(files, ["sun"], "heliocentric", "plain")
 
     def test_output_refuses_input_and_overwrite(self):
         with tempfile.TemporaryDirectory() as temporary:

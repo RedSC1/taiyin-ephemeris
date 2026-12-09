@@ -24,20 +24,22 @@ def raw_states(raw,t,center,bodies):
         earth = state(0,3) + earth_edge
         return np.stack([state(3,301)-earth_edge if b==301 else state(0,b)-earth for b in bodies],axis=1)
     if center == 10:
-        s = state(0,10)
-        return np.stack([state(0,b)-s for b in bodies],axis=1)
+        sun = state(0, 10)
+        return np.stack([
+            state(0, 3) + state(3, b) - sun if b in (301, 399) else state(0, b) - sun
+            for b in bodies
+        ], axis=1)
     assert center == 0
     return np.stack([state(0,3)+state(3,399) if b==399 else state(0,b) for b in bodies],axis=1)
 
 
-def errors(probe, folders, raw, jd, target, center):
+def errors(probe, folders, raw, jd, target, center, direction):
     ref = raw_states(raw,jd,center,[target])[:,0]
     result = np.empty((len(folders),2,len(jd)))
     for i,folder in enumerate(folders):
         pos = probe(folder,jd,[target],center)[:,0]
-        # EMB is probed in its native SSB frame and scored by absolute km;
-        # its useful contribution to geocentric error is reflected in Sun.
-        result[i,0] = (angles(pos[:,:3],ref[:,:3]) if center==399
+        # A native SSB-to-EMB vector can also be scored in metres.
+        result[i,0] = (angles(pos[:,:3],ref[:,:3]) if direction
                        else np.linalg.norm(pos[:,:3]-ref[:,:3],axis=1)*1000)
         result[i,1] = np.linalg.norm(pos[:,3:]-ref[:,3:],axis=1)*1e6/86400
     return result
@@ -47,7 +49,7 @@ def own_grid(bounds,nodes,phase=PHASE):
     return bounds[:-1,None]+np.diff(bounds)[:,None]*(np.arange(nodes)+phase)/nodes
 
 
-def seam_errors(probe, folders, raw, seam, target, center, eps):
+def seam_errors(probe, folders, raw, seam, target, center, eps, direction):
     jd = (seam[:,None]+np.array([-eps,eps])).ravel()
     result = np.empty((len(folders),2,len(seam)))
     for start in range(0,len(jd),CHUNK):
@@ -59,7 +61,7 @@ def seam_errors(probe, folders, raw, seam, target, center, eps):
             state = probe(folder,t,[target],center)[:,0]
             jump = state[1::2]-state[::2]-true_step
             row = result[i,:,start//2:(start+len(t))//2]
-            if center==399:
+            if direction:
                 row[0] = angles(ref[1::2,:3]+jump[:,:3],ref[1::2,:3])
             else:
                 row[0] = np.linalg.norm(jump[:,:3],axis=1)*1000
@@ -98,15 +100,17 @@ def refine_grid(values, bounds, extra, own_count, nodes, keep=20, samples=2048):
                                     for a,b in sorted(windows) if b>a]))
 
 
-def eval_body(name, target, center, deps, folders, shared, spk, lo, hi, nodes, variants, refine_peaks=True):
+def eval_body(name, target, center, deps, folders, shared, spk, lo, hi, nodes,
+              variants, refine_peaks, direction):
     t0 = time.monotonic()
     probe = load_geometric(shared)
-    primary = 'angle_mas' if center==399 else 'position_m'
+    primary = 'angle_mas' if direction else 'position_m'
     with SPK.open(str(spk)) as bsp:
         if center == 0:
             keys = [(0, target)]
         elif center == 10:
-            keys = [(0, target), (0, 10)]
+            keys = ([(0, 10), (0, 3), (3, target)] if target in (301, 399)
+                    else [(0, target), (0, 10)])
         elif target == 301:
             keys = [(0, 3), (3, 399), (3, 301)]
         else:
@@ -130,10 +134,10 @@ def eval_body(name, target, center, deps, folders, shared, spk, lo, hi, nodes, v
             jd = own_grid(bounds[step:end],nodes).ravel()
             assert not np.intersect1d(jd,legacy,assume_unique=True).size
             assert not np.intersect1d(jd,own_grid(bounds[step:end],64,.371).ravel(),assume_unique=True).size
-            values[:,:,step*nodes:(end-1)*nodes] = errors(probe,folders,raw,jd,target,center)
+            values[:,:,step*nodes:(end-1)*nodes] = errors(probe,folders,raw,jd,target,center,direction)
         for i in range(0,len(extra),CHUNK):
             jd = extra[i:i+CHUNK]
-            values[:,:,own_count+i:own_count+i+len(jd)] = errors(probe,folders,raw,jd,target,center)
+            values[:,:,own_count+i:own_count+i+len(jd)] = errors(probe,folders,raw,jd,target,center,direction)
         held_out = {}
         for label,variant in zip(variants,values):
             dst = held_out[label] = {}
@@ -148,9 +152,9 @@ def eval_body(name, target, center, deps, folders, shared, spk, lo, hi, nodes, v
         refine = (refine_grid(values,bounds,extra,own_count,nodes)
                   if refine_peaks else np.empty(0))
         del values
-        rvalues = np.concatenate([errors(probe,folders,raw,refine[i:i+CHUNK],target,center)
+        rvalues = np.concatenate([errors(probe,folders,raw,refine[i:i+CHUNK],target,center,direction)
                                   for i in range(0,len(refine),CHUNK)],axis=2) if len(refine) else None
-        seam = seam_errors(probe,folders,raw,oedges,target,center,SEAM_EPS[0])
+        seam = seam_errors(probe,folders,raw,oedges,target,center,SEAM_EPS[0],direction)
         return name,dict(main_count=counts[0],extra_count=counts[1],held_out=held_out,
                          zoom_count=len(refine),zoom=summarize(rvalues,refine,primary,variants) if len(refine) else None,
                          opm_seam_count=len(oedges),opm_seams=summarize(seam,oedges,primary,variants) if len(oedges) else None,

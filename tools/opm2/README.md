@@ -95,6 +95,13 @@ Earth–Moon barycenter is compared relative to the SSB, in metres.
 Use `--baseline /path/to/previous-bundle` to evaluate an earlier bundle on the
 same samples, including the fine sweep around peaks found in either product.
 Use `--window START END --nodes 16 --no-peak-refinement` for a quick check.
+`--mode heliocentric` runs the same sampling scheme with the Sun as the origin,
+reporting direction and velocity-vector errors under the `heliocentric` key
+in `VALIDATION.json`. The Sun has no direction from itself and is omitted.
+When the Earth–Moon barycenter and Moon are present, the default sweep also
+includes the reconstructed Earth (or select it with `--body earth`). To
+reproduce both sets of tables, run the default geocentric validation and the
+heliocentric validation separately, with different output directories.
 `--mode native` can verify individual stored vectors without the rest of a
 geocentric bundle. Validation copies the OPM2 inputs and refuses an output
 directory that already exists. Raw BSP files are read locally; no downloads or

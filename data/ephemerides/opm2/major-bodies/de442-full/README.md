@@ -22,30 +22,36 @@ slightly by model.
 ## Validation
 
 The frozen package was evaluated through the C API against original DE442.
-Geometric validation used 1,024 independent interior epochs per segment plus
-boundary probes (32.9 million body/epoch pairs), followed by 3.4 million more
-points near observed peaks. Geocentric apparent directions were tested
-separately at 302,367 TT epochs per body, every 1.3171 days, with identical
-corrections on the compressed and original routes. The largest sampled
-direction errors were 0.368 mas (geometric) and 0.364 mas (apparent), both
-for Venus.
+The geometric sweeps cover JD `2289434.5–2687684.5` (TDB) and use 1,024
+interior epochs per segment, plus boundary probes and peak refinement. The geocentric
+apparent directions were sampled separately at 302,367 TT epochs per body
+with the same corrections on the compressed and original routes.
 
-| Body | Geocentric geometric P99 (mas) | Geometric sampled maximum (mas) | Apparent sampled maximum (mas) |
+Direction errors are **P99 / sampled maximum**, in **mas**. The heliocentric
+sampled maximum is 0.258 mas (Mercury); the geocentric maxima are 0.368 mas
+(geometric) and 0.364 mas (apparent), both for Venus.
+
+| Body | Heliocentric geometric | Geocentric geometric | Geocentric apparent |
 | --- | ---: | ---: | ---: |
-| Sun | 0.068 | 0.102 | 0.100 |
-| Moon | 0.181 | 0.252 | 0.239 |
-| Mercury | 0.108 | 0.226 | 0.225 |
-| Venus | 0.183 | 0.368 | 0.364 |
-| Mars | 0.115 | 0.209 | 0.205 |
-| Jupiter | 0.155 | 0.239 | 0.239 |
-| Saturn | 0.062 | 0.094 | 0.094 |
-| Uranus | 0.046 | 0.074 | 0.074 |
-| Neptune | 0.044 | 0.056 | 0.056 |
-| Pluto | 0.038 | 0.059 | 0.059 |
+| Sun | — | 0.068 / 0.102 | 0.068 / 0.100 |
+| Moon | 0.068 / 0.103 | 0.181 / 0.252 | 0.181 / 0.239 |
+| Mercury | 0.115 / 0.258 | 0.108 / 0.226 | 0.108 / 0.225 |
+| Venus | 0.028 / 0.047 | 0.183 / 0.368 | 0.183 / 0.364 |
+| Earth (reconstructed) | 0.068 / 0.102 | — | — |
+| Earth–Moon barycenter | 0.068 / 0.102 | — | — |
+| Mars | 0.032 / 0.056 | 0.115 / 0.209 | 0.115 / 0.205 |
+| Jupiter | 0.141 / 0.201 | 0.155 / 0.239 | 0.156 / 0.239 |
+| Saturn | 0.061 / 0.086 | 0.062 / 0.094 | 0.062 / 0.094 |
+| Uranus | 0.045 / 0.075 | 0.046 / 0.074 | 0.046 / 0.074 |
+| Neptune | 0.043 / 0.057 | 0.044 / 0.056 | 0.043 / 0.056 |
+| Pluto | 0.038 / 0.058 | 0.038 / 0.059 | 0.038 / 0.059 |
 
-The sampling and unrounded metrics are in [`MANIFEST.json`](MANIFEST.json).
-These numbers measure reconstruction against DE442, not absolute astrometric
-accuracy or a certified continuous maximum.
+The Earth row is reconstructed from the Earth–Moon barycenter and the Moon.
+The geocentric direction of the barycenter is not tabulated; the separate
+SSB-to-barycenter position error is **56.290 / 72.236 m**.
+The sampling and unrounded direction and velocity metrics are in
+[`MANIFEST.json`](MANIFEST.json). These numbers measure reconstruction against
+DE442, not absolute astrometric accuracy or a certified continuous maximum.
 For velocity and segment-boundary comparisons, see the
 [English](../../../../../docs/ephemeris_data_packages.md#bundled-de442-validation)
 or [Chinese](../../../../../doc_cn/ephemeris_data_packages.md#随附-de442-精度验证)

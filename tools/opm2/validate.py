@@ -57,23 +57,54 @@ def prepare_specs(files, selected, mode, arithmetic, source_id=None):
         align_starts(grid, arithmetic)
         models[name] = (model.ephe, grid.edges)
         by_target[model.ephe.body_id] = name
+    derive_earth = mode == "heliocentric" and 399 not in by_target and {3, 301} <= by_target.keys()
+    if selected is None:
+        selected = [name for name, (eph, _) in models.items()
+                    if mode != "heliocentric" or eph.body_id != 10]
+        if derive_earth and "earth" not in models:
+            selected.append("earth")
     for name in selected:
+        if derive_earth and name == "earth" and name not in models:
+            continue
         if name not in models:
             raise ValueError(f"no bundle file for {name!r}")
-    if mode != "native" and ({3, 10, 301} - by_target.keys()):
+    if mode == "heliocentric" and 10 not in by_target:
+        raise ValueError("heliocentric validation requires a Sun vector in the bundle")
+    if mode not in ("native", "heliocentric") and ({3, 10, 301} - by_target.keys()):
         raise ValueError("geocentric validation needs Sun, Earth–Moon barycenter, and Moon; use --mode native for individual vectors")
     lo = max(e.coverage_start_jd for e, _ in models.values())
     hi = min(e.coverage_end_jd for e, _ in models.values())
     requests = []
     for name in selected:
+        if mode == "heliocentric" and name == "earth" and name not in models:
+            # The derived geocenter uses the EMB's grid and the Moon's
+            # boundaries as first-class probes.
+            deps = [models[by_target[target]][1] for target in (3, 301, 10)]
+            requests.append((name, 399, 10, deps))
+            continue
         eph, edges = models[name]
-        center = eph.center_id if mode == "native" else (0 if eph.body_id == 3 else 399)
         deps = [edges]
-        if center == 399 and eph.body_id != 301:
+        if mode == "heliocentric":
+            if eph.body_id == 10:
+                raise ValueError("the Sun has no heliocentric direction")
+            center = 10
+            if eph.center_id != 10:
+                deps.append(models[by_target[10]][1])
+            if eph.body_id == 301:
+                if 3 not in by_target:
+                    raise ValueError("heliocentric lunar validation requires an Earth–Moon barycenter vector")
+                deps.append(models[by_target[3]][1])
+        elif mode == "native":
+            center = eph.center_id
+        else:
+            center = 0 if eph.body_id == 3 else 399
+        if mode not in ("native", "heliocentric") and center == 399 and eph.body_id != 301:
             deps.extend(models[by_target[target]][1] for target in (3, 301))
             if eph.center_id == 10:
                 deps.append(models[by_target[10]][1])
         requests.append((name, eph.body_id, center, deps))
+    if not requests:
+        raise ValueError("no supported targets selected")
     return models, lo, hi, requests
 
 
@@ -86,7 +117,8 @@ def main():
     parser.add_argument("--library", required=True, type=Path, help="Taiyin C ABI .so or .dylib")
     parser.add_argument("--cc", default="cc", help="C compiler for the verification adapter")
     parser.add_argument("--output", required=True, type=Path, help="new, separate report directory")
-    parser.add_argument("--mode", choices=["both", "geometric", "apparent", "native"], default="both")
+    parser.add_argument("--mode", choices=["both", "geometric", "heliocentric", "apparent", "native"],
+                        default="both", help="heliocentric measures geometric directions from the Sun")
     parser.add_argument("--body", action="append", help="restrict to a filename stem (repeatable)")
     parser.add_argument("--window", nargs=2, metavar=("START", "END"), type=float, help="verification JD interval")
     parser.add_argument("--nodes", type=int, default=1024, help="geometric interior nodes per segment")
@@ -101,7 +133,7 @@ def main():
         spk = args.spk.resolve()
         spk_hash = check_spk(spk, recipe)
         files = bundle_files(args.bundle, recipe)
-        selected = list(dict.fromkeys(args.body or files))
+        selected = list(dict.fromkeys(args.body)) if args.body else None
         arithmetic = recipe.get("fit_grid_arithmetic", "fused")
         models, lo, hi, requests = prepare_specs(files, selected, args.mode, arithmetic, recipe.get("source_id"))
         variants = {"candidate": files}
@@ -134,8 +166,9 @@ def main():
                 hashes[label][path.name] = digest(path)
                 shutil.copyfile(path, dest / path.name)
         report = {"spk_sha256": spk_hash, "opm2_sha256": hashes, "jd_tdb": [lo, hi]}
-        if args.mode in ("both", "geometric", "native"):
-            geo = report["geometric"] = {"interior_nodes": args.nodes, "phase": PHASE, "bodies": {}}
+        if args.mode in ("both", "geometric", "heliocentric", "native"):
+            report_key = "heliocentric" if args.mode == "heliocentric" else "geometric"
+            geo = report[report_key] = {"interior_nodes": args.nodes, "phase": PHASE, "bodies": {}}
             # Warm the isolated copies before parallel readers touch their catalogs.
             state = load_geometric(shared)
             _, body, center, _ = requests[0]
@@ -145,6 +178,7 @@ def main():
                 futures = [pool.submit(
                     eval_body, *request, tuple(copies.values()), shared, spk, lo, hi,
                     args.nodes, tuple(copies), not args.no_peak_refinement,
+                    args.mode == "heliocentric" or request[2] == 399,
                 ) for request in requests]
                 for future in as_completed(futures):
                     name, metrics = future.result()
