@@ -530,6 +530,18 @@ double normalize_degrees_local(double x) noexcept {
     return x;
 }
 
+bool local_solar_horizon_contains(
+    SplitJulianDate jd, SplitJulianDate rise, SplitJulianDate set
+) noexcept {
+    const bool has_rise = split_julian_date_is_finite(rise);
+    const bool has_set = split_julian_date_is_finite(set);
+    if (has_rise && has_set && set < rise) {
+        // The two crossings bracket the night, not the daylight span.
+        return jd <= set || jd >= rise;
+    }
+    return (!has_rise || jd >= rise) && (!has_set || jd <= set);
+}
+
 double solar_obscuration(double separation_deg, double sun_radius_deg, double moon_radius_deg) noexcept {
     if (separation_deg >= sun_radius_deg + moon_radius_deg) return 0.0;
     if (separation_deg <= std::fabs(moon_radius_deg - sun_radius_deg)) {
@@ -898,43 +910,37 @@ Status seed_local_solar_probe_table_maximum(
         }
     }
 
-    double best_offset = table.samples[best_index].offset_days;
-    if (best_index > 0 && best_index + 1 < table.count) {
-        const double ym = local_probe_sample_magnitude(table.samples[best_index - 1]);
-        const double y0 = local_probe_sample_magnitude(table.samples[best_index]);
-        const double yp = local_probe_sample_magnitude(table.samples[best_index + 1]);
-        const double curvature = ym - 2.0 * y0 + yp;
-        if (curvature < -1.0e-14) {
-            double offset = 0.5 * (ym - yp) / curvature * 0.125;
-            if (offset > 0.125) offset = 0.125;
-            if (offset < -0.125) offset = -0.125;
-            best_offset += offset;
+    // A central eclipse has a sharp magnitude peak. Near that peak the
+    // parabolic step could see non-negative curvature, never move, and seed
+    // the exact solve outside the inner contacts. Keep the same interpolant
+    // but bracket its maximum; no extra ephemeris evaluations are needed.
+    double lo = table.samples[std::max(0, best_index - 1)].offset_days;
+    double hi = table.samples[std::min(table.count - 1, best_index + 1)].offset_days;
+    constexpr double ratio = 0.6180339887498948482;
+    auto magnitude_at = [&](double t) {
+        return local_probe_sample_magnitude(interpolate_local_probe_sample(table, t));
+    };
+    double a = hi - ratio * (hi - lo);
+    double b = lo + ratio * (hi - lo);
+    double fa = magnitude_at(a);
+    double fb = magnitude_at(b);
+    for (int i = 0; i < 24; ++i) {
+        if (fa < fb) {
+            lo = a;
+            a = b;
+            fa = fb;
+            b = lo + ratio * (hi - lo);
+            fb = magnitude_at(b);
+        } else {
+            hi = b;
+            b = a;
+            fb = fa;
+            a = hi - ratio * (hi - lo);
+            fa = magnitude_at(a);
         }
     }
-
-    double step = 20.0 / 1440.0;
-    for (int i = 0; i < 6; ++i) {
-        const LocalSolarProbeSample sm = interpolate_local_probe_sample(table, best_offset - step);
-        const LocalSolarProbeSample s0 = interpolate_local_probe_sample(table, best_offset);
-        const LocalSolarProbeSample sp = interpolate_local_probe_sample(table, best_offset + step);
-        const double ym = local_probe_sample_magnitude(sm);
-        const double y0 = local_probe_sample_magnitude(s0);
-        const double yp = local_probe_sample_magnitude(sp);
-        const double curvature = ym - 2.0 * y0 + yp;
-        if (curvature < -1.0e-14) {
-            double correction = 0.5 * (ym - yp) / curvature * step;
-            if (correction > step) correction = step;
-            if (correction < -step) correction = -step;
-            best_offset += correction;
-        }
-        if (best_offset < table.samples[0].offset_days) {
-            best_offset = table.samples[0].offset_days;
-        }
-        if (best_offset > table.samples[table.count - 1].offset_days) {
-            best_offset = table.samples[table.count - 1].offset_days;
-        }
-        step *= 0.5;
-    }
+    const double best_offset = std::max(fa, fb) > best_mag
+        ? (fa < fb ? b : a) : table.samples[best_index].offset_days;
 
     if (!std::isfinite(best_offset)) return TAIYIN_ERROR_UNSUPPORTED;
     *out_jd_tt = table.center_jd_tt + best_offset;
@@ -1561,9 +1567,7 @@ Status complete_local_solar_eclipse_contacts_from_max(
         if (fast_rise_set.altitude_state == TAIYIN_SOLAR_VISIBILITY_ALTITUDE_STATE_ALWAYS_ABOVE) {
             maximum_visible = true;
         } else if (fast_rise_set.altitude_state == TAIYIN_SOLAR_VISIBILITY_ALTITUDE_STATE_CROSSES) {
-            maximum_visible =
-                (!split_julian_date_is_finite(sun_s_jd) || best_jd >= sun_s_jd)
-                && (!split_julian_date_is_finite(sun_j_jd) || best_jd <= sun_j_jd);
+            maximum_visible = local_solar_horizon_contains(best_jd, sun_s_jd, sun_j_jd);
         }
         if (maximum_visible) {
             out->kind |= TAIYIN_ECLIPSE_VISIBLE_AT_OBSERVER;
@@ -1619,18 +1623,20 @@ Status complete_local_solar_eclipse_contacts_from_max(
     if (split_julian_date_is_finite(sun_s_jd) || split_julian_date_is_finite(sun_j_jd)) {
         for (size_t ci = 0; ci < TAIYIN_LOCAL_SOLAR_CONTACT_COUNT; ++ci) {
             if (!split_julian_date_is_finite(out->contact_jd_tt[ci])) continue;
-            bool below = false;
-            if (split_julian_date_is_finite(sun_s_jd) && out->contact_jd_tt[ci] < sun_s_jd) below = true;
-            if (split_julian_date_is_finite(sun_j_jd) && out->contact_jd_tt[ci] > sun_j_jd) below = true;
-            if (below) out->contact_jd_tt[ci] = invalid_jd();
+            if (!local_solar_horizon_contains(out->contact_jd_tt[ci], sun_s_jd, sun_j_jd)) {
+                out->contact_jd_tt[ci] = invalid_jd();
+            }
         }
-        if (best_jd < sun_s_jd && out->sunrise_magnitude > 0.0) {
-            out->magnitude = out->sunrise_magnitude;
-            out->kind |= TAIYIN_ECLIPSE_MAXIMUM_VISIBLE;
-        }
-        if (best_jd > sun_j_jd && out->sunset_magnitude > 0.0) {
-            out->magnitude = out->sunset_magnitude;
-            out->kind |= TAIYIN_ECLIPSE_MAXIMUM_VISIBLE;
+        if ((out->kind & TAIYIN_ECLIPSE_VISIBLE_AT_OBSERVER) == 0u) {
+            const double rise_mag = split_julian_date_is_finite(sun_s_jd) && best_jd < sun_s_jd
+                ? out->sunrise_magnitude : 0.0;
+            const double set_mag = split_julian_date_is_finite(sun_j_jd) && best_jd > sun_j_jd
+                ? out->sunset_magnitude : 0.0;
+            const double visible_mag = std::max(rise_mag, set_mag);
+            if (visible_mag > 0.0) {
+                out->magnitude = visible_mag;
+                out->kind |= TAIYIN_ECLIPSE_MAXIMUM_VISIBLE;
+            }
         }
     }
     if (!split_julian_date_is_finite(sun_s_jd) && !split_julian_date_is_finite(sun_j_jd)

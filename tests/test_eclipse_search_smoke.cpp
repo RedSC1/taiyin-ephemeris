@@ -6,6 +6,7 @@
 #include "taiyin/runtime/eclipse_search.h"
 #include "taiyin/runtime/native_context.h"
 #include "taiyin/runtime/runtime.h"
+#include "taiyin/runtime/solar_visibility.h"
 #include "taiyin/status.h"
 #include "taiyin/time.h"
 
@@ -2662,6 +2663,56 @@ int main() {
         }
         if (expect_kind_has(new_york_partial.kind, TAIYIN_ECLIPSE_PARTIAL | TAIYIN_ECLIPSE_VISIBLE_AT_OBSERVER, "NYC local partial search")) return 1;
         if (expect_close_days(new_york_partial.maximum_jd_ut, 2460409.309436735231, 120.0 / 86400.0, "NYC local partial search maximum")) return 1;
+    }
+
+    // A sharp peak between coarse probe samples must not reduce an annular
+    // eclipse to partial or make the annular-only filter skip it.
+    {
+        NativeCalcContext site = make_context_with_observer(-106.65, 35.08, 1619.0);
+        site.eclipse_moon_radius_model_id = dispatch::ECLIPSE_MOON_MEAN;
+        LocalSolarEclipseResultUt found, fixed;
+        if (expect_status(search_next_local_solar_eclipse_ut(
+                &site, split_jd(2460225.0), TAIYIN_ECLIPSE_ANNULAR, flags, &found, &diag),
+                "Albuquerque 2023 annular search")) return 1;
+        if (expect_status(solve_local_solar_eclipse_at_ut(
+                &site, split_jd(2460232.25), flags, &fixed, &diag),
+                "Albuquerque 2023 fixed eclipse")) return 1;
+        if (expect_kind_has(found.kind, TAIYIN_ECLIPSE_ANNULAR, "Albuquerque annular kind")) return 1;
+        const auto c2 = found.contact_jd_ut[TAIYIN_LOCAL_SOLAR_CONTACT_C2];
+        const auto c3 = found.contact_jd_ut[TAIYIN_LOCAL_SOLAR_CONTACT_C3];
+        if (!(c2 < found.maximum_jd_ut && found.maximum_jd_ut < c3)) {
+            return fail("Albuquerque annular contacts must bracket greatest eclipse");
+        }
+        if (expect_close_days(found.maximum_jd_ut, scalar_jd(fixed.maximum_jd_ut),
+                0.001 / 86400.0, "Albuquerque search/fixed greatest eclipse")) return 1;
+    }
+
+    // In this high-latitude window the first crossing is a sunset. That
+    // sunset and the next sunrise enclose the night, not a daylight interval.
+    {
+        const double lon = -53.67, lat = 66.94, height = 20.0;
+        NativeCalcContext site = make_context_with_observer(lon, lat, height);
+        site.eclipse_moon_radius_model_id = dispatch::ECLIPSE_MOON_MEAN;
+        LocalSolarEclipseResult found;
+        if (expect_status(search_next_local_solar_eclipse_tt(
+                &site, split_jd(2457090.0), TAIYIN_ECLIPSE_PARTIAL, flags, &found, &diag),
+                "Sisimiut 2015 sunrise-visible local search")) return 1;
+        if (expect_kind_has(found.kind, TAIYIN_ECLIPSE_PARTIAL | TAIYIN_ECLIPSE_MAXIMUM_VISIBLE,
+                "Sisimiut sunrise-visible kind")) return 1;
+        if (expect_bits_clear(found.kind, TAIYIN_ECLIPSE_VISIBLE_AT_OBSERVER,
+                "Sisimiut geometric maximum is below horizon")) return 1;
+        if (expect_status(native_context_set_geocentric_observer(&site, TAIYIN_BODY_EARTH, TAIYIN_BODY_SSB),
+                "Sisimiut horizon context")) return 1;
+        SolarRiseSetFastResult horizon;
+        if (expect_status(compute_solar_rise_set_fast_tt(&site, found.maximum_jd_tt, lon, lat, height,
+                TAIYIN_SOLAR_VISIBILITY_LIMB_UPPER, 0.0, TAIYIN_SOLAR_VISIBILITY_FLAG_NO_REFRACTION,
+                &horizon, &diag), "Sisimiut horizon crossings")) return 1;
+        if (!(horizon.set_jd_tt < found.maximum_jd_tt && found.maximum_jd_tt < horizon.rise_jd_tt
+                && horizon.rise_jd_tt < found.contact_jd_tt[TAIYIN_LOCAL_SOLAR_CONTACT_C4])
+            || split_julian_date_is_finite(found.contact_jd_tt[TAIYIN_LOCAL_SOLAR_CONTACT_C1])
+            || !(found.sunrise_magnitude > 0.0)) {
+            return fail("Sisimiut search must hide C1 at night and keep C4 after sunrise");
+        }
     }
 
     // Local search should include eclipses visible at sunrise/sunset even when
