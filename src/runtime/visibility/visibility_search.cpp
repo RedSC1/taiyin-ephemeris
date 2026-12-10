@@ -1,10 +1,14 @@
 #include "runtime/visibility/visibility_search_internal.h"
 
+#include "internal/earth_orientation.h"
 #include "runtime/visibility/visibility_math_internal.h"
 #include "runtime/visibility/visibility_sampling_internal.h"
 
+#include "taiyin/angle.h"
+#include "taiyin/dispatch.h"
 #include "taiyin/runtime/observed_position.h"
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 
@@ -249,6 +253,189 @@ Status refine_bisection(
     return TAIYIN_STATUS_OK;
 }
 
+// Bracket prediction only. The nine-point daily basis models the slowly
+// changing coefficients of the diurnal sine and cosine (solar-fast).
+constexpr int kDailyFitSize = 9;
+constexpr int kDailyFitScan = 144;
+const double kDailyGuard = 0.2 * TAIYIN_DEG_TO_RAD;
+constexpr double kWindowEdgeDays = 120.0 / 86400.0;
+
+void daily_basis(double x, double* a) noexcept {
+    const double w = 2.0 * TAIYIN_PI * 1.00273790935;
+    const double c = std::cos(w * x), s = std::sin(w * x), x2 = x * x;
+    a[0] = 1.0; a[1] = x; a[2] = x2;
+    a[3] = c; a[4] = s; a[5] = x*c;
+    a[6] = x*s; a[7] = x2*c; a[8] = x2*s;
+}
+
+bool fit_daily_curve(double (&a)[kDailyFitSize][kDailyFitSize + 1]) noexcept {
+    for (int i = 0; i < kDailyFitSize; ++i) {
+        int p = i;
+        for (int j = i + 1; j < kDailyFitSize; ++j) {
+            if (std::fabs(a[j][i]) > std::fabs(a[p][i])) p = j;
+        }
+        if (!(std::fabs(a[p][i]) > 1.0e-13)) return false;
+        std::swap(a[i], a[p]);
+        const double divisor = a[i][i];
+        for (int j = i; j <= kDailyFitSize; ++j) a[i][j] /= divisor;
+        for (int r = 0; r < kDailyFitSize; ++r) {
+            if (r == i) continue;
+            const double factor = a[r][i];
+            for (int j = i; j <= kDailyFitSize; ++j) a[r][j] -= factor * a[i][j];
+        }
+    }
+    return true;
+}
+
+bool can_predict_daily_moon_bracket(
+    const NativeCalcContext& context, const VisibilityAltitudeSearchSpec& spec,
+    double span, bool refract, uint64_t* model_generation
+) noexcept {
+    switch (context.route_rule_id) {
+    case TAIYIN_EPHEMERIS_ROUTE_AUTO:
+    case TAIYIN_EPHEMERIS_ROUTE_OPM2:
+    case TAIYIN_EPHEMERIS_ROUTE_SPK:
+        break;
+    default:
+        return false;
+    }
+
+    // The proxy assumes a smooth diurnal curve over a near-daily window.
+    if (span < 0.95 || span > 1.05
+        || std::fabs(context.observer_location.latitude_rad) > 65.0 * TAIYIN_DEG_TO_RAD
+        || std::fabs(spec.target_altitude_rad) > 2.0 * TAIYIN_DEG_TO_RAD
+        || context.topocentric_observer_model == TAIYIN_NATIVE_TOPOCENTRIC_OBSERVER_EXPLICIT_OFFSET) return false;
+
+    // Only the standard model has the near-horizon inversion used below.
+    if (refract && context.refraction_model_id != dispatch::REFRACTION_BENNETT) return false;
+
+    return internal::builtin_earth_orientation_models(context.model_context.precession_model_id,
+        context.model_context.nutation_model_id, model_generation);
+}
+
+bool try_daily_moon_bracket(
+    const NativeCalcContext& context, const VisibilityAltitudeSearchSpec& spec,
+    double step, double tolerance, VisibilityAltitudeSearchResult* out,
+    SplitJulianDate* lo, double* flo, SplitJulianDate* hi, double* fhi
+) noexcept {
+    const double span = spec.end_jd_ut - spec.start_jd_ut;
+    const bool refract = (spec.observed_flags & TAIYIN_OBSERVED_REFRACTION) != 0u
+        || spec.residual_mode == TAIYIN_VISIBILITY_RESIDUAL_APPARENT_UPPER_LIMB
+        || spec.residual_mode == TAIYIN_VISIBILITY_RESIDUAL_APPARENT_LOWER_LIMB;
+    uint64_t model_generation = 0;
+    if (!can_predict_daily_moon_bracket(context, spec, span, refract, &model_generation)) return false;
+
+    const int limb = spec.residual_mode == TAIYIN_VISIBILITY_RESIDUAL_CENTER_ALTITUDE ? 0
+        : (spec.residual_mode == TAIYIN_VISIBILITY_RESIDUAL_TRUE_LOWER_LIMB
+            || spec.residual_mode == TAIYIN_VISIBILITY_RESIDUAL_APPARENT_LOWER_LIMB) ? -1 : 1;
+    double target = spec.target_altitude_rad;
+    if (refract) {
+        // The proxy must stay smooth; invert the standard model only where
+        // its continuous near-horizon branch encloses the threshold.
+        double a = -0.9 * TAIYIN_DEG_TO_RAD, b = 3.0 * TAIYIN_DEG_TO_RAD;
+        double ya, yb;
+        if (visibility_apply_refraction_from_context(&context, a, spec.observed_flags, &ya) != TAIYIN_STATUS_OK
+            || visibility_apply_refraction_from_context(&context, b, spec.observed_flags, &yb) != TAIYIN_STATUS_OK
+            || !(ya < target && target < yb)) return false;
+        for (int i = 0; i < 27; ++i) {
+            const double m = (a + b) * 0.5;
+            double y;
+            if (visibility_apply_refraction_from_context(&context, m, spec.observed_flags, &y) != TAIYIN_STATUS_OK)
+                return false;
+            if (y < target) a = m;
+            else b = m;
+        }
+        target = (a + b) * 0.5;
+    }
+
+    uint32_t probe_flags = 0;
+    SourceSwitchTracker probe_tracker(&probe_flags);
+    NativeCalcContext probe_context = context;
+    probe_context.source_tracker = &probe_tracker;
+    VisibilityAltitudeSearchResult probe;
+    const auto sample_fit = [&](const SplitJulianDate& t, double* proxy) noexcept {
+        double altitude, az, ha, distance;
+        if (visibility_sample_body_center_horizontal_ut(&probe_context, spec.body_id, t,
+                spec.observed_flags & ~TAIYIN_OBSERVED_REFRACTION,
+                &altitude, &az, &ha, &distance, nullptr, nullptr, nullptr) != TAIYIN_STATUS_OK) return false;
+        const double offset = limb == 0 ? 0.0 : limb * visibility_angular_radius_rad(
+            spec.physical_radius_km, radius_distance_au(spec, distance));
+        *proxy = std::sin(altitude) - std::sin(target - offset);
+        double event = altitude + offset;
+        if (refract && visibility_apply_refraction_from_context(&probe_context, event, spec.observed_flags, &event)
+                != TAIYIN_STATUS_OK) return false;
+        ++probe.sample_count;
+        update_range(&probe, t, event - spec.target_altitude_rad);
+        return std::isfinite(*proxy);
+    };
+
+    double left, right;
+    if (!sample_fit(spec.start_jd_ut, &left) || !sample_fit(spec.end_jd_ut, &right)
+        || std::fabs(left) < kDailyGuard || std::fabs(right) < kDailyGuard) return false;
+    double curve[kDailyFitSize][kDailyFitSize + 1];
+    for (int i = 0; i < kDailyFitSize; ++i) {
+        const double t = span * (i + 0.5) / kDailyFitSize;
+        daily_basis(t - span * 0.5, curve[i]);
+        if (!sample_fit(spec.start_jd_ut + t, &curve[i][kDailyFitSize])) return false;
+    }
+    if (!fit_daily_curve(curve)) return false;
+    const auto fit = [&](double t) noexcept {
+        double a[kDailyFitSize];
+        daily_basis(t - span * 0.5, a);
+        double y = 0.0;
+        for (int i = 0; i < kDailyFitSize; ++i) y += a[i] * curve[i][kDailyFitSize];
+        return y;
+    };
+    if (std::fabs(fit(0.0)) < kDailyGuard || std::fabs(fit(span)) < kDailyGuard
+        || std::fabs(left - fit(0.0)) > 2.0 * kDailyGuard
+        || std::fabs(right - fit(span)) > 2.0 * kDailyGuard) return false;
+
+    double predicted = -1.0, prev = fit(0.0), previous_slope = 0.0;
+    const double dx = span / kDailyFitScan;
+    for (int i = 1; i <= kDailyFitScan; ++i) {
+        const double t = i * dx, y = fit(t), slope = (y - prev) / dx;
+        if (i > 1 && slope * previous_slope <= 0.0 && std::fabs(prev) < kDailyGuard) return false;
+        if ((y < 0.0) != (prev < 0.0)) {
+            if (std::fabs(slope) < 0.5) return false;
+            double a = t - dx, b = t;
+            for (int k = 0; k < 18; ++k) {
+                const double m = (a + b) * 0.5;
+                if ((fit(m) < 0.0) == (prev < 0.0)) a = m;
+                else b = m;
+            }
+            if (a < kWindowEdgeDays || b > span - kWindowEdgeDays) return false;
+            if (predicted < 0.0 && crossing_direction_matches(
+                    crossing_direction_from_residuals(prev, y), spec.crossing_direction))
+                predicted = (a + b) * 0.5;
+        }
+        prev = y;
+        previous_slope = slope;
+    }
+    if (predicted < 0.0) return false;
+
+    // Recreate the old grid by repeated addition, not by recombining a full
+    // JD or multiplying the step. Identical inputs give identical bisection.
+    *lo = spec.start_jd_ut;
+    while (*lo < spec.end_jd_ut) {
+        const SplitJulianDate next = *lo + step;
+        *hi = next > spec.end_jd_ut ? spec.end_jd_ut : next;
+        if (!(*hi > *lo)) return false;
+        if (*hi - spec.start_jd_ut >= predicted) break;
+        *lo = *hi;
+    }
+    int direction;
+    if (sample_residual(&probe_context, spec, *lo, flo, &probe, false, nullptr) != TAIYIN_STATUS_OK
+        || sample_residual(&probe_context, spec, *hi, fhi, &probe, false, nullptr) != TAIYIN_STATUS_OK
+        || model_generation != dispatch::model_registry_generation()
+        || (probe_flags & kResultFlagFallbackOccurred) != 0u
+        || std::fabs(*flo) <= tolerance || std::fabs(*fhi) <= tolerance
+        || !bracket_crosses(*flo, *fhi, tolerance, spec.crossing_direction, &direction)) return false;
+    probe.altitude_state = TAIYIN_VISIBILITY_ALTITUDE_STATE_CROSSES;
+    probe.crossing_direction = direction;
+    *out = probe;
+    return true;
+}
+
 Status try_tangent_vertex(
     const NativeCalcContext* context,
     const VisibilityAltitudeSearchSpec& spec,
@@ -316,7 +503,8 @@ VisibilityAltitudeSearchSpec::VisibilityAltitudeSearchSpec() noexcept
       residual_tolerance_rad(kDefaultResidualToleranceRad),
       observed_flags(0u),
       residual_sampler(0),
-      residual_sampler_data(0) {}
+      residual_sampler_data(0),
+      predict_daily_moon_bracket(false) {}
 
 VisibilityAltitudeSearchResult::VisibilityAltitudeSearchResult() noexcept
     : altitude_state(TAIYIN_VISIBILITY_ALTITUDE_STATE_NOT_FOUND),
@@ -345,6 +533,14 @@ Status visibility_search_altitude_interval_ut(
     const double residual_tolerance = spec.residual_tolerance_rad >= 0.0
         ? spec.residual_tolerance_rad
         : kDefaultResidualToleranceRad;
+
+    if (context && spec.predict_daily_moon_bracket) {
+        SplitJulianDate lo, hi;
+        double flo, fhi;
+        if (try_daily_moon_bracket(*context, spec, step_days, residual_tolerance, out, &lo, &flo, &hi, &fhi)) {
+            return refine_bisection(context, spec, lo, flo, hi, fhi, tolerance_days, out, diagnostic);
+        }
+    }
 
     SplitJulianDate prev_t = spec.start_jd_ut;
     double prev_y = 0.0;

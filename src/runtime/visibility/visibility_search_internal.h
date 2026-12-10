@@ -41,6 +41,8 @@ struct VisibilityAltitudeSearchSpec {
     uint64_t observed_flags;
     VisibilityAltitudeResidualSampler residual_sampler;
     const void* residual_sampler_data;
+    // Only the public Moon rise/set APIs opt into the daily bracket predictor.
+    bool predict_daily_moon_bracket;
 
     VisibilityAltitudeSearchSpec() noexcept;
 };

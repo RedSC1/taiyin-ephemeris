@@ -19,6 +19,11 @@ struct EarthOrientation {
     double eo_rad;
 };
 
+// Resolves defaults as well as explicit IDs and checks the registered
+// callbacks. The generation lets a speculative caller discard stale work.
+bool builtin_earth_orientation_models(int precession, int nutation,
+    uint64_t* generation) noexcept;
+
 // Shared model resolution for apparent matrices and terrestrial rotation.
 bool earth_orientation(int precession, int nutation, const SplitJulianDate& tt,
     bool locate_origin, EarthOrientation* out) noexcept;

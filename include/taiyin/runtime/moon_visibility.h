@@ -48,6 +48,8 @@ struct MoonVisibilityEventResult {
     MoonVisibilityEventResult() noexcept;
 };
 
+// A daily search may use a fitted curve to select a bracket; final time
+// refinement still uses the selected ephemeris and the requested horizon.
 Status search_moon_rise_set_ut(
     const NativeCalcContext* context,
     const SplitJulianDate& start_jd_ut,

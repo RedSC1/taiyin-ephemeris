@@ -2,6 +2,7 @@
 #include "runtime/visibility/visibility_math_internal.h"
 
 #include "taiyin/body_id.h"
+#include "taiyin/dispatch.h"
 #include "taiyin/runtime/native_context.h"
 #include "taiyin/runtime/runtime.h"
 #include "taiyin/status.h"
@@ -390,6 +391,85 @@ void test_invalid_arguments_and_atmosphere(int* failures) {
         failures);
 }
 
+void test_daily_bracket_keeps_original_crossings(int* failures) {
+    using namespace taiyin::runtime;
+    NativeCalcContext context = make_context(116.4, 39.9, 0.0);
+    expect_status(native_context_set_route_rule(&context, TAIYIN_EPHEMERIS_ROUTE_OPM2),
+        taiyin::TAIYIN_STATUS_OK, "OPM2 route for daily lunar bracket", failures);
+    const uint64_t refraction_flags[] = {0, TAIYIN_MOON_VISIBILITY_FLAG_REFRACTION};
+    int accelerated = 0;
+    for (int day : {2460311, 2460322, 2460355}) {
+        const taiyin::SplitJulianDate start = taiyin::SplitJulianDate(day, 0.0) - (0.5 + 116.4 / 360.0);
+        for (int limb : {TAIYIN_MOON_VISIBILITY_LIMB_CENTER, TAIYIN_MOON_VISIBILITY_LIMB_UPPER}) {
+            for (uint64_t refraction : refraction_flags) {
+                VisibilityAltitudeSearchResult reference;
+                MoonVisibilityEventResult current;
+                expect_status(moon_visibility_search_rise_set_at_horizon_ut(&context, start, start + 1.0,
+                    TAIYIN_MOON_VISIBILITY_EVENT_RISE, limb, 0, refraction, &reference, nullptr),
+                    taiyin::TAIYIN_STATUS_OK, "original daily lunar search", failures);
+                expect_status(search_moon_rise_set_ut(&context, start, start + 1.0,
+                    TAIYIN_MOON_VISIBILITY_EVENT_RISE, limb,
+                    refraction ? refraction : TAIYIN_MOON_VISIBILITY_FLAG_NO_REFRACTION, &current),
+                    taiyin::TAIYIN_STATUS_OK, "public daily lunar search", failures);
+                expect_true(taiyin::split_julian_date_is_finite(reference.jd_ut) && reference.jd_ut == current.jd_ut,
+                    "daily predictor preserves original bisection epoch", failures);
+                if (current.sample_count != reference.sample_count) ++accelerated;
+            }
+        }
+    }
+    expect_true(accelerated > 0, "daily lunar predictor actually used", failures);
+}
+
+void test_default_custom_orientation_skips_daily_bracket(int* failures) {
+    using namespace taiyin;
+    using namespace taiyin::runtime;
+    const int custom_precession = dispatch::PRECESSION_CUSTOM_START + 77;
+    const int custom_nutation = dispatch::NUTATION_CUSTOM_START + 77;
+    dispatch::PrecessionModelEntry precession;
+    dispatch::NutationModelEntry nutation;
+    const bool registered = dispatch::find_precession_model(dispatch::PRECESSION_VONDRAK2011, &precession)
+        && dispatch::find_nutation_model(dispatch::NUTATION_IAU2000B, &nutation)
+        && dispatch::add_precession_model(dispatch::PrecessionModelEntry(custom_precession, precession.eval))
+        && dispatch::add_nutation_model(dispatch::NutationModelEntry(custom_nutation, nutation.eval));
+    expect_true(registered, "register defaultable custom orientation aliases", failures);
+    if (!registered) return;
+
+    NativeCalcContext context = make_context(116.4, 39.9, 0.0);
+    expect_status(native_context_set_route_rule(&context, TAIYIN_EPHEMERIS_ROUTE_OPM2),
+        TAIYIN_STATUS_OK, "OPM2 route for default orientation test", failures);
+    const SplitJulianDate start = SplitJulianDate(2451545, 0.0) - (0.5 + 116.4 / 360.0);
+    const auto compare = [&](bool should_predict) {
+        VisibilityAltitudeSearchResult reference;
+        MoonVisibilityEventResult current;
+        expect_status(moon_visibility_search_rise_set_at_horizon_ut(&context, start, start + 1.0,
+            TAIYIN_MOON_VISIBILITY_EVENT_SET, TAIYIN_MOON_VISIBILITY_LIMB_CENTER, 0.0, 0,
+            &reference, nullptr), TAIYIN_STATUS_OK, "legacy with selected orientation", failures);
+        expect_status(search_moon_rise_set_ut(&context, start, start + 1.0, TAIYIN_MOON_VISIBILITY_EVENT_SET,
+            TAIYIN_MOON_VISIBILITY_LIMB_CENTER, TAIYIN_MOON_VISIBILITY_FLAG_NO_REFRACTION, &current),
+            TAIYIN_STATUS_OK, "public Moon search with selected orientation", failures);
+        expect_true(split_julian_date_is_finite(reference.jd_ut) && reference.jd_ut == current.jd_ut,
+            "original crossing with selected orientation", failures);
+        expect_true((reference.sample_count != current.sample_count) == should_predict,
+            "daily bracket only when both resolved models are builtin", failures);
+    };
+
+    context.model_context.precession_model_id = dispatch::MODEL_SELECTION_DEFAULT;
+    context.model_context.nutation_model_id = dispatch::MODEL_SELECTION_DEFAULT;
+    compare(true);
+    if (dispatch::insert_precession_priority_model(0, custom_precession)) {
+        compare(false);
+        expect_true(dispatch::remove_precession_priority_model(custom_precession), "restore precession priority", failures);
+    } else {
+        expect_true(false, "prefer custom precession by default", failures);
+    }
+    if (dispatch::insert_nutation_priority_model(0, custom_nutation)) {
+        compare(false);
+        expect_true(dispatch::remove_nutation_priority_model(custom_nutation), "restore nutation priority", failures);
+    } else {
+        expect_true(false, "prefer custom nutation by default", failures);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -399,6 +479,8 @@ int main() {
         test_polar_no_event_oracles(&failures);
         test_transit_oracles(&failures);
         test_invalid_arguments_and_atmosphere(&failures);
+        test_daily_bracket_keeps_original_crossings(&failures);
+        test_default_custom_orientation_skips_daily_bracket(&failures);
     }
     if (failures != 0) {
         std::cerr << failures << " Moon visibility checks failed\n";

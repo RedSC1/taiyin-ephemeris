@@ -417,6 +417,15 @@ bool locate(const Models& m, const SplitJulianDate& tt, EarthOrientation* o) {
 
 }  // namespace
 
+bool builtin_earth_orientation_models(int precession, int nutation, uint64_t* generation) noexcept {
+    Models selected;
+    if (!select_models(precession, nutation, &selected) || !selected.builtin_p || !selected.builtin_n) {
+        return false;
+    }
+    if (generation) *generation = selected.generation;
+    return true;
+}
+
 bool equinox_orientation(const dispatch::PrecessionModelEntry& p,
     const dispatch::NutationModelEntry& n, const SplitJulianDate& tt,
     EarthOrientation* out) noexcept {

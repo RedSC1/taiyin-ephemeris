@@ -28,7 +28,8 @@ Status moon_visibility_search_rise_set_at_horizon_ut(
     double horizon_altitude_rad,
     uint64_t moon_visibility_flags,
     VisibilityAltitudeSearchResult* out,
-    EphemerisEvalDiagnostic* diagnostic
+    EphemerisEvalDiagnostic* diagnostic,
+    bool predict_daily_bracket = false
 ) noexcept;
 
 Status moon_visibility_search_transit_ut(

@@ -244,7 +244,8 @@ Status search_moon_rise_set_at_horizon_ut(
         horizon_altitude_rad,
         internal_flags,
         &internal_result,
-        diagnostic);
+        diagnostic,
+        true);
     if (st != TAIYIN_STATUS_OK) return st;
     copy_result(internal_result, out);
     return TAIYIN_STATUS_OK;
@@ -304,7 +305,8 @@ Status moon_visibility_search_rise_set_at_horizon_ut(
     double horizon_altitude_rad,
     uint64_t moon_visibility_flags,
     VisibilityAltitudeSearchResult* out,
-    EphemerisEvalDiagnostic* diagnostic
+    EphemerisEvalDiagnostic* diagnostic,
+    bool predict_daily_bracket
 ) noexcept {
     if (!context
         || !out
@@ -321,6 +323,7 @@ Status moon_visibility_search_rise_set_at_horizon_ut(
         return TAIYIN_ERROR_INVALID_ARGUMENT;
     }
     VisibilityAltitudeSearchSpec spec = base_moon_spec(start_jd_ut, end_jd_ut, event_kind, horizon_altitude_rad);
+    spec.predict_daily_moon_bracket = predict_daily_bracket;
     const bool use_refraction = (moon_visibility_flags & TAIYIN_MOON_VISIBILITY_FLAG_REFRACTION) != 0u;
     const bool fixed_disc_size = (moon_visibility_flags & TAIYIN_MOON_VISIBILITY_FLAG_FIXED_DISC_SIZE) != 0u;
     if (use_refraction
