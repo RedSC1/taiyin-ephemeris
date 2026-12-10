@@ -1,7 +1,9 @@
 #include "taiyin/runtime/observed_position.h"
 #include "internal/earth_orientation.h"
 
+#include "runtime/apparent/major_body_apparent_internal.h"
 #include "runtime/core/native_context_checks.h"
+#include "runtime/core/runtime_state_block_adapter.h"
 #include "runtime/core/time_scale_diagnostic.h"
 
 #include "taiyin/angle.h"
@@ -155,7 +157,7 @@ bool eval_model_sidereal(
     double* out_sidereal,
     double* out_sidereal_rate
 ) noexcept {
-    if (!out_sidereal || !out_sidereal_rate) {
+    if (!out_sidereal) {
         return false;
     }
     return gast_model_rad(
@@ -164,14 +166,14 @@ bool eval_model_sidereal(
         jd_ut1,
         jd_tt,
         out_sidereal)
-        && gast_rate_model_rad_per_day(
+        && (!out_sidereal_rate || gast_rate_model_rad_per_day(
             model_context.precession_model_id,
             model_context.nutation_model_id,
             jd_tt,
             0.0,
             0.0,
             step_days,
-            out_sidereal_rate);
+            out_sidereal_rate));
 }
 
 Status set_true_equator_model_topocentric_observer(
@@ -340,6 +342,7 @@ Status calc_observed_resolved_scales(
     const bool want_topocentric = (flags & TAIYIN_OBSERVED_TOPOCENTRIC) != 0u;
     const bool want_horizontal = (flags & (TAIYIN_OBSERVED_HORIZONTAL | TAIYIN_OBSERVED_REFRACTION)) != 0u;
     const bool want_refraction = (flags & TAIYIN_OBSERVED_REFRACTION) != 0u;
+    const bool want_speed = (flags & TAIYIN_OBSERVED_SPEED) != 0u;
     if (want_topocentric && context->observer_id != TAIYIN_BODY_EARTH) {
         set_diagnostics(
             diagnostics,
@@ -438,11 +441,16 @@ Status calc_observed_resolved_scales(
     apparent_request.position_flags = static_cast<uint32_t>(
         flags & TAIYIN_OBSERVED_CALCULATION_FLAGS_MASK);
     apparent_request.options = &options;
-    apparent_request.source_tracker = scratch.source_tracker;
+
+    RuntimeStateEvalContext eval_context;
+    eval_context.route_rule_id = scratch.route_rule_id;
+    eval_context.route_rules = scratch.route_rules;
+    eval_context.source_tracker = scratch.source_tracker;
 
     MajorBodyApparentBatchResult apparent_result;
     EphemerisEvalDiagnostic batch_diagnostic;
-    const Status apparent_status = eval_global_major_body_apparent_batch(
+    const Status apparent_status = eval_major_body_apparent_batch_in_context(
+        eval_context,
         apparent_request,
         &apparent_result,
         &batch_diagnostic);
@@ -464,7 +472,7 @@ Status calc_observed_resolved_scales(
                 jd_tt,
                 options.matrix_derivative_step_days,
                 &sidereal,
-                &local_sidereal_rate)) {
+                want_speed ? &local_sidereal_rate : nullptr)) {
             set_diagnostics(diagnostics, body_count, body_ids, TAIYIN_ERROR_UNSUPPORTED, context->observer_id, jd_tdb);
             return TAIYIN_ERROR_UNSUPPORTED;
         }
@@ -487,7 +495,7 @@ Status calc_observed_resolved_scales(
                 local_sidereal,
                 scratch.observer_location.latitude_rad);
             out[i].refracted_horizontal = out[i].horizontal;
-            if ((flags & TAIYIN_OBSERVED_SPEED) != 0u) {
+            if (want_speed) {
                 topocentric_velocity_to_horizontal_rates(
                     apparent_result.bodies[i].apparent_state.position_au,
                     apparent_result.bodies[i].apparent_state.velocity_au_per_day,
@@ -507,7 +515,7 @@ Status calc_observed_resolved_scales(
                 refraction_atmosphere.relative_humidity,
                 refraction_atmosphere.wavelength_micrometer,
                 refraction_model);
-            if ((flags & TAIYIN_OBSERVED_SPEED) != 0u) {
+            if (want_speed) {
                 out[i].refracted_horizontal_rates = refract_horizontal_rates(
                     out[i].horizontal,
                     out[i].horizontal_rates,

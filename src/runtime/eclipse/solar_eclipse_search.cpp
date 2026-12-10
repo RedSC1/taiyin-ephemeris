@@ -54,7 +54,9 @@ Status complete_local_solar_eclipse_contacts_from_max(
     FastApparentCorrectionSeries* corrections,
     const SolarBesselianPolynomial* besselian_seed,
     LocalSolarEclipseResult* out,
-    EphemerisEvalDiagnostic* diagnostic
+    EphemerisEvalDiagnostic* diagnostic,
+    LocalSolarEclipseResult* geometric = nullptr,
+    SplitJulianDate* visible_maximum = nullptr
 ) noexcept;
 
 Status compute_solar_besselian_polynomial_tt_with_corrections(
@@ -562,13 +564,15 @@ Status search_solar_eclipses_ut(
     return TAIYIN_STATUS_OK;
 }
 
-Status search_next_local_solar_eclipse_tt(
+static Status search_next_local_solar_eclipse_tt_impl(
     const NativeCalcContext* context,
     SplitJulianDate jd_start_tt,
     uint32_t kind_filter,
     uint64_t flags,
     LocalSolarEclipseResult* out,
-    EphemerisEvalDiagnostic* diagnostic
+    EphemerisEvalDiagnostic* diagnostic,
+    LocalSolarEclipseSearchResult* explicit_result,
+    LocalEclipseVisibility visibility
 ) noexcept {
     if (out != nullptr) {
         init_local_solar_result(out);
@@ -658,7 +662,7 @@ Status search_next_local_solar_eclipse_tt(
             continue;
         }
 
-        if (!local_solar_eclipse_visible_for_search(candidate)) {
+        if (!explicit_result && !local_solar_eclipse_visible_for_search(candidate)) {
             if (!solar_kind_matches_filter(candidate.kind, kind_filter)) {
                 continue;
             }
@@ -705,8 +709,9 @@ Status search_next_local_solar_eclipse_tt(
             continue;
         }
 
-        if (include_contacts(flags) || flags == 0) {
-            const FastApparentOptions contact_window_options = local_solar_eclipse_window_options(flags);
+        if (explicit_result || include_contacts(flags) || flags == 0) {
+            const uint64_t contact_flags = explicit_result ? flags | TAIYIN_ECLIPSE_INCLUDE_CONTACTS : flags;
+            const FastApparentOptions contact_window_options = local_solar_eclipse_window_options(contact_flags);
             FastApparentCorrectionConfig contact_config = probe_correction_config;
             contact_config.initial_half_days = 6.0 / 24.0;
             correction_status = init_fast_correction_series(
@@ -722,19 +727,36 @@ Status search_next_local_solar_eclipse_tt(
             SolarBesselianPolynomial contact_seed;
             const Status seed_status = compute_solar_besselian_polynomial_tt_with_corrections(
                 &local, candidate.maximum_jd_tt, 12.0, 3.0, 2,
-                flags, &window_series, &contact_seed, diagnostic);
+                contact_flags, &window_series, &contact_seed, diagnostic);
             const SolarBesselianPolynomial* contact_seed_ptr =
                 seed_status == TAIYIN_STATUS_OK ? &contact_seed : nullptr;
-            *out = candidate;
-            clear_local_solar_contact_outputs(out);
+            LocalSolarEclipseResult projected = candidate;
+            LocalSolarEclipseResult geometric;
+            SplitJulianDate visible_maximum = invalid_jd();
+            clear_local_solar_contact_outputs(&projected);
             st = complete_local_solar_eclipse_contacts_from_max(
                 &local,
                 longitude_deg, latitude_deg, height_m,
-                flags, true,
+                contact_flags, true,
                 &window_series, contact_seed_ptr,
-                out, diagnostic);
+                &projected, diagnostic,
+                explicit_result ? &geometric : nullptr,
+                explicit_result ? &visible_maximum : nullptr);
             if (st != TAIYIN_STATUS_OK) {
+                if (!explicit_result) *out = projected;
                 return st;
+            }
+            if (explicit_result) {
+                if (!split_julian_date_is_finite(visible_maximum)) {
+                    if (visibility == LocalEclipseVisibility::VisibleOnly) continue;
+                    clear_local_solar_contact_outputs(&projected);
+                    projected.magnitude = std::nan("");
+                }
+                explicit_result->geometric = geometric;
+                explicit_result->visibility = projected;
+                explicit_result->visible_maximum_jd_tt = visible_maximum;
+            } else {
+                *out = projected;
             }
         } else {
             *out = candidate;
@@ -745,6 +767,62 @@ Status search_next_local_solar_eclipse_tt(
     }
 
     return TAIYIN_EVENT_ERROR_NOT_FOUND;
+}
+
+Status search_next_local_solar_eclipse_tt(
+    const NativeCalcContext* context, SplitJulianDate jd_start_tt,
+    uint32_t kind_filter, uint64_t flags, LocalSolarEclipseResult* out,
+    EphemerisEvalDiagnostic* diagnostic
+) noexcept {
+    return search_next_local_solar_eclipse_tt_impl(context, jd_start_tt, kind_filter,
+        flags, out, diagnostic, nullptr, LocalEclipseVisibility::VisibleOnly);
+}
+
+Status search_next_local_solar_eclipse_tt_with_visibility(
+    const NativeCalcContext* context, SplitJulianDate jd_start_tt,
+    uint32_t kind_filter, uint64_t flags, LocalEclipseVisibility visibility,
+    LocalSolarEclipseSearchResult* out, EphemerisEvalDiagnostic* diagnostic
+) noexcept {
+    if (!out) return TAIYIN_ERROR_INVALID_ARGUMENT;
+    init_local_solar_result(&out->geometric);
+    init_local_solar_result(&out->visibility);
+    out->visible_maximum_jd_tt = invalid_jd();
+    if (visibility != LocalEclipseVisibility::VisibleOnly
+        && visibility != LocalEclipseVisibility::IncludeInvisible) {
+        return TAIYIN_ERROR_INVALID_ARGUMENT;
+    }
+    return search_next_local_solar_eclipse_tt_impl(context, jd_start_tt, kind_filter,
+        flags, &out->visibility, diagnostic, out, visibility);
+}
+
+static Status fill_local_solar_search_ut(
+    const NativeCalcContext* context, const LocalSolarEclipseResult& tt_out,
+    LocalSolarEclipseResultUt* out, EphemerisEvalDiagnostic* diagnostic
+) noexcept {
+    out->kind = tt_out.kind;
+    Status st = eclipse_tt_to_ut(*context, tt_out.maximum_jd_tt, &out->maximum_jd_ut, &out->delta_t_seconds, diagnostic);
+    if (st != TAIYIN_STATUS_OK) return st;
+    out->magnitude = tt_out.magnitude;
+    out->obscuration = tt_out.obscuration;
+    out->sun_altitude_deg = tt_out.sun_altitude_deg;
+    out->sun_azimuth_deg = tt_out.sun_azimuth_deg;
+    out->duration_seconds = tt_out.duration_seconds;
+    out->moon_sun_radius_ratio = tt_out.moon_sun_radius_ratio;
+    out->position_angle_c1_deg = tt_out.position_angle_c1_deg;
+    out->position_angle_c4_deg = tt_out.position_angle_c4_deg;
+    out->vertex_angle_c1_deg = tt_out.vertex_angle_c1_deg;
+    out->vertex_angle_c4_deg = tt_out.vertex_angle_c4_deg;
+    out->sunrise_magnitude = tt_out.sunrise_magnitude;
+    out->sunset_magnitude = tt_out.sunset_magnitude;
+    for (size_t i = 0; i < TAIYIN_LOCAL_SOLAR_CONTACT_COUNT; ++i) {
+        if (split_julian_date_is_finite(tt_out.contact_jd_tt[i])) {
+            st = eclipse_tt_to_ut(*context, tt_out.contact_jd_tt[i], &out->contact_jd_ut[i], nullptr, diagnostic);
+            if (st != TAIYIN_STATUS_OK) return st;
+        } else {
+            out->contact_jd_ut[i] = invalid_jd();
+        }
+    }
+    return TAIYIN_STATUS_OK;
 }
 
 Status search_next_local_solar_eclipse_ut(
@@ -775,30 +853,58 @@ Status search_next_local_solar_eclipse_ut(
         kind_filter, flags, &tt_out, diagnostic);
     if (st != TAIYIN_STATUS_OK) return st;
 
-    out->kind = tt_out.kind;
-    st = eclipse_tt_to_ut(*context, tt_out.maximum_jd_tt, &out->maximum_jd_ut, &out->delta_t_seconds, diagnostic);
-    if (st != TAIYIN_STATUS_OK) return st;
-    out->magnitude = tt_out.magnitude;
-    out->obscuration = tt_out.obscuration;
-    out->sun_altitude_deg = tt_out.sun_altitude_deg;
-    out->sun_azimuth_deg = tt_out.sun_azimuth_deg;
-    out->duration_seconds = tt_out.duration_seconds;
-    out->moon_sun_radius_ratio = tt_out.moon_sun_radius_ratio;
-    out->position_angle_c1_deg = tt_out.position_angle_c1_deg;
-    out->position_angle_c4_deg = tt_out.position_angle_c4_deg;
-    out->vertex_angle_c1_deg = tt_out.vertex_angle_c1_deg;
-    out->vertex_angle_c4_deg = tt_out.vertex_angle_c4_deg;
-    out->sunrise_magnitude = tt_out.sunrise_magnitude;
-    out->sunset_magnitude = tt_out.sunset_magnitude;
-    for (size_t i = 0; i < TAIYIN_LOCAL_SOLAR_CONTACT_COUNT; ++i) {
-        if (split_julian_date_is_finite(tt_out.contact_jd_tt[i])) {
-            st = eclipse_tt_to_ut(*context, tt_out.contact_jd_tt[i], &out->contact_jd_ut[i], nullptr, diagnostic);
-            if (st != TAIYIN_STATUS_OK) return st;
-        } else {
-            out->contact_jd_ut[i] = invalid_jd();
-        }
+    return fill_local_solar_search_ut(context, tt_out, out, diagnostic);
+}
+
+Status search_next_local_solar_eclipse_ut_with_visibility(
+    const NativeCalcContext* context, SplitJulianDate jd_start_ut,
+    uint32_t kind_filter, uint64_t flags, LocalEclipseVisibility visibility,
+    LocalSolarEclipseSearchResultUt* out, EphemerisEvalDiagnostic* diagnostic
+) noexcept {
+    if (!out) return TAIYIN_ERROR_INVALID_ARGUMENT;
+    init_local_solar_ut_result(&out->geometric);
+    init_local_solar_ut_result(&out->visibility);
+    out->visible_maximum_jd_ut = invalid_jd();
+    if (!context || !split_julian_date_is_finite(jd_start_ut)
+        || !valid_local_solar_eclipse_flags(flags)
+        || !native_context_has_observer_location(*context)
+        || (visibility != LocalEclipseVisibility::VisibleOnly
+            && visibility != LocalEclipseVisibility::IncludeInvisible)) {
+        return TAIYIN_ERROR_INVALID_ARGUMENT;
     }
-    return TAIYIN_STATUS_OK;
+    SplitJulianDate cursor;
+    Status st = eclipse_ut_to_tt(*context, jd_start_ut, &cursor, nullptr, diagnostic);
+    if (st != TAIYIN_STATUS_OK) return st;
+    const bool backward = (flags & TAIYIN_ECLIPSE_BACKWARD) != 0u;
+    // TT/UT1 conversion need not round-trip to the same last bit. Apply
+    // the exclusive start check in the caller's scale.
+    for (;;) {
+        LocalSolarEclipseSearchResult tt_out;
+        st = search_next_local_solar_eclipse_tt_with_visibility(
+            context, cursor, kind_filter, flags, visibility, &tt_out, diagnostic);
+        if (st != TAIYIN_STATUS_OK) return st;
+        LocalSolarEclipseSearchResultUt result;
+        st = fill_local_solar_search_ut(context, tt_out.geometric, &result.geometric, diagnostic);
+        if (st != TAIYIN_STATUS_OK) return st;
+        if (backward ? result.geometric.maximum_jd_ut < jd_start_ut
+                     : result.geometric.maximum_jd_ut > jd_start_ut) {
+            st = fill_local_solar_search_ut(context, tt_out.visibility, &result.visibility, diagnostic);
+            if (st != TAIYIN_STATUS_OK) return st;
+            result.visible_maximum_jd_ut = invalid_jd();
+            if (split_julian_date_is_finite(tt_out.visible_maximum_jd_tt)) {
+                st = eclipse_tt_to_ut(*context, tt_out.visible_maximum_jd_tt,
+                    &result.visible_maximum_jd_ut, nullptr, diagnostic);
+                if (st != TAIYIN_STATUS_OK) return st;
+            }
+            *out = result;
+            return TAIYIN_STATUS_OK;
+        }
+        if (backward ? !(tt_out.geometric.maximum_jd_tt < cursor)
+                     : !(tt_out.geometric.maximum_jd_tt > cursor)) {
+            return TAIYIN_EPHEMERIS_ERROR_EVAL_FAILED;
+        }
+        cursor = tt_out.geometric.maximum_jd_tt;
+    }
 }
 
 }  // namespace runtime

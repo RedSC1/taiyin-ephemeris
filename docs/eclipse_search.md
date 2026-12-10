@@ -570,6 +570,24 @@ Use `solve_*` when the date is near a known eclipse lunation. Use `search_next_*
 
 Refraction is off by default. If `TAIYIN_LOCAL_LUNAR_ECLIPSE_REFRACTION` is set, contact sampling and moonrise/moonset use the context refraction model and atmosphere fields.
 
+### Explicit observer visibility filter
+
+The C++ `search_next_local_{solar,lunar}_eclipse_{tt,ut}_with_visibility`
+functions accept the same `LocalEclipseVisibility` enum:
+
+- `VisibleOnly`: accept an event if any phase is visible at the observer.
+  The geometric maximum does not have to be above the horizon.
+- `IncludeInvisible`: return the next matching eclipse even if it is
+  entirely below the horizon. A solar eclipse must still have geometric
+  Sun–Moon overlap at the site.
+
+The explicit solar search returns both `geometric` (unclipped contacts)
+and `visibility` (visible contacts), plus the visible maximum time when
+there is one. The explicit lunar search keeps the global contact times,
+computed with barycentric light time, and reports site visibility flags.
+The original searches keep their behavior: solar skips invisible events;
+lunar can return them with visibility flags clear.
+
 ### Global Solar Eclipses
 
 ```cpp

@@ -5,9 +5,13 @@
 
 #include "taiyin/angle.h"
 #include "taiyin/body_id.h"
+#include "taiyin/corrections.h"
+#include "taiyin/dispatch.h"
+#include "taiyin/runtime/moon_visibility.h"
 #include "taiyin/runtime/native_context.h"
 #include "taiyin/runtime/observed_position.h"
 #include "taiyin/runtime/runtime.h"
+#include "taiyin/runtime/solar_visibility.h"
 #include "taiyin/status.h"
 #include "taiyin/time.h"
 
@@ -23,6 +27,7 @@ constexpr double kSunRadiusKm = 695700.0;
 struct SyntheticResidualData {
     double center_jd_ut;
     double scale;
+    double level;
 };
 
 struct SyntheticAngleData {
@@ -138,8 +143,20 @@ taiyin::Status synthetic_parabola_residual(
     if (!user_data || !out_residual_rad) return taiyin::TAIYIN_ERROR_INVALID_ARGUMENT;
     const SyntheticResidualData* data = static_cast<const SyntheticResidualData*>(user_data);
     const double dt = scalar_jd(jd_ut) - data->center_jd_ut;
-    *out_residual_rad = data->scale * dt * dt;
+    *out_residual_rad = data->scale * dt * dt + data->level;
     (void)diagnostic;
+    return taiyin::TAIYIN_STATUS_OK;
+}
+
+taiyin::Status synthetic_asymmetric_residual(
+    const void* user_data,
+    const taiyin::SplitJulianDate& jd_ut,
+    double* out_residual_rad,
+    taiyin::runtime::EphemerisEvalDiagnostic*
+) noexcept {
+    const auto& data = *static_cast<const SyntheticResidualData*>(user_data);
+    const double x = scalar_jd(jd_ut) - data.center_jd_ut;
+    *out_residual_rad = data.scale * (data.level - x * x) * (1.0 + 4.0 * x + 8.0 * x * x);
     return taiyin::TAIYIN_STATUS_OK;
 }
 
@@ -359,7 +376,7 @@ void test_synthetic_tangent_classification(int* failures) {
     EphemerisEvalDiagnostic diagnostic;
     VisibilityAltitudeSearchResult result;
 
-    const SyntheticResidualData lower_tangent = {1000.55, 1.0};
+    const SyntheticResidualData lower_tangent = {1000.55, 1.0, 0.0};
     VisibilityAltitudeSearchSpec lower_spec = synthetic_spec(&lower_tangent);
     expect_status(
         visibility_search_altitude_interval_ut(0, lower_spec, &result, &diagnostic),
@@ -373,7 +390,7 @@ void test_synthetic_tangent_classification(int* failures) {
     expect_near(result.min_residual_rad, 0.0, 0.0, "synthetic lower tangent min", failures);
     expect_true(result.max_residual_rad > 0.0, "synthetic lower tangent max positive", failures);
 
-    const SyntheticResidualData upper_tangent = {1000.55, -1.0};
+    const SyntheticResidualData upper_tangent = {1000.55, -1.0, 0.0};
     VisibilityAltitudeSearchSpec upper_spec = synthetic_spec(&upper_tangent);
     expect_status(
         visibility_search_altitude_interval_ut(0, upper_spec, &result, &diagnostic),
@@ -387,7 +404,7 @@ void test_synthetic_tangent_classification(int* failures) {
     expect_true(result.min_residual_rad < 0.0, "synthetic upper tangent min negative", failures);
     expect_near(result.max_residual_rad, -0.0, 0.0, "synthetic upper tangent max", failures);
 
-    const SyntheticResidualData clamped_final_step_tangent = {1000.85, 1.0};
+    const SyntheticResidualData clamped_final_step_tangent = {1000.85, 1.0, 0.0};
     VisibilityAltitudeSearchSpec clamped_final_step_spec = synthetic_spec(&clamped_final_step_tangent);
     clamped_final_step_spec.end_jd_ut = split_jd(1000.9);
     expect_status(
@@ -402,6 +419,60 @@ void test_synthetic_tangent_classification(int* failures) {
         failures);
     expect_near(result.jd_ut, 1000.85, 1.0e-12, "synthetic clamped final-step tangent jd", failures);
     expect_near(result.residual_rad, 0.0, 1.0e-24, "synthetic clamped final-step tangent residual", failures);
+}
+
+void test_short_crossing_inside_one_cell(int* failures) {
+    using namespace taiyin::runtime;
+    for (double center : {1000.04, 1000.85}) {
+        const SyntheticResidualData data = {center, -1.0, 0.000004};
+        auto spec = synthetic_spec(&data);
+        spec.end_jd_ut = split_jd(1000.9);
+        for (int dir : {TAIYIN_VISIBILITY_CROSSING_RISING, TAIYIN_VISIBILITY_CROSSING_SETTING}) {
+            spec.crossing_direction = dir;
+            VisibilityAltitudeSearchResult result;
+            expect_status(visibility_search_altitude_interval_ut(nullptr, spec, &result, nullptr),
+                taiyin::TAIYIN_STATUS_OK, "short high-latitude analogue", failures);
+            expect_equal(result.altitude_state, TAIYIN_VISIBILITY_ALTITUDE_STATE_CROSSES,
+                "short crossing has a real bracket", failures);
+            expect_equal(result.crossing_direction, dir, "short crossing direction", failures);
+            expect_near(scalar_jd(result.jd_ut),
+                center + (dir == TAIYIN_VISIBILITY_CROSSING_RISING ? -0.002 : 0.002),
+                1e-9, "short crossing epoch", failures);
+        }
+    }
+
+    const SyntheticResidualData data = {1000.85, -1.0, 0.000004};
+    auto opposite = synthetic_spec(&data);
+    opposite.start_jd_ut = split_jd(1000.85);
+    opposite.crossing_direction = TAIYIN_VISIBILITY_CROSSING_RISING;
+    VisibilityAltitudeSearchResult result;
+    expect_status(visibility_search_altitude_interval_ut(nullptr, opposite, &result, nullptr),
+        taiyin::TAIYIN_STATUS_OK, "only the opposite crossing is present", failures);
+    expect_equal(result.altitude_state, TAIYIN_VISIBILITY_ALTITUDE_STATE_NOT_FOUND,
+        "opposite crossing cannot return CROSSES with no epoch", failures);
+}
+
+void test_inaccurate_turn_prediction(int* failures) {
+    using namespace taiyin::runtime;
+    // The positive polynomial factor skews the peak without moving either
+    // root. Both quadratic predictions land outside the short crossing.
+    for (double scale : {1.0, -1.0}) {
+        const SyntheticResidualData data{1000.36, scale, 0.003 * 0.003};
+        auto spec = synthetic_spec(&data);
+        spec.residual_sampler = synthetic_asymmetric_residual;
+        for (const int dir : {TAIYIN_VISIBILITY_CROSSING_RISING, TAIYIN_VISIBILITY_CROSSING_SETTING}) {
+            spec.crossing_direction = dir;
+            VisibilityAltitudeSearchResult result;
+            expect_status(visibility_search_altitude_interval_ut(nullptr, spec, &result, nullptr),
+                taiyin::TAIYIN_STATUS_OK, "asymmetric peak or valley", failures);
+            expect_equal(result.altitude_state, TAIYIN_VISIBILITY_ALTITUDE_STATE_CROSSES,
+                "inaccurate predictions do not discard a crossing", failures);
+            expect_equal(result.crossing_direction, dir, "asymmetric crossing direction", failures);
+            const bool first = (dir == TAIYIN_VISIBILITY_CROSSING_RISING) == (scale > 0.0);
+            expect_near(result.jd_ut, data.center_jd_ut + (first ? -0.003 : 0.003),
+                1.0e-9, "asymmetric crossing epoch", failures);
+        }
+    }
 }
 
 void test_synthetic_angle_rejects_nonfinite_samples(int* failures) {
@@ -483,16 +554,94 @@ void test_real_body_tangent_classification(int* failures) {
     }
 }
 
+void test_short_high_latitude_crossings(int* failures) {
+    using namespace taiyin;
+    using namespace taiyin::runtime;
+    // Same DE441 OPM2 Sun/EMB/Moon as Luna. The reference is a 2-second
+    // scan and independent tight bisection of the geometric center altitude.
+    // There are two crossings inside one coarse cell in each fixture.
+    struct Case {
+        int body;
+        double jd_fraction;
+        double latitude;
+        double horizon_rad;
+        double rise_seconds;
+        double set_seconds;
+    };
+    const Case cases[] = {
+        {10, .9661748387047384, 67, -.0077113802078224792, 2684.26379165, 2955.73614396},
+        {10, .9661750208963817, 71, -.077524421180304226, 2671.51948265, 2968.48028768},
+        {10, .9661755120710910, 77, -.18224358726834528, 2642.59022351, 2997.40952279},
+        {10, .9661762071969773, 81, -.25205610369122788, 2608.88826432, 3031.11247862},
+        {301, .6638917716381834, 67, .54830896317874611, 2696.71809785, 2943.27361715},
+        {301, .6624696740489326, 71, .47801086050050701, 2682.07155803, 2957.90113340},
+        {301, .6587657466058420, 77, .37277317934157245, 2649.68683916, 2990.26723700},
+        {301, .6536132789957384, 81, .30283661825290886, 2612.73043683, 3027.16155308},
+        // Geometric Sun at the ordinary 0-degree horizon, visible for only
+        // 188 s; both crossings were between ticks of the old 0.01-day scan.
+        {10, .9661748387047384, 66.55868, 0.0, 2725.794127, 2914.203038},
+    };
+    NativeCalcContext context;
+    expect_status(native_context_set_geocentric_observer(&context, TAIYIN_BODY_EARTH, TAIYIN_BODY_SSB),
+        TAIYIN_STATUS_OK, "high-latitude SSB observer", failures);
+    expect_status(native_context_use_solar_deflector(&context),
+        TAIYIN_STATUS_OK, "high-latitude solar deflector", failures);
+    expect_status(native_context_set_route_rule(&context, TAIYIN_EPHEMERIS_ROUTE_OPM2),
+        TAIYIN_STATUS_OK, "strict OPM2", failures);
+    expect_status(native_context_set_delta_t_model(&context, dispatch::DELTA_T_ESTIMATED_DEFAULT,
+        dispatch::EPHEMERIS_FAMILY_DE441), TAIYIN_STATUS_OK, "high-latitude Delta T", failures);
+    context.apparent_options.deflection_model_id = TAIYIN_DEFLECTION_MODEL_ERFA;
+    context.model_context.tdb_model_id = dispatch::TDB_FAST_PERIODIC;
+    context.model_context.precession_model_id = dispatch::PRECESSION_VONDRAK2011;
+    context.model_context.nutation_model_id = dispatch::NUTATION_IAU2000B;
+    for (const auto& c : cases) {
+        expect_status(native_context_set_observer_location(
+                &context, native_observer_location_degrees(0.0, c.latitude, 0.0)),
+            TAIYIN_STATUS_OK, "high-latitude observer location", failures);
+        const SplitJulianDate start(2460665, c.jd_fraction);
+        const auto end = start + 4.0 / 24.0;
+        for (bool rise : {true, false}) {
+            SplitJulianDate event;
+            if (c.body == TAIYIN_BODY_SUN) {
+                SolarVisibilityEventResult result;
+                expect_status(search_solar_rise_set_at_horizon_ut(&context, start, end,
+                        rise ? TAIYIN_SOLAR_VISIBILITY_EVENT_RISE : TAIYIN_SOLAR_VISIBILITY_EVENT_SET,
+                        TAIYIN_SOLAR_VISIBILITY_LIMB_CENTER, c.horizon_rad,
+                        TAIYIN_SOLAR_VISIBILITY_FLAG_NO_REFRACTION, &result),
+                    TAIYIN_STATUS_OK, "short Sun crossing", failures);
+                expect_equal(result.altitude_state, TAIYIN_SOLAR_VISIBILITY_ALTITUDE_STATE_CROSSES,
+                    "short Sun crossing state", failures);
+                event = result.jd_ut;
+            } else {
+                MoonVisibilityEventResult result;
+                expect_status(search_moon_rise_set_at_horizon_ut(&context, start, end,
+                        rise ? TAIYIN_MOON_VISIBILITY_EVENT_RISE : TAIYIN_MOON_VISIBILITY_EVENT_SET,
+                        TAIYIN_MOON_VISIBILITY_LIMB_CENTER, c.horizon_rad,
+                        TAIYIN_MOON_VISIBILITY_FLAG_NO_REFRACTION, &result),
+                    TAIYIN_STATUS_OK, "short Moon crossing", failures);
+                expect_equal(result.altitude_state, TAIYIN_MOON_VISIBILITY_ALTITUDE_STATE_CROSSES,
+                    "short Moon crossing state", failures);
+                event = result.jd_ut;
+            }
+            expect_near((event - start) * 86400.0, rise ? c.rise_seconds : c.set_seconds,
+                0.004, "finite OPM2 crossing near the independent reference", failures);
+        }
+    }
+}
+
 }  // namespace
 
 int main() {
     int failures = 0;
     test_synthetic_tangent_classification(&failures);
+    test_short_crossing_inside_one_cell(&failures);
+    test_inaccurate_turn_prediction(&failures);
     test_synthetic_angle_rejects_nonfinite_samples(&failures);
     if (initialize_runtime(&failures)) {
         test_denver_solar_rise_oracles(&failures);
         test_polar_classification(&failures);
         test_real_body_tangent_classification(&failures);
+        test_short_high_latitude_crossings(&failures);
     }
     if (failures != 0) {
         std::cerr << failures << " visibility search checks failed\n";

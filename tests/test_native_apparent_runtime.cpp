@@ -1245,6 +1245,55 @@ void test_observed_utc_topocentric_uses_dut1_and_polar_motion(int* failures) {
         failures);
 }
 
+void test_observed_ut_horizontal_rates_are_optional(int* failures) {
+    using namespace taiyin;
+    using namespace taiyin::runtime;
+
+    auto context = make_observed_utc_context();
+    const int body = TAIYIN_BODY_MOON;
+    const auto flags = TAIYIN_OBSERVED_TOPOCENTRIC | TAIYIN_OBSERVED_HORIZONTAL;
+    ObservedPosition position;
+    ObservedPosition with_speed;
+    expect_status(calc_observed_ut(&context, JD_UT, &body, 1, flags, &position, nullptr),
+        TAIYIN_STATUS_OK, "observed UT1 horizontal position without speed", failures);
+    expect_status(calc_observed_ut(&context, JD_UT, &body, 1, flags | TAIYIN_OBSERVED_SPEED, &with_speed, nullptr),
+        TAIYIN_STATUS_OK, "observed UT1 horizontal position with speed", failures);
+    expect_near(position.horizontal.altitude_rad, with_speed.horizontal.altitude_rad, 1.0e-14,
+        "horizontal altitude independent of speed", failures);
+    expect_near(position.horizontal.azimuth_rad, with_speed.horizontal.azimuth_rad, 1.0e-14,
+        "horizontal azimuth independent of speed", failures);
+    expect_true(std::isfinite(with_speed.horizontal_rates.altitude_rate_rad_per_day)
+        && std::fabs(with_speed.horizontal_rates.altitude_rate_rad_per_day) > 0.1,
+        "horizontal altitude speed still computed on request", failures);
+}
+
+void test_observed_respects_explicit_ephemeris_route(int* failures) {
+    using namespace taiyin;
+    using namespace taiyin::runtime;
+
+    internal::EarthOrientationSample samples[3];
+    internal::EarthOrientationTable eop;
+    make_eop_table_around(julian_day(UTC_SAMPLE), -0.101, 0.075, 0.240, 0.0012, 0.35, -0.15, samples, &eop);
+    expect_true(set_global_earth_orientation_table(&eop), "set EOP for observed route test", failures);
+
+    auto context = make_observed_utc_context();
+    const int body = TAIYIN_BODY_SUN;
+    const auto flags = TAIYIN_OBSERVED_TOPOCENTRIC | TAIYIN_OBSERVED_HORIZONTAL;
+    ObservedPosition out;
+    EphemerisEvalDiagnostic diagnostic;
+    for (const auto route : {TAIYIN_EPHEMERIS_ROUTE_OPM2, TAIYIN_EPHEMERIS_ROUTE_SPK}) {
+        expect_status(native_context_set_route_rule(&context, route), TAIYIN_STATUS_OK,
+            "select observed ephemeris route", failures);
+        // This fixture only loads OPM2; a strict SPK request must not use it.
+        const Status expected = route == TAIYIN_EPHEMERIS_ROUTE_OPM2
+            ? TAIYIN_STATUS_OK : TAIYIN_EPHEMERIS_ERROR_NO_ROUTE;
+        expect_status(calc_observed_ut(&context, JD_UT, &body, 1, flags, &out, &diagnostic),
+            expected, "observed UT1 respects the selected route", failures);
+        expect_status(calc_observed_utc(&context, UTC_SAMPLE, &body, 1, flags, &out, &diagnostic),
+            expected, "observed UTC respects the selected route", failures);
+    }
+}
+
 void test_observed_flag_contract_and_barycenter_mask(int* failures) {
     using namespace taiyin;
     using namespace taiyin::runtime;
@@ -1842,6 +1891,8 @@ int main() {
         test_observed_utc_geocentric_matches_native_utc(&failures);
         test_observed_utc_topocentric_uses_eop(&failures);
         test_observed_utc_topocentric_uses_dut1_and_polar_motion(&failures);
+        test_observed_ut_horizontal_rates_are_optional(&failures);
+        test_observed_respects_explicit_ephemeris_route(&failures);
         test_observed_flag_contract_and_barycenter_mask(&failures);
         test_calc_position_utc_cirs_uses_eop_cpo(&failures);
         test_calc_position_utc_matches_manual_precise_scales_and_cpo(&failures);

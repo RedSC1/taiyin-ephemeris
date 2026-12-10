@@ -482,5 +482,94 @@ Status search_next_local_lunar_eclipse_tt(
         diagnostic);
 }
 
+static Status search_next_local_lunar_eclipse_with_visibility_impl(
+    const NativeCalcContext* context, SplitJulianDate start,
+    uint32_t kind_filter, uint64_t flags, LocalEclipseVisibility visibility,
+    bool use_ut, LocalLunarEclipseResult* out_tt, LocalLunarEclipseResultUt* out_ut,
+    EphemerisEvalDiagnostic* diagnostic
+) noexcept {
+    if (!context || !split_julian_date_is_finite(start)
+        || !native_context_has_observer_location(*context)
+        || !valid_local_lunar_eclipse_flags(flags)
+        || (visibility != LocalEclipseVisibility::VisibleOnly
+            && visibility != LocalEclipseVisibility::IncludeInvisible)) {
+        return TAIYIN_ERROR_INVALID_ARGUMENT;
+    }
+    SplitJulianDate cursor = start;
+    if (use_ut) {
+        const Status st = eclipse_ut_to_tt(*context, start, &cursor, nullptr, diagnostic);
+        if (st != TAIYIN_STATUS_OK) return st;
+    }
+    NativeCalcContext local;
+    // Use the same barycentric light-time geometry as the global solver.
+    // The legacy local searches retain their geocentric light-time origin.
+    Status st = native_context_copy_geocentric_with_observer(*context, &local, TAIYIN_BODY_SSB);
+    if (st != TAIYIN_STATUS_OK) return st;
+    const uint64_t global_flags = (flags & ~TAIYIN_LOCAL_LUNAR_ECLIPSE_REFRACTION)
+        | TAIYIN_ECLIPSE_INCLUDE_CONTACTS;
+    const bool backward = (flags & TAIYIN_ECLIPSE_BACKWARD) != 0u;
+    for (int i = 0; i < 100000; ++i) {
+        LunarEclipseResult global;
+        st = search_next_lunar_eclipse_tt(
+            &local, cursor, kind_filter, global_flags, &global, diagnostic);
+        if (st != TAIYIN_STATUS_OK) return st;
+        const SplitJulianDate tt = global.maximum_jd_tt;
+        if (backward ? !(tt < cursor) : !(tt > cursor)) return TAIYIN_EPHEMERIS_ERROR_EVAL_FAILED;
+        cursor = tt;
+
+        LunarEclipseResultUt global_ut;
+        st = fill_lunar_ut_result_from_tt(local, global, &global_ut, diagnostic);
+        if (st != TAIYIN_STATUS_OK) return st;
+        // Never round-trip the cursor. In UT1, enforce exclusive start
+        // again in the caller's scale after converting the maximum.
+        if (use_ut && (backward ? global_ut.maximum_jd_ut >= start : global_ut.maximum_jd_ut <= start)) {
+            continue;
+        }
+        LocalLunarEclipseResultUt projected;
+        st = compute_local_lunar_eclipse_visibility_ut(
+            &local, &global_ut, flags, &projected, diagnostic);
+        if (st != TAIYIN_STATUS_OK) return st;
+        if (visibility == LocalEclipseVisibility::VisibleOnly
+            && (projected.visibility_flags & TAIYIN_ECLIPSE_VISIBLE_AT_OBSERVER) == 0u) continue;
+        if (use_ut) {
+            *out_ut = projected;
+        } else {
+            LocalLunarEclipseResult result;
+            st = fill_local_lunar_tt_result_from_ut(local, projected, &result, diagnostic);
+            if (st != TAIYIN_STATUS_OK) return st;
+            // Geometry was solved in TT. Only horizon times need conversion.
+            result.maximum_jd_tt = tt;
+            for (size_t j = 0; j < TAIYIN_LUNAR_ECLIPSE_CONTACT_COUNT; ++j) {
+                result.contact_jd_tt[j] = global.contact_jd_tt[j];
+            }
+            *out_tt = result;
+        }
+        return TAIYIN_STATUS_OK;
+    }
+    return TAIYIN_EVENT_ERROR_NOT_FOUND;
+}
+
+Status search_next_local_lunar_eclipse_tt_with_visibility(
+    const NativeCalcContext* context, SplitJulianDate jd_start_tt,
+    uint32_t kind_filter, uint64_t flags, LocalEclipseVisibility visibility,
+    LocalLunarEclipseResult* out, EphemerisEvalDiagnostic* diagnostic
+) noexcept {
+    if (!out) return TAIYIN_ERROR_INVALID_ARGUMENT;
+    init_local_lunar_result(out);
+    return search_next_local_lunar_eclipse_with_visibility_impl(
+        context, jd_start_tt, kind_filter, flags, visibility, false, out, nullptr, diagnostic);
+}
+
+Status search_next_local_lunar_eclipse_ut_with_visibility(
+    const NativeCalcContext* context, SplitJulianDate jd_start_ut,
+    uint32_t kind_filter, uint64_t flags, LocalEclipseVisibility visibility,
+    LocalLunarEclipseResultUt* out, EphemerisEvalDiagnostic* diagnostic
+) noexcept {
+    if (!out) return TAIYIN_ERROR_INVALID_ARGUMENT;
+    init_local_lunar_result(out);
+    return search_next_local_lunar_eclipse_with_visibility_impl(
+        context, jd_start_ut, kind_filter, flags, visibility, true, nullptr, out, diagnostic);
+}
+
 }  // namespace runtime
 }  // namespace taiyin

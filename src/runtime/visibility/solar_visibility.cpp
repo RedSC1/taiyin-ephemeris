@@ -908,208 +908,243 @@ Status compute_solar_transit_fast_tt(
         &out->azimuth_rad);
 }
 
-Status compute_solar_rise_set_fast_tt(
-    const NativeCalcContext* context,
-    const SplitJulianDate& center_jd_tt,
-    double longitude_deg,
-    double latitude_deg,
-    double height_m,
-    int limb_kind,
-    double horizon_altitude_rad,
-    uint64_t solar_visibility_flags,
-    SolarRiseSetFastResult* out,
-    EphemerisEvalDiagnostic* diagnostic
-) noexcept {
-    if (out) *out = SolarRiseSetFastResult();
-    uint64_t resolved_visibility_flags = 0u;
-    if (!resolve_public_solar_visibility_flags(
-            solar_visibility_flags, &resolved_visibility_flags)) {
-        return TAIYIN_ERROR_INVALID_ARGUMENT;
-    }
-    if (!context || !out || !split_julian_date_is_finite(center_jd_tt)
-        || !std::isfinite(longitude_deg) || !std::isfinite(latitude_deg)
-        || latitude_deg < -90.0 || latitude_deg > 90.0
-        || !std::isfinite(height_m) || !std::isfinite(horizon_altitude_rad)
-        || !valid_limb_kind(limb_kind)) {
-        return TAIYIN_ERROR_INVALID_ARGUMENT;
-    }
-    NativeCalcContext location_context = *context;
-    const Status location_status = native_context_set_observer_location(
-        &location_context,
-        native_observer_location_degrees(longitude_deg, latitude_deg, height_m));
-    if (location_status != TAIYIN_STATUS_OK) return location_status;
-    context = &location_context;
-    if ((resolved_visibility_flags & TAIYIN_SOLAR_VISIBILITY_FLAG_REFRACTION) != 0u
-        && (resolved_visibility_flags & TAIYIN_SOLAR_VISIBILITY_STRICT_METEOROLOGY) != 0u) {
-        NativeAtmosphere atmosphere;
-        if (!native_context_resolve_refraction_atmosphere(*context, false, &atmosphere)) {
-            return TAIYIN_ERROR_INVALID_ARGUMENT;
-        }
-    }
-    const double physical_radius_km = ::taiyin::internal::body_disc_radius_km(
-        TAIYIN_BODY_SUN, ::taiyin::internal::BodyDiscRadiusConvention::MeanPhysical);
-    SplitJulianDate center_ut;
-    Status st = eclipse_tt_to_ut(*context, center_jd_tt, &center_ut, nullptr, diagnostic);
-    if (st != TAIYIN_STATUS_OK) return st;
-    const SplitJulianDate search_start_ut = center_ut - 0.5;
-    const SplitJulianDate search_end_ut = center_ut + 0.5;
+namespace {
+
+struct SolarRiseSetSearch {
+    const NativeCalcContext* context;
+    SplitJulianDate center_jd_tt;
     SplitJulianDate search_start_tt;
     SplitJulianDate search_end_tt;
-    st = eclipse_ut_to_tt(*context, search_start_ut, &search_start_tt, nullptr, diagnostic);
-    if (st != TAIYIN_STATUS_OK) return st;
-    st = eclipse_ut_to_tt(*context, search_end_ut, &search_end_tt, nullptr, diagnostic);
-    if (st != TAIYIN_STATUS_OK) return st;
+    double longitude_deg;
+    double latitude_deg;
+    double lon_rad;
+    double lat_rad;
+    double height_m;
+    int limb_kind;
+    double horizon_altitude_rad;
+    uint64_t resolved_visibility_flags;
+    double physical_radius_km;
+    SolarRiseSetFastResult* out;
+    EphemerisEvalDiagnostic* diagnostic;
 
+    Status solve_fast2_event(int event_kind, SplitJulianDate* out_jd_tt) const noexcept;
+    Status solve_interpolated(bool high_latitude_fallback) const noexcept;
+
+    template <typename Residual, typename Bisect, typename Validate>
+    Status scan_window(
+        bool exact_fast_scan,
+        const Residual& residual_at,
+        const Bisect& bisect_at,
+        const Validate& validate_fast_root
+    ) const noexcept;
+};
+
+Status SolarRiseSetSearch::solve_fast2_event(
+    int event_kind, SplitJulianDate* out_jd_tt
+) const noexcept {
+    Status st = TAIYIN_STATUS_OK;
+    if (!out_jd_tt) return TAIYIN_ERROR_INVALID_ARGUMENT;
+    *out_jd_tt = invalid_jd();
+    const double local_offset_days = longitude_deg / 360.0;
+    const SplitJulianDate origin_jd_tt = search_start_tt;
+    const SplitJulianDate local_origin = origin_jd_tt + local_offset_days;
+    const int64_t origin_noon_index = local_origin.day_number
+        + static_cast<int64_t>(std::floor(local_origin.day_fraction + 0.5));
+    auto seed_for_noon_index = [&](int64_t noon_index, SplitJulianDate* out_seed) noexcept -> int {
+        if (!out_seed) return TAIYIN_SOLAR_VISIBILITY_ALTITUDE_STATE_NOT_FOUND;
+        *out_seed = invalid_jd();
+        const SplitJulianDate local_noon_tt = SplitJulianDate(noon_index, 0.0)
+            - local_offset_days;
+        return analytic_solar_rise_set_seed_from_noon_tt(
+            local_noon_tt,
+            lat_rad,
+            horizon_altitude_rad,
+            event_kind,
+            out_seed);
+    };
+    auto try_seed = [&](const SplitJulianDate& seed, SplitJulianDate* root_out) noexcept -> Status {
+        if (!root_out) return TAIYIN_ERROR_INVALID_ARGUMENT;
+        *root_out = invalid_jd();
+        if (!split_julian_date_is_finite(seed)) return TAIYIN_STATUS_OK;
+        SplitJulianDate t = seed;
+        const int iteration_count =
+            (resolved_visibility_flags & TAIYIN_SOLAR_VISIBILITY_FLAG_REFRACTION) != 0u
+                ? 3
+                : 2;
+        for (int i = 0; i < iteration_count; ++i) {
+            SolarRiseSetFast2Sample sample;
+            Status sample_status = sample_solar_rise_set_fast2_no_window(
+                context,
+                t,
+                lon_rad,
+                lat_rad,
+                height_m,
+                limb_kind,
+                horizon_altitude_rad,
+                resolved_visibility_flags,
+                physical_radius_km,
+                &sample,
+                diagnostic);
+            if (sample_status != TAIYIN_STATUS_OK) return sample_status;
+            ++out->sample_count;
+            const bool direction_ok = event_kind == TAIYIN_SOLAR_VISIBILITY_EVENT_RISE
+                ? sample.slope_rad_per_day > 0.2
+                : sample.slope_rad_per_day < -0.2;
+            if (!direction_ok || std::fabs(sample.slope_rad_per_day) < 0.2) {
+                return TAIYIN_STATUS_OK;
+            }
+            const SplitJulianDate next_t = t - sample.residual_rad / sample.slope_rad_per_day;
+            if (!split_julian_date_is_finite(next_t)
+                || next_t < search_start_tt - 0.05
+                || next_t > search_end_tt + 0.05
+                || std::fabs(next_t - t) > 0.25) {
+                return TAIYIN_STATUS_OK;
+            }
+            if (i == iteration_count - 1) {
+                *root_out = next_t;
+                return TAIYIN_STATUS_OK;
+            }
+            t = next_t;
+        }
+        return TAIYIN_STATUS_OK;
+    };
+    auto solve_noon_root = [&](int64_t noon_index, SplitJulianDate* root_out) noexcept -> Status {
+        if (!root_out) return TAIYIN_ERROR_INVALID_ARGUMENT;
+        *root_out = invalid_jd();
+        SplitJulianDate seed = invalid_jd();
+        const int estimated_state = seed_for_noon_index(noon_index, &seed);
+        if (estimated_state != TAIYIN_SOLAR_VISIBILITY_ALTITUDE_STATE_CROSSES
+            || !split_julian_date_is_finite(seed)) {
+            return TAIYIN_STATUS_OK;
+        }
+        return try_seed(seed, root_out);
+    };
+    auto accept_if_valid = [&](const SplitJulianDate& root) noexcept -> bool {
+        if (!(root >= search_start_tt && root <= search_end_tt)) return false;
+        if (!split_julian_date_is_finite(*out_jd_tt) || root < *out_jd_tt) {
+            *out_jd_tt = root;
+        }
+        return true;
+    };
+    SplitJulianDate seed0 = invalid_jd();
+    const int seed0_state = seed_for_noon_index(origin_noon_index, &seed0);
+    if (seed0_state != TAIYIN_SOLAR_VISIBILITY_ALTITUDE_STATE_CROSSES
+        || !split_julian_date_is_finite(seed0)) {
+        return TAIYIN_STATUS_OK;
+    }
+    constexpr double kFast2PastSeedGuardDays = 1.0 / 24.0;
+    const bool seed_before_origin = seed0 < origin_jd_tt;
+    const bool near_origin_past_seed = seed_before_origin
+        && origin_jd_tt - seed0 <= kFast2PastSeedGuardDays;
+
+    auto solve_and_accept = [&](int64_t noon_index, SplitJulianDate* root_out) noexcept -> Status {
+        SplitJulianDate root = invalid_jd();
+        const Status solve_status = solve_noon_root(noon_index, &root);
+        if (solve_status != TAIYIN_STATUS_OK) return solve_status;
+        if (root_out) *root_out = root;
+        accept_if_valid(root);
+        return TAIYIN_STATUS_OK;
+    };
+
+    if (seed_before_origin && !near_origin_past_seed) {
+        SplitJulianDate root1 = invalid_jd();
+        st = solve_and_accept(origin_noon_index + 1, &root1);
+        if (st != TAIYIN_STATUS_OK) return st;
+        return TAIYIN_STATUS_OK;
+    }
+
+    SplitJulianDate root0 = invalid_jd();
+    st = solve_and_accept(origin_noon_index, &root0);
+    if (st != TAIYIN_STATUS_OK) return st;
+    if (near_origin_past_seed
+        || (split_julian_date_is_finite(root0) && root0 < search_start_tt)) {
+        SplitJulianDate root1 = invalid_jd();
+        st = solve_and_accept(origin_noon_index + 1, &root1);
+        if (st != TAIYIN_STATUS_OK) return st;
+    }
+    return TAIYIN_STATUS_OK;
+}
+
+template <typename Residual, typename Bisect, typename Validate>
+Status SolarRiseSetSearch::scan_window(
+    bool exact_fast_scan,
+    const Residual& residual_at,
+    const Bisect& bisect_at,
+    const Validate& validate_fast_root
+) const noexcept {
+    out->rise_jd_tt = invalid_jd();
+    out->set_jd_tt = invalid_jd();
+    const double step = 0.01;
+    SplitJulianDate previous_jd = search_start_tt;
+    double previous_value = 0.0;
+    Status st = residual_at(previous_jd, exact_fast_scan, &previous_value);
+    if (st != TAIYIN_STATUS_OK) return st;
+    double min_value = previous_value;
+    double max_value = previous_value;
+    SplitJulianDate jd = previous_jd + step;
+    for (;;) {
+        const SplitJulianDate current_jd = std::min(search_end_tt, jd);
+        double current_value = 0.0;
+        st = residual_at(current_jd, exact_fast_scan, &current_value);
+        if (st != TAIYIN_STATUS_OK) return st;
+        min_value = std::min(min_value, current_value);
+        max_value = std::max(max_value, current_value);
+        const double scan_tolerance = exact_fast_scan ? kDefaultResidualToleranceRad : 0.0;
+        if (!split_julian_date_is_finite(out->rise_jd_tt)
+            && previous_value < -scan_tolerance
+            && current_value > scan_tolerance
+            && current_value > previous_value) {
+            SplitJulianDate root_jd_tt;
+            st = bisect_at(previous_jd, current_jd, previous_value, exact_fast_scan, &root_jd_tt);
+            if (st != TAIYIN_STATUS_OK) return st;
+            st = validate_fast_root(TAIYIN_SOLAR_VISIBILITY_EVENT_RISE, root_jd_tt);
+            if (st == TAIYIN_STATUS_OK) {
+                out->rise_jd_tt = root_jd_tt;
+            } else if (st != TAIYIN_EVENT_ERROR_NOT_FOUND) {
+                return st;
+            }
+        }
+        if (!split_julian_date_is_finite(out->set_jd_tt)
+            && previous_value > scan_tolerance
+            && current_value < -scan_tolerance
+            && current_value < previous_value) {
+            SplitJulianDate root_jd_tt;
+            st = bisect_at(previous_jd, current_jd, previous_value, exact_fast_scan, &root_jd_tt);
+            if (st != TAIYIN_STATUS_OK) return st;
+            st = validate_fast_root(TAIYIN_SOLAR_VISIBILITY_EVENT_SET, root_jd_tt);
+            if (st == TAIYIN_STATUS_OK) {
+                out->set_jd_tt = root_jd_tt;
+            } else if (st != TAIYIN_EVENT_ERROR_NOT_FOUND) {
+                return st;
+            }
+        }
+        previous_jd = current_jd;
+        previous_value = current_value;
+        if (!(current_jd < search_end_tt)) break;
+        const SplitJulianDate next_jd = jd + step;
+        jd = next_jd > jd ? next_jd : search_end_tt;
+    }
+
+    if (split_julian_date_is_finite(out->rise_jd_tt)
+        || split_julian_date_is_finite(out->set_jd_tt)) {
+        out->altitude_state = TAIYIN_SOLAR_VISIBILITY_ALTITUDE_STATE_CROSSES;
+    } else if (min_value > 0.0) {
+        out->altitude_state = TAIYIN_SOLAR_VISIBILITY_ALTITUDE_STATE_ALWAYS_ABOVE;
+    } else if (max_value < 0.0) {
+        out->altitude_state = TAIYIN_SOLAR_VISIBILITY_ALTITUDE_STATE_ALWAYS_BELOW;
+    } else {
+        out->altitude_state = TAIYIN_SOLAR_VISIBILITY_ALTITUDE_STATE_TANGENT;
+    }
+    return TAIYIN_STATUS_OK;
+}
+
+Status SolarRiseSetSearch::solve_interpolated(bool high_latitude_fallback) const noexcept {
     // Julian-date fractions are measured from noon: .75 is local 06:00 and .25 is local 18:00.
     const SplitJulianDate rise_center_tt = local_mean_time_target_tt(
         center_jd_tt, longitude_deg, 0.75);
     const SplitJulianDate set_center_tt = local_mean_time_target_tt(
         center_jd_tt, longitude_deg, 0.25);
-    const bool high_latitude_fallback = std::fabs(latitude_deg) > kSolarRiseSetFast2MaxAbsLatitudeDeg;
-
-    const double lon_rad = longitude_deg * TAIYIN_DEG_TO_RAD;
-    const double lat_rad = latitude_deg * TAIYIN_DEG_TO_RAD;
-    auto solve_fast2_event = [&](int event_kind, SplitJulianDate* out_jd_tt) noexcept -> Status {
-        if (!out_jd_tt) return TAIYIN_ERROR_INVALID_ARGUMENT;
-        *out_jd_tt = invalid_jd();
-        const double local_offset_days = longitude_deg / 360.0;
-        const SplitJulianDate origin_jd_tt = search_start_tt;
-        const SplitJulianDate local_origin = origin_jd_tt + local_offset_days;
-        const int64_t origin_noon_index = local_origin.day_number
-            + static_cast<int64_t>(std::floor(local_origin.day_fraction + 0.5));
-        auto seed_for_noon_index = [&](int64_t noon_index, SplitJulianDate* out_seed) noexcept -> int {
-            if (!out_seed) return TAIYIN_SOLAR_VISIBILITY_ALTITUDE_STATE_NOT_FOUND;
-            *out_seed = invalid_jd();
-            const SplitJulianDate local_noon_tt = SplitJulianDate(noon_index, 0.0)
-                - local_offset_days;
-            return analytic_solar_rise_set_seed_from_noon_tt(
-                local_noon_tt,
-                lat_rad,
-                horizon_altitude_rad,
-                event_kind,
-                out_seed);
-        };
-        auto try_seed = [&](const SplitJulianDate& seed, SplitJulianDate* root_out) noexcept -> Status {
-            if (!root_out) return TAIYIN_ERROR_INVALID_ARGUMENT;
-            *root_out = invalid_jd();
-            if (!split_julian_date_is_finite(seed)) return TAIYIN_STATUS_OK;
-            SplitJulianDate t = seed;
-            const int iteration_count =
-                (resolved_visibility_flags & TAIYIN_SOLAR_VISIBILITY_FLAG_REFRACTION) != 0u
-                    ? 3
-                    : 2;
-            for (int i = 0; i < iteration_count; ++i) {
-                SolarRiseSetFast2Sample sample;
-                Status sample_status = sample_solar_rise_set_fast2_no_window(
-                    context,
-                    t,
-                    lon_rad,
-                    lat_rad,
-                    height_m,
-                    limb_kind,
-                    horizon_altitude_rad,
-                    resolved_visibility_flags,
-                    physical_radius_km,
-                    &sample,
-                    diagnostic);
-                if (sample_status != TAIYIN_STATUS_OK) return sample_status;
-                ++out->sample_count;
-                const bool direction_ok = event_kind == TAIYIN_SOLAR_VISIBILITY_EVENT_RISE
-                    ? sample.slope_rad_per_day > 0.2
-                    : sample.slope_rad_per_day < -0.2;
-                if (!direction_ok || std::fabs(sample.slope_rad_per_day) < 0.2) {
-                    return TAIYIN_STATUS_OK;
-                }
-                const SplitJulianDate next_t = t - sample.residual_rad / sample.slope_rad_per_day;
-                if (!split_julian_date_is_finite(next_t)
-                    || next_t < search_start_tt - 0.05
-                    || next_t > search_end_tt + 0.05
-                    || std::fabs(next_t - t) > 0.25) {
-                    return TAIYIN_STATUS_OK;
-                }
-                if (i == iteration_count - 1) {
-                    *root_out = next_t;
-                    return TAIYIN_STATUS_OK;
-                }
-                t = next_t;
-            }
-            return TAIYIN_STATUS_OK;
-        };
-        auto solve_noon_root = [&](int64_t noon_index, SplitJulianDate* root_out) noexcept -> Status {
-            if (!root_out) return TAIYIN_ERROR_INVALID_ARGUMENT;
-            *root_out = invalid_jd();
-            SplitJulianDate seed = invalid_jd();
-            const int estimated_state = seed_for_noon_index(noon_index, &seed);
-            if (estimated_state != TAIYIN_SOLAR_VISIBILITY_ALTITUDE_STATE_CROSSES
-                || !split_julian_date_is_finite(seed)) {
-                return TAIYIN_STATUS_OK;
-            }
-            return try_seed(seed, root_out);
-        };
-        auto accept_if_valid = [&](const SplitJulianDate& root) noexcept -> bool {
-            if (!(root >= search_start_tt && root <= search_end_tt)) return false;
-            if (!split_julian_date_is_finite(*out_jd_tt) || root < *out_jd_tt) {
-                *out_jd_tt = root;
-            }
-            return true;
-        };
-        SplitJulianDate seed0 = invalid_jd();
-        const int seed0_state = seed_for_noon_index(origin_noon_index, &seed0);
-        if (seed0_state != TAIYIN_SOLAR_VISIBILITY_ALTITUDE_STATE_CROSSES
-            || !split_julian_date_is_finite(seed0)) {
-            return TAIYIN_STATUS_OK;
-        }
-        constexpr double kFast2PastSeedGuardDays = 1.0 / 24.0;
-        const bool seed_before_origin = seed0 < origin_jd_tt;
-        const bool near_origin_past_seed = seed_before_origin
-            && origin_jd_tt - seed0 <= kFast2PastSeedGuardDays;
-
-        auto solve_and_accept = [&](int64_t noon_index, SplitJulianDate* root_out) noexcept -> Status {
-            SplitJulianDate root = invalid_jd();
-            const Status solve_status = solve_noon_root(noon_index, &root);
-            if (solve_status != TAIYIN_STATUS_OK) return solve_status;
-            if (root_out) *root_out = root;
-            accept_if_valid(root);
-            return TAIYIN_STATUS_OK;
-        };
-
-        if (seed_before_origin && !near_origin_past_seed) {
-            SplitJulianDate root1 = invalid_jd();
-            st = solve_and_accept(origin_noon_index + 1, &root1);
-            if (st != TAIYIN_STATUS_OK) return st;
-            return TAIYIN_STATUS_OK;
-        }
-
-        SplitJulianDate root0 = invalid_jd();
-        st = solve_and_accept(origin_noon_index, &root0);
-        if (st != TAIYIN_STATUS_OK) return st;
-        if (near_origin_past_seed
-            || (split_julian_date_is_finite(root0) && root0 < search_start_tt)) {
-            SplitJulianDate root1 = invalid_jd();
-            st = solve_and_accept(origin_noon_index + 1, &root1);
-            if (st != TAIYIN_STATUS_OK) return st;
-        }
-        return TAIYIN_STATUS_OK;
-    };
-
-    if (std::fabs(latitude_deg) <= kSolarRiseSetFast2MaxAbsLatitudeDeg) {
-        SplitJulianDate rise_fast2 = invalid_jd();
-        SplitJulianDate set_fast2 = invalid_jd();
-        st = solve_fast2_event(TAIYIN_SOLAR_VISIBILITY_EVENT_RISE, &rise_fast2);
-        if (st != TAIYIN_STATUS_OK) return st;
-        st = solve_fast2_event(TAIYIN_SOLAR_VISIBILITY_EVENT_SET, &set_fast2);
-        if (st != TAIYIN_STATUS_OK) return st;
-        if (split_julian_date_is_finite(rise_fast2)
-            || split_julian_date_is_finite(set_fast2)) {
-            out->rise_jd_tt = rise_fast2;
-            out->set_jd_tt = set_fast2;
-            out->altitude_state = TAIYIN_SOLAR_VISIBILITY_ALTITUDE_STATE_CROSSES;
-            return TAIYIN_STATUS_OK;
-        }
-        out->sample_count = 0;
-        out->refine_count = 0;
-    }
-
+    Status st = TAIYIN_STATUS_OK;
     const FastApparentOptions window_options = solar_visibility_window_options();
     FastApparentCorrectionConfig correction_config;
     correction_config.initial_half_days = 3.0 / 24.0;
@@ -1460,87 +1495,104 @@ Status compute_solar_rise_set_fast_tt(
     }
     const bool shallow_rise = shallow_analytic_crossing(rise_crossing_slope);
     const bool shallow_set = shallow_analytic_crossing(set_crossing_slope);
-    if (split_julian_date_is_finite(out->rise_jd_tt)
-        && split_julian_date_is_finite(out->set_jd_tt)
-        && !shallow_rise
-        && !shallow_set) {
-        out->altitude_state = TAIYIN_SOLAR_VISIBILITY_ALTITUDE_STATE_CROSSES;
-        return TAIYIN_STATUS_OK;
-    }
-
     if ((split_julian_date_is_finite(out->rise_jd_tt)
             || split_julian_date_is_finite(out->set_jd_tt))
         && !shallow_rise
         && !shallow_set) {
         out->altitude_state = TAIYIN_SOLAR_VISIBILITY_ALTITUDE_STATE_CROSSES;
-    } else {
-        out->rise_jd_tt = invalid_jd();
-        out->set_jd_tt = invalid_jd();
-        const bool exact_fast_scan = !high_latitude_fallback && (shallow_rise || shallow_set);
-        const double step = 0.01;
-        SplitJulianDate previous_jd = search_start_tt;
-        double previous_value = 0.0;
-        st = residual_at(previous_jd, exact_fast_scan, &previous_value);
-        if (st != TAIYIN_STATUS_OK) return st;
-        double min_value = previous_value;
-        double max_value = previous_value;
-        SplitJulianDate jd = previous_jd + step;
-        for (;;) {
-            const SplitJulianDate current_jd = std::min(search_end_tt, jd);
-            double current_value = 0.0;
-            st = residual_at(current_jd, exact_fast_scan, &current_value);
-            if (st != TAIYIN_STATUS_OK) return st;
-            min_value = std::min(min_value, current_value);
-            max_value = std::max(max_value, current_value);
-            const double scan_tolerance = exact_fast_scan ? kDefaultResidualToleranceRad : 0.0;
-            if (!split_julian_date_is_finite(out->rise_jd_tt)
-                && previous_value < -scan_tolerance
-                && current_value > scan_tolerance
-                && current_value > previous_value) {
-                SplitJulianDate root_jd_tt;
-                st = bisect_at(previous_jd, current_jd, previous_value, exact_fast_scan, &root_jd_tt);
-                if (st != TAIYIN_STATUS_OK) return st;
-                st = validate_fast_root(TAIYIN_SOLAR_VISIBILITY_EVENT_RISE, root_jd_tt);
-                if (st == TAIYIN_STATUS_OK) {
-                    out->rise_jd_tt = root_jd_tt;
-                } else if (st != TAIYIN_EVENT_ERROR_NOT_FOUND) {
-                    return st;
-                }
-            }
-            if (!split_julian_date_is_finite(out->set_jd_tt)
-                && previous_value > scan_tolerance
-                && current_value < -scan_tolerance
-                && current_value < previous_value) {
-                SplitJulianDate root_jd_tt;
-                st = bisect_at(previous_jd, current_jd, previous_value, exact_fast_scan, &root_jd_tt);
-                if (st != TAIYIN_STATUS_OK) return st;
-                st = validate_fast_root(TAIYIN_SOLAR_VISIBILITY_EVENT_SET, root_jd_tt);
-                if (st == TAIYIN_STATUS_OK) {
-                    out->set_jd_tt = root_jd_tt;
-                } else if (st != TAIYIN_EVENT_ERROR_NOT_FOUND) {
-                    return st;
-                }
-            }
-            previous_jd = current_jd;
-            previous_value = current_value;
-            if (!(current_jd < search_end_tt)) break;
-            const SplitJulianDate next_jd = jd + step;
-            jd = next_jd > jd ? next_jd : search_end_tt;
-        }
+        return TAIYIN_STATUS_OK;
+    }
+    // Scan the whole window if interpolation has no usable crossing. Shallow
+    // crossings at lower latitudes use exact samples; the polar scan does not.
+    return scan_window(
+        !high_latitude_fallback && (shallow_rise || shallow_set),
+        residual_at, bisect_at, validate_fast_root);
+}
 
-        if (split_julian_date_is_finite(out->rise_jd_tt)
-            || split_julian_date_is_finite(out->set_jd_tt)) {
-            out->altitude_state = TAIYIN_SOLAR_VISIBILITY_ALTITUDE_STATE_CROSSES;
-        } else if (min_value > 0.0) {
-            out->altitude_state = TAIYIN_SOLAR_VISIBILITY_ALTITUDE_STATE_ALWAYS_ABOVE;
-        } else if (max_value < 0.0) {
-            out->altitude_state = TAIYIN_SOLAR_VISIBILITY_ALTITUDE_STATE_ALWAYS_BELOW;
-        } else {
-            out->altitude_state = TAIYIN_SOLAR_VISIBILITY_ALTITUDE_STATE_TANGENT;
+}  // namespace
+
+Status compute_solar_rise_set_fast_tt(
+    const NativeCalcContext* context,
+    const SplitJulianDate& center_jd_tt,
+    double longitude_deg,
+    double latitude_deg,
+    double height_m,
+    int limb_kind,
+    double horizon_altitude_rad,
+    uint64_t solar_visibility_flags,
+    SolarRiseSetFastResult* out,
+    EphemerisEvalDiagnostic* diagnostic
+) noexcept {
+    if (out) *out = SolarRiseSetFastResult();
+    uint64_t resolved_visibility_flags = 0u;
+    if (!resolve_public_solar_visibility_flags(
+            solar_visibility_flags, &resolved_visibility_flags)) {
+        return TAIYIN_ERROR_INVALID_ARGUMENT;
+    }
+    if (!context || !out || !split_julian_date_is_finite(center_jd_tt)
+        || !std::isfinite(longitude_deg) || !std::isfinite(latitude_deg)
+        || latitude_deg < -90.0 || latitude_deg > 90.0
+        || !std::isfinite(height_m) || !std::isfinite(horizon_altitude_rad)
+        || !valid_limb_kind(limb_kind)) {
+        return TAIYIN_ERROR_INVALID_ARGUMENT;
+    }
+    NativeCalcContext location_context = *context;
+    const Status location_status = native_context_set_observer_location(
+        &location_context,
+        native_observer_location_degrees(longitude_deg, latitude_deg, height_m));
+    if (location_status != TAIYIN_STATUS_OK) return location_status;
+    context = &location_context;
+    if ((resolved_visibility_flags & TAIYIN_SOLAR_VISIBILITY_FLAG_REFRACTION) != 0u
+        && (resolved_visibility_flags & TAIYIN_SOLAR_VISIBILITY_STRICT_METEOROLOGY) != 0u) {
+        NativeAtmosphere atmosphere;
+        if (!native_context_resolve_refraction_atmosphere(*context, false, &atmosphere)) {
+            return TAIYIN_ERROR_INVALID_ARGUMENT;
         }
     }
+    const double physical_radius_km = ::taiyin::internal::body_disc_radius_km(
+        TAIYIN_BODY_SUN, ::taiyin::internal::BodyDiscRadiusConvention::MeanPhysical);
+    SplitJulianDate center_ut;
+    Status st = eclipse_tt_to_ut(*context, center_jd_tt, &center_ut, nullptr, diagnostic);
+    if (st != TAIYIN_STATUS_OK) return st;
+    const SplitJulianDate search_start_ut = center_ut - 0.5;
+    const SplitJulianDate search_end_ut = center_ut + 0.5;
+    SplitJulianDate search_start_tt;
+    SplitJulianDate search_end_tt;
+    st = eclipse_ut_to_tt(*context, search_start_ut, &search_start_tt, nullptr, diagnostic);
+    if (st != TAIYIN_STATUS_OK) return st;
+    st = eclipse_ut_to_tt(*context, search_end_ut, &search_end_tt, nullptr, diagnostic);
+    if (st != TAIYIN_STATUS_OK) return st;
 
-    return TAIYIN_STATUS_OK;
+    const SolarRiseSetSearch search = {
+        context, center_jd_tt, search_start_tt, search_end_tt,
+        longitude_deg, latitude_deg,
+        longitude_deg * TAIYIN_DEG_TO_RAD, latitude_deg * TAIYIN_DEG_TO_RAD,
+        height_m, limb_kind, horizon_altitude_rad, resolved_visibility_flags,
+        physical_radius_km, out, diagnostic,
+    };
+    const bool high_latitude_fallback =
+        std::fabs(latitude_deg) > kSolarRiseSetFast2MaxAbsLatitudeDeg;
+    if (!high_latitude_fallback) {
+        SplitJulianDate rise_fast2 = invalid_jd();
+        SplitJulianDate set_fast2 = invalid_jd();
+        st = search.solve_fast2_event(TAIYIN_SOLAR_VISIBILITY_EVENT_RISE, &rise_fast2);
+        if (st != TAIYIN_STATUS_OK) return st;
+        st = search.solve_fast2_event(TAIYIN_SOLAR_VISIBILITY_EVENT_SET, &set_fast2);
+        if (st != TAIYIN_STATUS_OK) return st;
+        // A single crossing is a valid result for this window.
+        if (split_julian_date_is_finite(rise_fast2)
+            || split_julian_date_is_finite(set_fast2)) {
+            out->rise_jd_tt = rise_fast2;
+            out->set_jd_tt = set_fast2;
+            out->altitude_state = TAIYIN_SOLAR_VISIBILITY_ALTITUDE_STATE_CROSSES;
+            return TAIYIN_STATUS_OK;
+        }
+        // Keep only the sample counts from the path that returns the result.
+        out->sample_count = 0;
+        out->refine_count = 0;
+    }
+
+    return search.solve_interpolated(high_latitude_fallback);
 }
 
 Status search_solar_rise_set_ut(

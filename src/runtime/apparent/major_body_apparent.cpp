@@ -1,4 +1,4 @@
-#include "taiyin/runtime/major_body_apparent.h"
+#include "runtime/apparent/major_body_apparent_internal.h"
 
 #include "runtime/core/native_position_policy.h"
 #include "runtime/core/native_context_checks.h"
@@ -856,6 +856,8 @@ Status compute_body_batch(
     return TAIYIN_STATUS_OK;
 }
 
+}  // namespace
+
 Status eval_major_body_apparent_batch_in_context(
     const RuntimeStateEvalContext& context,
     const MajorBodyApparentBatchRequest& request,
@@ -972,8 +974,6 @@ Status eval_major_body_apparent_batch_in_context(
     }
     return first_error;
 }
-
-}  // namespace
 
 AstroModelContext::AstroModelContext() noexcept
     : tdb_model_id(dispatch::TDB_FAST_PERIODIC),

@@ -1386,7 +1386,9 @@ Status complete_local_solar_eclipse_contacts_from_max(
     FastApparentCorrectionSeries* corrections,
     const SolarBesselianPolynomial* besselian_seed,
     LocalSolarEclipseResult* out,
-    EphemerisEvalDiagnostic* diagnostic
+    EphemerisEvalDiagnostic* diagnostic,
+    LocalSolarEclipseResult* geometric = nullptr,
+    SplitJulianDate* visible_maximum = nullptr
 ) noexcept {
     if (!context || !out || !split_julian_date_is_finite(out->maximum_jd_tt)) {
         return TAIYIN_ERROR_INVALID_ARGUMENT;
@@ -1531,6 +1533,11 @@ Status complete_local_solar_eclipse_contacts_from_max(
         }
     }
 
+    if (geometric) {
+        *geometric = *out;
+        geometric->kind &= ~(TAIYIN_ECLIPSE_VISIBLE_AT_OBSERVER | TAIYIN_ECLIPSE_MAXIMUM_VISIBLE);
+    }
+    if (visible_maximum) *visible_maximum = invalid_jd();
     if (!complete_visibility) {
         return TAIYIN_STATUS_OK;
     }
@@ -1538,6 +1545,7 @@ Status complete_local_solar_eclipse_contacts_from_max(
     if (std::isfinite(c1_altitude_deg) && std::isfinite(c4_altitude_deg)
         && c1_altitude_deg > 0.0 && c4_altitude_deg > 0.0
         && std::isfinite(out->sun_altitude_deg) && out->sun_altitude_deg > 0.0) {
+        if (visible_maximum) *visible_maximum = best_jd;
         return TAIYIN_STATUS_OK;
     }
 
@@ -1556,7 +1564,7 @@ Status complete_local_solar_eclipse_contacts_from_max(
         &fast_rise_set,
         diagnostic);
     if (fast_status != TAIYIN_STATUS_OK
-        && (flags & TAIYIN_ECLIPSE_LOCAL_REFRACTION) != 0u) {
+        && (visible_maximum || (flags & TAIYIN_ECLIPSE_LOCAL_REFRACTION) != 0u)) {
         return fast_status;
     }
     if (fast_status == TAIYIN_STATUS_OK) {
@@ -1571,6 +1579,7 @@ Status complete_local_solar_eclipse_contacts_from_max(
         }
         if (maximum_visible) {
             out->kind |= TAIYIN_ECLIPSE_VISIBLE_AT_OBSERVER;
+            if (visible_maximum) *visible_maximum = best_jd;
         }
     }
 
@@ -1636,6 +1645,7 @@ Status complete_local_solar_eclipse_contacts_from_max(
             if (visible_mag > 0.0) {
                 out->magnitude = visible_mag;
                 out->kind |= TAIYIN_ECLIPSE_MAXIMUM_VISIBLE;
+                if (visible_maximum) *visible_maximum = rise_mag >= set_mag ? sun_s_jd : sun_j_jd;
             }
         }
     }

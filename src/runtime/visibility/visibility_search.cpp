@@ -17,7 +17,7 @@ namespace runtime {
 namespace {
 
 constexpr double kDefaultCoarseStepDays = 2.0 / 24.0;
-constexpr double kFallbackFineStepDays = 0.01;
+constexpr double kExtremumToleranceDays = 0.0005 / 86400.0;
 constexpr double kDefaultRootToleranceDays = 1.0e-10;
 constexpr double kDefaultResidualToleranceRad = 1.0e-6;
 
@@ -185,16 +185,6 @@ bool bracket_crosses(
     return true;
 }
 
-bool residual_near_zero(double value, double tolerance) noexcept {
-    return std::isfinite(value) && std::fabs(value) <= tolerance;
-}
-
-bool same_nonzero_sign(double y0, double y1, double tolerance) noexcept {
-    const int s0 = visibility_sign(y0, tolerance);
-    const int s1 = visibility_sign(y1, tolerance);
-    return (s0 == TAIYIN_VISIBILITY_SIGN_POSITIVE && s1 == TAIYIN_VISIBILITY_SIGN_POSITIVE)
-        || (s0 == TAIYIN_VISIBILITY_SIGN_NEGATIVE && s1 == TAIYIN_VISIBILITY_SIGN_NEGATIVE);
-}
 
 Status refine_bisection(
     const NativeCalcContext* context,
@@ -436,54 +426,111 @@ bool try_daily_moon_bracket(
     return true;
 }
 
-Status try_tangent_vertex(
-    const NativeCalcContext* context,
-    const VisibilityAltitudeSearchSpec& spec,
-    const SplitJulianDate& tm,
-    double ym,
-    const SplitJulianDate& t0,
-    double y0,
-    const SplitJulianDate& tp,
-    double yp,
-    double residual_tolerance,
-    VisibilityAltitudeSearchResult* out,
-    bool* out_found,
-    EphemerisEvalDiagnostic* diagnostic
-) noexcept {
-    if (!out || !out_found) return TAIYIN_ERROR_INVALID_ARGUMENT;
-    *out_found = false;
-    if (!same_nonzero_sign(ym, yp, residual_tolerance)) return TAIYIN_STATUS_OK;
+struct AltitudeSample {
+    SplitJulianDate t;
+    double y;
+};
 
-    if (residual_near_zero(y0, residual_tolerance)) {
-        out->altitude_state = TAIYIN_VISIBILITY_ALTITUDE_STATE_TANGENT;
-        out->crossing_direction = TAIYIN_VISIBILITY_CROSSING_ANY;
-        out->jd_ut = t0;
-        out->residual_rad = y0;
-        *out_found = true;
+template <typename Sampler>
+Status find_cell_turn(const AltitudeSample& previous, const AltitudeSample& a,
+    const AltitudeSample& b, double tolerance, Sampler sample, AltitudeSample* out) noexcept {
+    const double span = b.t - a.t;
+    const int sign_a = visibility_sign(a.y, tolerance);
+    const int sign_b = visibility_sign(b.y, tolerance);
+    // A same-sign cell only needs the turn toward zero, not the one away
+    // from it. If an endpoint is near zero, inspect both kinds of turn.
+    const int toward_zero = sign_a == sign_b ? -sign_a : 0;
+    const auto try_sample = [&](const SplitJulianDate& t, double* value) noexcept {
+        const Status st = sample(t, value);
+        if (st == TAIYIN_STATUS_OK && toward_zero * *value > tolerance) *out = {t, *value};
+        return st;
+    };
+    const auto brackets_zero = [&]() noexcept {
+        return split_julian_date_is_finite(out->t);
+    };
+
+    // Reuse the last three coarse samples to propose a turn in this cell.
+    // An interpolated value is never used as a bracket or to reject a cell.
+    if (toward_zero != 0 && split_julian_date_is_finite(previous.t)) {
+        const double before = previous.t - a.t;
+        const double left_secant = (a.y - previous.y) / -before;
+        const double right_secant = (b.y - a.y) / span;
+        if (toward_zero * (left_secant - right_secant) > 0.0) {
+            const double x = visibility_quadratic_vertex_time(before, previous.y, 0.0, a.y, span, b.y);
+            const SplitJulianDate t = a.t + x;
+            if (t > a.t && t < b.t) {
+                double value;
+                const Status st = try_sample(t, &value);
+                if (st != TAIYIN_STATUS_OK || brackets_zero()) return st;
+            }
+        }
+    }
+
+    // Luna's one-sided slopes stay inside even a clipped first/last cell.
+    const double h = std::min(0.2 * span, 1.0 / 86400.0);
+    const bool left_first = toward_zero * (b.y - a.y) <= 0.0;
+    double left = 0.0, right = 0.0;
+    for (bool probe_left : {left_first, !left_first}) {
+        const AltitudeSample& edge = probe_left ? a : b;
+        const double dt = probe_left ? h : -h;
+        const SplitJulianDate near = edge.t + dt, far = edge.t + 2.0 * dt;
+        if (!(near > a.t && near < b.t && far > a.t && far < b.t && near != far))
+            return TAIYIN_STATUS_OK;
+        double y_near, y_far;
+        Status st = try_sample(near, &y_near);
+        if (st != TAIYIN_STATUS_OK || brackets_zero()) return st;
+        st = try_sample(far, &y_far);
+        if (st != TAIYIN_STATUS_OK || brackets_zero()) return st;
+        const double inward = (4.0 * (y_near - edge.y) - (y_far - edge.y)) / (2.0 * h);
+        // The same single-turn assumption as the extremum search: the
+        // desired turn must start toward zero when viewed from either end.
+        if (toward_zero != 0 && inward * toward_zero <= 0.0) return TAIYIN_STATUS_OK;
+        if (probe_left) left = inward;
+        else right = -inward;
+    }
+    if (!((left > 0.0 && right < 0.0) || (left < 0.0 && right > 0.0))) {
         return TAIYIN_STATUS_OK;
     }
 
-    const double t0_offset = t0 - tm;
-    const double tp_offset = tp - tm;
-    const double vertex_offset = visibility_quadratic_vertex_time(
-        0.0, ym, t0_offset, y0, tp_offset, yp);
-    if (!std::isfinite(vertex_offset)
-        || !(vertex_offset > 0.0)
-        || !(vertex_offset < tp_offset)) {
-        return TAIYIN_STATUS_OK;
+    // The endpoint slopes also give a quadratic vertex in the first or
+    // clipped last cell. If it brackets zero, no extremum refinement is needed.
+    if (toward_zero != 0) {
+        const SplitJulianDate t = a.t + span * (left / (left - right));
+        if (t > a.t && t < b.t) {
+            double value;
+            const Status st = try_sample(t, &value);
+            if (st != TAIYIN_STATUS_OK || brackets_zero()) return st;
+        }
     }
-    const SplitJulianDate vertex_t = tm + vertex_offset;
 
-    double vertex_y = 0.0;
-    const Status st = sample_residual(context, spec, vertex_t, &vertex_y, out, true, diagnostic);
-    if (st != TAIYIN_STATUS_OK) return st;
-    if (!residual_near_zero(vertex_y, residual_tolerance)) return TAIYIN_STATUS_OK;
-
-    out->altitude_state = TAIYIN_VISIBILITY_ALTITUDE_STATE_TANGENT;
-    out->crossing_direction = TAIYIN_VISIBILITY_CROSSING_ANY;
-    out->jd_ut = vertex_t;
-    out->residual_rad = vertex_y;
-    *out_found = true;
+    const bool maximize = left > 0.0;
+    constexpr double ratio = 0.6180339887498949;
+    double lo = 0.0, hi = span;
+    double x = (1.0 - ratio) * span, y = ratio * span;
+    AltitudeSample px{a.t + x, 0.0}, py{a.t + y, 0.0};
+    Status st = try_sample(px.t, &px.y);
+    if (st != TAIYIN_STATUS_OK || brackets_zero()) return st;
+    st = try_sample(py.t, &py.y);
+    if (st != TAIYIN_STATUS_OK || brackets_zero()) return st;
+    for (int i = 0; i < 80 && hi - lo > kExtremumToleranceDays; ++i) {
+        if ((px.y < py.y) == maximize) {
+            lo = x;
+            x = y;
+            px = py;
+            y = lo + ratio * (hi - lo);
+            py.t = a.t + y;
+            st = try_sample(py.t, &py.y);
+        } else {
+            hi = y;
+            y = x;
+            py = px;
+            x = lo + (1.0 - ratio) * (hi - lo);
+            px.t = a.t + x;
+            st = try_sample(px.t, &px.y);
+        }
+        if (st != TAIYIN_STATUS_OK || brackets_zero()) return st;
+    }
+    *out = (px.y < py.y) == maximize ? py : px;
     return TAIYIN_STATUS_OK;
 }
 
@@ -547,90 +594,93 @@ Status visibility_search_altitude_interval_ut(
     Status st = sample_residual(context, spec, prev_t, &prev_y, out, false, diagnostic);
     if (st != TAIYIN_STATUS_OK) return st;
 
-    bool have_prev_prev = false;
-    SplitJulianDate prev_prev_t = invalid_jd();
-    double prev_prev_y = nan_value();
+    AltitudeSample previous{invalid_jd(), nan_value()};
+    AltitudeSample graze{invalid_jd(), nan_value()};
+    double last_nonzero_before_cell = 0.0;
+    auto sample_for_refinement = [&](const SplitJulianDate& t, double* value) noexcept {
+        return sample_residual(context, spec, t, value, out, true, diagnostic);
+    };
 
     while (prev_t < spec.end_jd_ut) {
-        SplitJulianDate cur_t = prev_t + step_days;
-        if (cur_t > spec.end_jd_ut) cur_t = spec.end_jd_ut;
+        const SplitJulianDate cur_t = std::min(prev_t + step_days, spec.end_jd_ut);
         if (!(cur_t > prev_t)) break;
         double cur_y = 0.0;
         st = sample_residual(context, spec, cur_t, &cur_y, out, false, diagnostic);
         if (st != TAIYIN_STATUS_OK) return st;
-
-        if (have_prev_prev) {
-            bool tangent_found = false;
-            st = try_tangent_vertex(
-                context,
-                spec,
-                prev_prev_t,
-                prev_prev_y,
-                prev_t,
-                prev_y,
-                cur_t,
-                cur_y,
-                residual_tolerance,
-                out,
-                &tangent_found,
-                diagnostic);
+        const AltitudeSample a{prev_t, prev_y}, b{cur_t, cur_y};
+        AltitudeSample middle{invalid_jd(), nan_value()};
+        if (a.y * b.y >= 0.0) {
+            st = find_cell_turn(previous, a, b, residual_tolerance, sample_for_refinement, &middle);
             if (st != TAIYIN_STATUS_OK) return st;
-            if (tangent_found) return TAIYIN_STATUS_OK;
         }
 
-        int direction = TAIYIN_VISIBILITY_CROSSING_ANY;
-        const bool defer_current_zero = residual_near_zero(cur_y, residual_tolerance) && cur_t < spec.end_jd_ut;
-        if (!defer_current_zero
-            && bracket_crosses(prev_y, cur_y, residual_tolerance, spec.crossing_direction, &direction)) {
-            out->altitude_state = TAIYIN_VISIBILITY_ALTITUDE_STATE_CROSSES;
-            out->crossing_direction = direction;
-            st = refine_bisection(context, spec, prev_t, prev_y, cur_t, cur_y, tolerance_days, out, diagnostic);
-            if (st != TAIYIN_STATUS_OK) return st;
-            return TAIYIN_STATUS_OK;
+        const bool has_middle = split_julian_date_is_finite(middle.t);
+        if (has_middle && std::fabs(middle.y) <= residual_tolerance) {
+            if (!split_julian_date_is_finite(graze.t)) {
+                // Retain the exact quadratic tangent estimate when it is
+                // better than the golden-section sample.
+                const double dt = visibility_quadratic_vertex_time(
+                    0.0, a.y, middle.t - a.t, middle.y, b.t - a.t, b.y);
+                if (dt > 0.0 && dt < b.t - a.t) {
+                    double value = 0.0;
+                    const SplitJulianDate t = a.t + dt;
+                    st = sample_for_refinement(t, &value);
+                    if (st != TAIYIN_STATUS_OK) return st;
+                    if (std::fabs(value) < std::fabs(middle.y)) middle = {t, value};
+                }
+                graze = middle;
+            }
+        } else {
+            const AltitudeSample cell[] = {a, has_middle ? middle : b, b};
+            const int segment_count = has_middle ? 2 : 1;
+            for (int i = 0; i < segment_count; ++i) {
+                const AltitudeSample& l = cell[i];
+                const AltitudeSample& r = cell[i + 1];
+                if (i == 0 && a.t != spec.start_jd_ut
+                    && std::fabs(a.y) <= residual_tolerance
+                    && ((last_nonzero_before_cell > residual_tolerance && r.y > residual_tolerance)
+                        || (last_nonzero_before_cell < -residual_tolerance && r.y < -residual_tolerance))) {
+                    // A near-zero grid node was deferred in the previous
+                    // cell. Same signs on both sides make it a tangent,
+                    // not a crossing starting at the node.
+                    if (!split_julian_date_is_finite(graze.t)) graze = a;
+                    continue;
+                }
+                int direction = TAIYIN_VISIBILITY_CROSSING_ANY;
+                const bool defer = r.t == cur_t && r.t < spec.end_jd_ut
+                    && std::fabs(r.y) <= residual_tolerance;
+                if (!defer && bracket_crosses(l.y, r.y, residual_tolerance,
+                        spec.crossing_direction, &direction)) {
+                    st = refine_bisection(
+                        context, spec, l.t, l.y, r.t, r.y, tolerance_days, out, diagnostic);
+                    if (st != TAIYIN_STATUS_OK) return st;
+                    out->altitude_state = TAIYIN_VISIBILITY_ALTITUDE_STATE_CROSSES;
+                    out->crossing_direction = direction;
+                    return TAIYIN_STATUS_OK;
+                }
+            }
         }
 
-        if (cur_t >= spec.end_jd_ut) break;
-        prev_prev_t = prev_t;
-        prev_prev_y = prev_y;
-        have_prev_prev = true;
+        if (std::fabs(a.y) > residual_tolerance) last_nonzero_before_cell = a.y;
+        previous = a;
         prev_t = cur_t;
         prev_y = cur_y;
     }
 
     out->altitude_state = visibility_classify_altitude_range(
-        out->min_residual_rad,
-        out->max_residual_rad,
-        residual_tolerance);
-    // A coarse bracket found above returns immediately. Here CROSSES only means
-    // the sampled residual range straddles the target, so run a finer scan.
-    if (out->altitude_state == TAIYIN_VISIBILITY_ALTITUDE_STATE_CROSSES
-        && step_days > kFallbackFineStepDays * 1.01) {
-        prev_t = spec.start_jd_ut;
-        st = sample_residual(context, spec, prev_t, &prev_y, out, false, diagnostic);
-        if (st != TAIYIN_STATUS_OK) return st;
-        while (prev_t < spec.end_jd_ut) {
-            SplitJulianDate cur_t = prev_t + kFallbackFineStepDays;
-            if (cur_t > spec.end_jd_ut) cur_t = spec.end_jd_ut;
-            if (!(cur_t > prev_t)) break;
-            double cur_y = 0.0;
-            st = sample_residual(context, spec, cur_t, &cur_y, out, false, diagnostic);
-            if (st != TAIYIN_STATUS_OK) return st;
-
-            int direction = TAIYIN_VISIBILITY_CROSSING_ANY;
-            const bool defer_current_zero = residual_near_zero(cur_y, residual_tolerance) && cur_t < spec.end_jd_ut;
-            if (!defer_current_zero
-                && bracket_crosses(prev_y, cur_y, residual_tolerance, spec.crossing_direction, &direction)) {
-                out->altitude_state = TAIYIN_VISIBILITY_ALTITUDE_STATE_CROSSES;
-                out->crossing_direction = direction;
-                st = refine_bisection(context, spec, prev_t, prev_y, cur_t, cur_y, tolerance_days, out, diagnostic);
-                if (st != TAIYIN_STATUS_OK) return st;
-                return TAIYIN_STATUS_OK;
-            }
-
-            if (cur_t >= spec.end_jd_ut) break;
-            prev_t = cur_t;
-            prev_y = cur_y;
+        out->min_residual_rad, out->max_residual_rad, residual_tolerance);
+    if (out->altitude_state == TAIYIN_VISIBILITY_ALTITUDE_STATE_CROSSES) {
+        // The sampled range spans zero, but no root in the requested
+        // direction was found. CROSSES always carries a finite epoch.
+        out->altitude_state = TAIYIN_VISIBILITY_ALTITUDE_STATE_NOT_FOUND;
+    } else if (out->altitude_state == TAIYIN_VISIBILITY_ALTITUDE_STATE_TANGENT) {
+        if (!split_julian_date_is_finite(graze.t)) {
+            graze = std::fabs(out->min_residual_rad) <= std::fabs(out->max_residual_rad)
+                ? AltitudeSample{out->min_residual_jd_ut, out->min_residual_rad}
+                : AltitudeSample{out->max_residual_jd_ut, out->max_residual_rad};
         }
+        out->jd_ut = graze.t;
+        out->residual_rad = graze.y;
     }
     return TAIYIN_STATUS_OK;
 }

@@ -353,6 +353,26 @@ struct LocalSolarEclipseResultUt {
     double moon_sun_radius_ratio;
 };
 
+// Common selection for the explicit local solar and lunar searches.
+// IncludeInvisible still requires an eclipse at the observer (a local
+// geometric overlap for solar eclipses); it ignores only the horizon filter.
+enum class LocalEclipseVisibility {
+    VisibleOnly,
+    IncludeInvisible,
+};
+
+struct LocalSolarEclipseSearchResult {
+    LocalSolarEclipseResult geometric;
+    LocalSolarEclipseResult visibility; // Contacts below the horizon are absent.
+    SplitJulianDate visible_maximum_jd_tt; // Invalid if entirely invisible.
+};
+
+struct LocalSolarEclipseSearchResultUt {
+    LocalSolarEclipseResultUt geometric;
+    LocalSolarEclipseResultUt visibility;
+    SplitJulianDate visible_maximum_jd_ut; // Invalid if entirely invisible.
+};
+
 struct LocalSolarEclipseBoundary {
     double center_longitude_deg;
     double center_latitude_deg;
@@ -677,6 +697,20 @@ Status search_next_local_lunar_eclipse_tt(
     EphemerisEvalDiagnostic* diagnostic
 ) noexcept;
 
+// Same output as the legacy lunar search, including the geometric contacts.
+// The explicit VisibleOnly mode can advance past multiple invisible eclipses.
+Status search_next_local_lunar_eclipse_ut_with_visibility(
+    const NativeCalcContext* context, SplitJulianDate jd_start_ut,
+    uint32_t kind_filter, uint64_t flags, LocalEclipseVisibility visibility,
+    LocalLunarEclipseResultUt* out, EphemerisEvalDiagnostic* diagnostic
+) noexcept;
+
+Status search_next_local_lunar_eclipse_tt_with_visibility(
+    const NativeCalcContext* context, SplitJulianDate jd_start_tt,
+    uint32_t kind_filter, uint64_t flags, LocalEclipseVisibility visibility,
+    LocalLunarEclipseResult* out, EphemerisEvalDiagnostic* diagnostic
+) noexcept;
+
 Status solve_solar_eclipse_at(
     const NativeCalcContext* context,
     SplitJulianDate jd_tt,
@@ -794,6 +828,20 @@ Status search_next_local_solar_eclipse_ut(
     uint64_t flags,
     LocalSolarEclipseResultUt* out,
     EphemerisEvalDiagnostic* diagnostic
+) noexcept;
+
+// Explicit mode always computes contacts and keeps the unclipped geometry.
+// Legacy solar searches still return only visible eclipses.
+Status search_next_local_solar_eclipse_tt_with_visibility(
+    const NativeCalcContext* context, SplitJulianDate jd_start_tt,
+    uint32_t kind_filter, uint64_t flags, LocalEclipseVisibility visibility,
+    LocalSolarEclipseSearchResult* out, EphemerisEvalDiagnostic* diagnostic
+) noexcept;
+
+Status search_next_local_solar_eclipse_ut_with_visibility(
+    const NativeCalcContext* context, SplitJulianDate jd_start_ut,
+    uint32_t kind_filter, uint64_t flags, LocalEclipseVisibility visibility,
+    LocalSolarEclipseSearchResultUt* out, EphemerisEvalDiagnostic* diagnostic
 ) noexcept;
 
 Status compute_local_solar_circumstances_tt(

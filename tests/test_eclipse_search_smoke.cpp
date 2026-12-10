@@ -1000,6 +1000,23 @@ int main() {
             || new_york.contact_moon_altitude_deg[TAIYIN_LUNAR_ECLIPSE_CONTACT_GREATEST] >= 0.0) {
             return fail("local lunar New York greatest altitude should be negative");
         }
+        LocalLunarEclipseResultUt unfiltered, filtered;
+        const auto start = split_jd(jd(2025, 9, 7));
+        if (expect_status(search_next_local_lunar_eclipse_ut_with_visibility(
+                &new_york_ctx, start, TAIYIN_ECLIPSE_TOTAL, flags,
+                LocalEclipseVisibility::IncludeInvisible, &unfiltered, &diag),
+                "New York lunar include invisible")
+            || expect_status(search_next_local_lunar_eclipse_ut_with_visibility(
+                &new_york_ctx, start, TAIYIN_ECLIPSE_TOTAL, flags,
+                LocalEclipseVisibility::VisibleOnly, &filtered, &diag),
+                "New York lunar visible only")) return 1;
+        if (!(std::fabs(unfiltered.maximum_jd_ut - new_york.maximum_jd_ut) < 0.1 / 86400.0)
+            || !split_julian_date_is_finite(unfiltered.contact_jd_ut[TAIYIN_LUNAR_ECLIPSE_CONTACT_P1])
+            || (unfiltered.visibility_flags & TAIYIN_ECLIPSE_VISIBLE_AT_OBSERVER)
+            || !(filtered.maximum_jd_ut > unfiltered.maximum_jd_ut)
+            || !(filtered.visibility_flags & TAIYIN_ECLIPSE_VISIBLE_AT_OBSERVER)) {
+            return fail("explicit lunar visibility must preserve hidden geometry and skip it only when requested");
+        }
     }
 
     {
@@ -2687,6 +2704,28 @@ int main() {
                 0.001 / 86400.0, "Albuquerque search/fixed greatest eclipse")) return 1;
     }
 
+    {
+        NativeCalcContext london = make_context_with_observer(-0.1276, 51.5072, 0.0);
+        const auto start = split_jd(2460405.0);
+        LocalSolarEclipseSearchResult unfiltered, filtered;
+        if (expect_status(search_next_local_solar_eclipse_tt_with_visibility(
+                &london, start, 0u, 0u, LocalEclipseVisibility::IncludeInvisible, &unfiltered, &diag),
+                "London solar include invisible")
+            || expect_status(search_next_local_solar_eclipse_tt_with_visibility(
+                &london, start, 0u, 0u, LocalEclipseVisibility::VisibleOnly, &filtered, &diag),
+                "London solar visible only")) return 1;
+        const auto c1 = unfiltered.geometric.contact_jd_tt[TAIYIN_LOCAL_SOLAR_CONTACT_C1];
+        const auto c4 = unfiltered.geometric.contact_jd_tt[TAIYIN_LOCAL_SOLAR_CONTACT_C4];
+        if (!(c1 < unfiltered.geometric.maximum_jd_tt && unfiltered.geometric.maximum_jd_tt < c4)
+            || !(unfiltered.geometric.maximum_jd_tt < split_jd(2460412.0))
+            || split_julian_date_is_finite(unfiltered.visible_maximum_jd_tt)
+            || split_julian_date_is_finite(unfiltered.visibility.contact_jd_tt[TAIYIN_LOCAL_SOLAR_CONTACT_C1])
+            || !(filtered.geometric.maximum_jd_tt > split_jd(2460412.0))
+            || !split_julian_date_is_finite(filtered.visible_maximum_jd_tt)) {
+            return fail("explicit solar visibility must preserve hidden geometry and skip it only when requested");
+        }
+    }
+
     // In this high-latitude window the first crossing is a sunset. That
     // sunset and the next sunrise enclose the night, not a daylight interval.
     {
@@ -2701,10 +2740,11 @@ int main() {
                 "Sisimiut sunrise-visible kind")) return 1;
         if (expect_bits_clear(found.kind, TAIYIN_ECLIPSE_VISIBLE_AT_OBSERVER,
                 "Sisimiut geometric maximum is below horizon")) return 1;
-        if (expect_status(native_context_set_geocentric_observer(&site, TAIYIN_BODY_EARTH, TAIYIN_BODY_SSB),
+        NativeCalcContext horizon_site = site;
+        if (expect_status(native_context_set_geocentric_observer(&horizon_site, TAIYIN_BODY_EARTH, TAIYIN_BODY_SSB),
                 "Sisimiut horizon context")) return 1;
         SolarRiseSetFastResult horizon;
-        if (expect_status(compute_solar_rise_set_fast_tt(&site, found.maximum_jd_tt, lon, lat, height,
+        if (expect_status(compute_solar_rise_set_fast_tt(&horizon_site, found.maximum_jd_tt, lon, lat, height,
                 TAIYIN_SOLAR_VISIBILITY_LIMB_UPPER, 0.0, TAIYIN_SOLAR_VISIBILITY_FLAG_NO_REFRACTION,
                 &horizon, &diag), "Sisimiut horizon crossings")) return 1;
         if (!(horizon.set_jd_tt < found.maximum_jd_tt && found.maximum_jd_tt < horizon.rise_jd_tt
@@ -2712,6 +2752,18 @@ int main() {
             || split_julian_date_is_finite(found.contact_jd_tt[TAIYIN_LOCAL_SOLAR_CONTACT_C1])
             || !(found.sunrise_magnitude > 0.0)) {
             return fail("Sisimiut search must hide C1 at night and keep C4 after sunrise");
+        }
+        LocalSolarEclipseSearchResultUt selected;
+        if (expect_status(search_next_local_solar_eclipse_ut_with_visibility(
+                &site, split_jd(2457090.0), TAIYIN_ECLIPSE_PARTIAL, flags,
+                LocalEclipseVisibility::VisibleOnly, &selected, &diag),
+                "Sisimiut explicit solar visibility")) return 1;
+        if (!(selected.geometric.contact_jd_ut[TAIYIN_LOCAL_SOLAR_CONTACT_C1] < selected.visible_maximum_jd_ut
+            && selected.geometric.maximum_jd_ut < selected.visible_maximum_jd_ut
+            && selected.visible_maximum_jd_ut < selected.geometric.contact_jd_ut[TAIYIN_LOCAL_SOLAR_CONTACT_C4])
+            || split_julian_date_is_finite(selected.visibility.contact_jd_ut[TAIYIN_LOCAL_SOLAR_CONTACT_C1])
+            || !split_julian_date_is_finite(selected.visibility.contact_jd_ut[TAIYIN_LOCAL_SOLAR_CONTACT_C4])) {
+            return fail("explicit solar visibility must keep sunrise-visible event and both sets of contacts");
         }
     }
 
