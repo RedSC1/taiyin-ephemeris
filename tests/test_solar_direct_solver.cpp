@@ -51,9 +51,14 @@ double seconds_between(
 
 int main() {
     const std::string root = data_root();
+    const std::string sun = root + "/sun.opm2";
+    const std::string emb = root + "/emb.opm2";
+    const std::string moon = root + "/moon.opm2";
+    const char* paths[] = {sun.c_str(), emb.c_str(), moon.c_str()};
     taiyin::runtime::EphemerisRuntimeConfig config;
-    config.data_root = root.c_str();
-    config.load_packaged_data = true;
+    config.source_paths = paths;
+    config.source_path_count = 3;
+    config.load_packaged_data = false;
     config.segment_cache_max_entries = 4096;
     if (!taiyin::runtime::initialize_global_ephemeris_runtime(config)) {
         std::printf("FAIL: initialize runtime from %s\n", root.c_str());
@@ -62,6 +67,76 @@ int main() {
 
     const taiyin::runtime::NativeCalcContext context = make_context();
     const uint64_t flags = taiyin::runtime::TAIYIN_ECLIPSE_INCLUDE_CONTACTS;
+    // 2013-11-03: with the default solar radii, the annular phase at the
+    // start of the center line is shorter than the old 10-second sample.
+    {
+        using namespace taiyin;
+        using namespace taiyin::runtime;
+        NativeCalcContext solar = context;
+        if (native_context_set_route_rule(&solar, TAIYIN_EPHEMERIS_ROUTE_OPM2) != TAIYIN_STATUS_OK) {
+            return 1;
+        }
+        SolarEclipseResult current;
+        const auto status = solve_solar_eclipse_direct_for_meeus_k(
+            &solar, 171, flags, 0, true, true, &current, nullptr);
+        if (status != TAIYIN_STATUS_OK
+            || current.kind != (TAIYIN_ECLIPSE_HYBRID | TAIYIN_ECLIPSE_CENTRAL)
+            || !split_julian_date_is_finite(current.contact_jd_tt[TAIYIN_SOLAR_ECLIPSE_CONTACT_C1])
+            || !split_julian_date_is_finite(current.contact_jd_tt[TAIYIN_SOLAR_ECLIPSE_CONTACT_C4])) {
+            std::printf("FAIL: 2013-11-03 default solar model status=%d kind=%u\n", status, current.kind);
+            return 1;
+        }
+        SolarEclipseResult filtered;
+        if (search_next_solar_eclipse_tt(
+                &solar, SplitJulianDate(2456600, 0.0), TAIYIN_ECLIPSE_HYBRID,
+                0, &filtered, nullptr) != TAIYIN_STATUS_OK
+            || filtered.kind != current.kind
+            || filtered.maximum_jd_tt != current.maximum_jd_tt) {
+            std::printf("FAIL: 2013-11-03 hybrid classification without requested contacts\n");
+            return 1;
+        }
+        const SplitJulianDate peak = current.maximum_jd_tt;
+        const double one_ms = 0.001 / 86400.0;
+        for (uint64_t direction : {uint64_t(0), uint64_t(TAIYIN_ECLIPSE_BACKWARD)}) {
+            const SplitJulianDate before_peak = peak + (direction ? one_ms : -one_ms);
+            SolarEclipseResult found;
+            if (search_next_solar_eclipse_tt(&solar, before_peak, 0, flags | direction, &found, nullptr)
+                    != TAIYIN_STATUS_OK
+                || found.kind != current.kind || found.maximum_jd_tt != peak
+                || found.contact_jd_tt[TAIYIN_SOLAR_ECLIPSE_CONTACT_C1]
+                    != current.contact_jd_tt[TAIYIN_SOLAR_ECLIPSE_CONTACT_C1]
+                || search_next_solar_eclipse_tt(&solar, peak, 0, flags | direction, &found, nullptr)
+                    != TAIYIN_STATUS_OK
+                || (direction ? found.maximum_jd_tt >= peak : found.maximum_jd_tt <= peak)) {
+                std::printf("FAIL: exact solar search boundary (backward=%d)\n", direction != 0);
+                return 1;
+            }
+        }
+        for (bool start_at_peak : {false, true}) {
+            SolarEclipseResult found;
+            size_t count = 0;
+            const SplitJulianDate start = start_at_peak ? peak : peak - one_ms;
+            const SplitJulianDate end = start_at_peak ? peak + one_ms : peak;
+            if (search_solar_eclipses_tt(&solar, start, end, 0, flags, &found, 1, &count, nullptr)
+                    != TAIYIN_STATUS_OK
+                || count != 1 || found.kind != current.kind || found.maximum_jd_tt != peak
+                || found.contact_jd_tt[TAIYIN_SOLAR_ECLIPSE_CONTACT_C1] >= start
+                || found.contact_jd_tt[TAIYIN_SOLAR_ECLIPSE_CONTACT_C4] <= end) {
+                std::printf("FAIL: inclusive solar range (start_at_peak=%d)\n", start_at_peak);
+                return 1;
+            }
+        }
+        native_context_set_eclipse_moon_radius_model(&solar, dispatch::ECLIPSE_MOON_ALMANAC);
+        SolarEclipseResult almanac;
+        const auto legacy_status = solve_solar_eclipse_direct_for_meeus_k(
+            &solar, 171, flags, 0, true, true, &almanac, nullptr);
+        if (legacy_status != TAIYIN_STATUS_OK
+            || almanac.kind != (TAIYIN_ECLIPSE_TOTAL | TAIYIN_ECLIPSE_CENTRAL)) {
+            std::printf("FAIL: 2013-11-03 explicit almanac radius status=%d kind=%u\n",
+                legacy_status, almanac.kind);
+            return 1;
+        }
+    }
     int failures = 0;
     int event_count = 0;
     double max_greatest_seconds = 0.0;

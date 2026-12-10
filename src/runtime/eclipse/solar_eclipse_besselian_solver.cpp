@@ -2,6 +2,7 @@
 #include "runtime/eclipse/solar_eclipse_direct_solver.h"
 
 #include "runtime/eclipse/eclipse_time.h"
+#include "runtime/eclipse/eclipse_radius_model.h"
 #include "runtime/apparent/fast_apparent.h"
 #include "runtime/eclipse/solar_shadow_geometry.h"
 #include "runtime/eclipse/solar_route_geometry.h"
@@ -26,18 +27,6 @@
 namespace taiyin {
 namespace runtime {
 
-Status compute_local_solar_circumstances_tt_with_options(
-    const NativeCalcContext* context,
-    SplitJulianDate jd_tt,
-    double longitude_deg,
-    double latitude_deg,
-    double height_m,
-    uint64_t flags,
-    FastApparentCorrectionSeries* corrections,
-    LocalSolarEclipseCircumstances* out,
-    EphemerisEvalDiagnostic* diagnostic
-) noexcept;
-
 namespace {
 
 SplitJulianDate invalid_jd() noexcept {
@@ -46,7 +35,6 @@ SplitJulianDate invalid_jd() noexcept {
 
 constexpr double kAuKm = 149597870.7;
 constexpr double kSunRadiusKm = 695700.0;
-constexpr double kMoonAlmanacRadiusRatio = 0.2725076;
 constexpr double kSolarNodeLimitDeg = 23.0;
 constexpr double kEarthAxisRatio = TAIYIN_WGS84_B_KM / TAIYIN_WGS84_A_KM;
 constexpr size_t kBesselianElementScratchCapacity = 96;
@@ -134,14 +122,6 @@ SplitJulianDate solar_meeus_new_moon_jd(int k) noexcept {
     tjd += -0.4075 * std::sin(M_prime * TAIYIN_PI / 180.0)
            + 0.1721 * E * std::sin(M * TAIYIN_PI / 180.0);
     return tjd;
-}
-
-double moon_radius_km(uint8_t moon_radius_model) noexcept {
-    dispatch::EclipseMoonRadiusModelEntry entry;
-    if (dispatch::find_eclipse_moon_radius_model(static_cast<int>(moon_radius_model), &entry)) {
-        return entry.radius_km;
-    }
-    return kMoonAlmanacRadiusRatio * TAIYIN_WGS84_A_KM;
 }
 
 double dot3(const double a[3], const double b[3]) noexcept {
@@ -291,7 +271,7 @@ Status compute_besselian_shadow_geometry_tt(
     const double zeta_km = -dot3(moon_km, axis_unit);
     const double x = dot3(moon_km, x_hat) / TAIYIN_WGS84_A_KM;
     const double y = dot3(moon_km, y_hat) / TAIYIN_WGS84_A_KM;
-    const double moon_radius = moon_radius_km(context->eclipse_moon_radius_model_id);
+    const double moon_radius = eclipse_moon_radius_km(context->eclipse_moon_radius_model_id);
     const double tan_f1 = (kSunRadiusKm + moon_radius) / sun_moon_km;
     const double tan_f2 = (kSunRadiusKm - moon_radius) / sun_moon_km;
     const double l1 = (moon_radius + zeta_km * tan_f1) / TAIYIN_WGS84_A_KM;
@@ -750,7 +730,7 @@ double partial_cone_discriminant_poly(
             -e.x,
             e.y,
             e.zeta,
-            moon_radius_km(context->eclipse_moon_radius_model_id)
+            eclipse_moon_radius_km(context->eclipse_moon_radius_model_id)
                 / TAIYIN_WGS84_A_KM,
             e.l1,
             TAIYIN_PI / 2.0 + e.d_deg * TAIYIN_PI / 180.0,
@@ -1093,7 +1073,7 @@ double exact_scalar(
                 -e.x,
                 e.y,
                 e.zeta,
-                moon_radius_km(context->eclipse_moon_radius_model_id)
+                eclipse_moon_radius_km(context->eclipse_moon_radius_model_id)
                     / TAIYIN_WGS84_A_KM,
                 e.l1,
                 TAIYIN_PI / 2.0 + e.d_deg * TAIYIN_PI / 180.0,
@@ -1516,9 +1496,10 @@ Status find_direct_contact(
         return TAIYIN_EPHEMERIS_ERROR_EVAL_FAILED;
     }
 
+    constexpr double kDirectContactBracketDays = 0.001 / 86400.0;  // 1 ms
     int last_replaced = 0;
     for (int iteration = 0; iteration < 40
-         && (hi - lo) > 0.02 / 86400.0; ++iteration) {
+         && (hi - lo) > kDirectContactBracketDays; ++iteration) {
         const double span = hi - lo;
         SplitJulianDate candidate = lo + 0.5 * span;
         if (fhi != flo) {
@@ -1755,39 +1736,34 @@ Status refine_hybrid_kind(
     const SplitJulianDate c4 = out->contact_jd_tt[TAIYIN_SOLAR_ECLIPSE_CONTACT_C4];
     bool has_total = false;
     bool has_annular = false;
-    const double eps = 10.0 / 86400.0;
-    SplitJulianDate samples[3] = {out->maximum_jd_tt, invalid_jd(), invalid_jd()};
-    if (split_julian_date_is_finite(c1)) samples[1] = c1 + eps;
-    if (split_julian_date_is_finite(c4)) samples[2] = c4 - eps;
+    const SplitJulianDate samples[3] = {out->maximum_jd_tt, c1, c4};
     for (size_t i = 0; i < 3; ++i) {
         if (!split_julian_date_is_finite(samples[i])) continue;
         SolarBesselianElements e;
-        const Status st = compute_besselian_elements_tt(
-            context, samples[i], 0.0, flags, corrections, &e, diagnostic);
+        const Status st = compute_besselian_shadow_geometry_tt(
+            context, samples[i], 0.0, flags, corrections, &e, nullptr, diagnostic);
         if (st != TAIYIN_STATUS_OK) return st;
-        GlobalGeometry g;
-        const Status geo_status = eval_global_geometry(context, samples[i], e, &g, diagnostic);
-        if (geo_status != TAIYIN_STATUS_OK) return geo_status;
-        if (g.central && std::isfinite(g.longitude_deg) && std::isfinite(g.latitude_deg)) {
-            LocalSolarEclipseCircumstances local;
-            const Status local_status = compute_local_solar_circumstances_tt_with_options(
-                context,
-                samples[i],
-                g.longitude_deg,
-                g.latitude_deg,
-                0.0,
-                flags,
-                corrections,
-                &local,
-                diagnostic);
-            if (local_status != TAIYIN_STATUS_OK) return local_status;
-            if (local.moon_angular_radius_deg >= local.sun_angular_radius_deg) has_total = true;
-            else has_annular = true;
-        } else if (e.l2 >= 0.0) {
-            has_total = true;
-        } else {
-            has_annular = true;
+        SolarGeneratorEarthIntersection axis;
+        if (!intersect_solar_generator_with_oblate_earth(
+                {{-e.x, e.y, 2.0}, {0.0, 0.0, -2.0}},
+                TAIYIN_PI / 2.0 + e.d_deg * TAIYIN_PI / 180.0,
+                kEarthAxisRatio, &axis)) {
+            return TAIYIN_EPHEMERIS_ERROR_EVAL_FAILED;
         }
+        // The reported contact is a bracket midpoint, not an exact root.
+        // At C1/C4 classify the limiting surface point (the quadratic's
+        // vertex), even if that midpoint is fractionally outside Earth.
+        double z = 0.0;
+        if (i != 0) {
+            z = 2.0 - 2.0 * axis.vertex_parameter;
+        } else if (axis.count > 0) {
+            const size_t j = axis.count == 2
+                && std::fabs(axis.parameter[1]) < std::fabs(axis.parameter[0]) ? 1 : 0;
+            z = axis.point_shadow_frame[j].z;
+        }
+        const double core = e.l2 + z * e.tan_f2;
+        if (core >= 0.0) has_total = true;
+        else has_annular = true;
     }
     const uint32_t centrality = out->kind & (TAIYIN_ECLIPSE_CENTRAL | TAIYIN_ECLIPSE_NONCENTRAL);
     out->kind &= ~(TAIYIN_ECLIPSE_TOTAL | TAIYIN_ECLIPSE_ANNULAR | TAIYIN_ECLIPSE_HYBRID);
@@ -1845,7 +1821,8 @@ Status solve_solar_eclipse_direct_for_meeus_k(
     bool fill_location,
     bool refine_central_kind,
     SolarEclipseResult* out,
-    EphemerisEvalDiagnostic* diagnostic
+    EphemerisEvalDiagnostic* diagnostic,
+    const DirectSolarSearchWindow* window
 ) noexcept {
     if (!context || !out) return TAIYIN_ERROR_INVALID_ARGUMENT;
     init_result(out);
@@ -1884,6 +1861,9 @@ Status solve_solar_eclipse_direct_for_meeus_k(
         &greatest_jd_tt,
         diagnostic);
     if (st != TAIYIN_STATUS_OK) return st;
+    // Search windows constrain the exact maximum, not the Meeus seed or the
+    // contacts. There is no need to classify or finish an out-of-window event.
+    if (window != nullptr && !window->contains(greatest_jd_tt)) return TAIYIN_STATUS_OK;
 
     SolarBesselianElements greatest;
     st = compute_besselian_elements_tt(
@@ -1915,7 +1895,7 @@ Status solve_solar_eclipse_direct_for_meeus_k(
             -greatest.x,
             greatest.y,
             greatest.zeta,
-            moon_radius_km(context->eclipse_moon_radius_model_id)
+            eclipse_moon_radius_km(context->eclipse_moon_radius_model_id)
                 / TAIYIN_WGS84_A_KM,
             greatest.l2,
             TAIYIN_PI / 2.0 + greatest.d_deg * TAIYIN_PI / 180.0,

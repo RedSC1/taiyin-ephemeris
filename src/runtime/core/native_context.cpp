@@ -450,7 +450,7 @@ NativeCalcContext::NativeCalcContext() noexcept
       refraction_model_id(dispatch::REFRACTION_BENNETT),
       heliacal_visibility_model_id(dispatch::HELIACAL_VISIBILITY_SCHAEFER_1993),
       eclipse_shadow_model_id(static_cast<uint8_t>(dispatch::ECLIPSE_SHADOW_NASA_DANJON)),
-      eclipse_moon_radius_model_id(static_cast<uint8_t>(dispatch::ECLIPSE_MOON_ALMANAC)),
+      eclipse_moon_radius_model_id(static_cast<uint8_t>(dispatch::ECLIPSE_MOON_MEAN)),
       route_rule_id(TAIYIN_EPHEMERIS_ROUTE_AUTO),
       route_rules(0),
       apparent_matrix_cache(),

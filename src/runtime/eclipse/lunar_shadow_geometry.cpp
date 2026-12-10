@@ -1,6 +1,7 @@
 #include "runtime/eclipse/lunar_shadow_geometry.h"
 
 #include "runtime/apparent/fast_apparent.h"
+#include "runtime/eclipse/eclipse_radius_model.h"
 
 #include "taiyin/apparent_position.h"
 #include "taiyin/body_id.h"
@@ -19,7 +20,6 @@ namespace {
 constexpr double kAuKm = 149597870.7;
 constexpr double kEarthEquatorialRadiusKm = TAIYIN_WGS84_A_KM;
 constexpr double kSunRadiusKm = 695700.0;
-constexpr double kMoonAlmanacRadiusRatio = 0.2725076;
 
 struct ShadowScales {
     double earth;
@@ -33,14 +33,6 @@ ShadowScales shadow_scales(uint8_t shadow_model) noexcept {
         return {entry.earth_scale, entry.sun_scale, entry.parallax_scale};
     }
     return {1.01, 1.0, 1.0};
-}
-
-double moon_radius_km(uint8_t moon_radius_model) noexcept {
-    dispatch::EclipseMoonRadiusModelEntry entry;
-    if (dispatch::find_eclipse_moon_radius_model(static_cast<int>(moon_radius_model), &entry)) {
-        return entry.radius_km;
-    }
-    return kMoonAlmanacRadiusRatio * kEarthEquatorialRadiusKm;
 }
 
 Status evaluate_directional_moon_radii(
@@ -175,7 +167,7 @@ Status evaluate_lunar_shadow_geometry(
         return TAIYIN_EPHEMERIS_ERROR_EVAL_FAILED;
     }
 
-    geometry.moon_radius_km = moon_radius_km(context->eclipse_moon_radius_model_id);
+    geometry.moon_radius_km = eclipse_moon_radius_km(context->eclipse_moon_radius_model_id);
     Status limb_status = evaluate_directional_moon_radii(
         context,
         jd_tt,

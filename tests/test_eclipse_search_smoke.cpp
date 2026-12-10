@@ -62,6 +62,10 @@ taiyin::runtime::NativeCalcContext make_context() {
         taiyin::TAIYIN_APPARENT_FRAME_TRUE_ECLIPTIC_OF_DATE;
     context.eclipse_shadow_model_id =
         static_cast<uint8_t>(taiyin::dispatch::ECLIPSE_SHADOW_CHAUVENET);
+    // The catalog and route snapshots below were generated with this model.
+    // The default solar geometry is tested separately by solar_direct_solver.
+    context.eclipse_moon_radius_model_id =
+        static_cast<uint8_t>(taiyin::dispatch::ECLIPSE_MOON_ALMANAC);
     return context;
 }
 

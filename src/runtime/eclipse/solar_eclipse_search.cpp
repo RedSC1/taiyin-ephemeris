@@ -389,13 +389,18 @@ Status search_next_solar_eclipse_tt(
 
     const int direction = backward ? -1 : 1;
     const int k_limit = backward ? k - 100000 : k + 100000;
+    const DirectSolarSearchWindow window = {
+        backward ? invalid_jd() : jd_start_tt,
+        backward ? jd_start_tt : invalid_jd(),
+        false,
+    };
     for (int ki = k; backward ? ki > k_limit : ki < k_limit; ki += direction) {
         if (!solar_meeus_filter_passes(ki)) {
             continue;
         }
         SolarEclipseResult result;
         Status st = solve_solar_eclipse_direct_for_meeus_k(
-            context, ki, flags, kind_filter, true, true, &result, diagnostic);
+            context, ki, flags, kind_filter, true, true, &result, diagnostic, &window);
         if (st != TAIYIN_STATUS_OK) {
             return st;
         }
@@ -403,12 +408,6 @@ Status search_next_solar_eclipse_tt(
             continue;
         }
         if (!solar_kind_matches_filter(result.kind, kind_filter)) {
-            continue;
-        }
-        if (backward && result.maximum_jd_tt >= jd_start_tt) {
-            continue;
-        }
-        if (!backward && result.maximum_jd_tt <= jd_start_tt) {
             continue;
         }
         *out = result;
@@ -469,6 +468,7 @@ Status search_solar_eclipses_tt(
     *out_result_count = 0;
     size_t count = 0;
 
+    const DirectSolarSearchWindow window = {start_jd_tt, end_jd_tt, true};
     int k = solar_meeus_k_for_jd(start_jd_tt) - 1;
     const int k_end = solar_meeus_k_for_jd(end_jd_tt) + 1;
     for (; k <= k_end; ++k) {
@@ -485,7 +485,7 @@ Status search_solar_eclipses_tt(
 
         SolarEclipseResult result;
         Status st = solve_solar_eclipse_direct_for_meeus_k(
-            context, k, flags, kind_filter, true, true, &result, diagnostic);
+            context, k, flags, kind_filter, true, true, &result, diagnostic, &window);
         if (st != TAIYIN_STATUS_OK) {
             return st;
         }
@@ -493,9 +493,6 @@ Status search_solar_eclipses_tt(
             continue;
         }
         if (!solar_kind_matches_filter(result.kind, kind_filter)) {
-            continue;
-        }
-        if (result.maximum_jd_tt < start_jd_tt || result.maximum_jd_tt > end_jd_tt) {
             continue;
         }
         if (count >= max_result_count) {

@@ -65,7 +65,7 @@ void register_builtin_eclipse_moon_radius_wrappers() {
     // Almanac: ratio to Earth equatorial radius (conventional)
     add_eclipse_moon_radius_model(EclipseMoonRadiusModelEntry(
         ECLIPSE_MOON_ALMANAC,
-        0.2725076 * 6378.1366));  // ≈ 1737.41 km
+        0.2725076 * 6378.1366));  // ≈ 1738.09 km
 
     // IAU mean radius
     add_eclipse_moon_radius_model(EclipseMoonRadiusModelEntry(

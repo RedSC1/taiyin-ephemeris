@@ -1,6 +1,7 @@
 #include "taiyin/runtime/eclipse_search.h"
 
 #include "runtime/eclipse/eclipse_time.h"
+#include "runtime/eclipse/eclipse_radius_model.h"
 #include "runtime/apparent/fast_apparent.h"
 #include "runtime/eclipse/solar_shadow_geometry.h"
 #include "runtime/eclipse/solar_route_geometry.h"
@@ -135,14 +136,9 @@ Status fill_route_path_point(
 void init_path_point(SolarEclipsePathPoint* out) noexcept;
 
 double route_moon_radius_ratio(const NativeCalcContext& context) noexcept {
-    dispatch::EclipseMoonRadiusModelEntry entry;
-    if (dispatch::find_eclipse_moon_radius_model(
-            static_cast<int>(context.eclipse_moon_radius_model_id), &entry)
-        && std::isfinite(entry.radius_km)
-        && entry.radius_km > 0.0) {
-        return entry.radius_km / TAIYIN_WGS84_A_KM;
-    }
-    return 0.2725076;
+    const double km = eclipse_moon_radius_km(context.eclipse_moon_radius_model_id);
+    return std::isfinite(km) && km > 0.0
+        ? km / TAIYIN_WGS84_A_KM : 0.2725076;
 }
 
 Status route_frame_from_besselian_elements(

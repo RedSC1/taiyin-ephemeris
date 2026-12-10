@@ -120,7 +120,8 @@ Corresponding PMO-derived UT clock times:
 
 PMO values are rounded to `0.1` minute. The `TD` and Beijing-time columns can therefore only imply Delta T to about one minute precision, consistent within table precision with the expected 2025 value and the independent NASA decade-table greatest-eclipse TD value (`18:12:58 TD`).
 
-Runtime comparison, last checked 2026-08-10:
+Runtime comparison, last checked 2026-08-10 with the Almanac lunar radius
+explicitly selected:
 
 | Event | PMO JD UT | Taiyin JD UT | Taiyin - PMO |
 | --- | ---: | ---: | ---: |
@@ -301,7 +302,8 @@ Greatest-eclipse location and path quantities:
 | Total duration | `2m21.2s` |
 | Path width | `300.3 km` |
 
-Runtime comparison, last checked 2026-08-10:
+Runtime comparison, last checked 2026-08-10 with the Almanac lunar radius
+explicitly selected:
 
 | Event / quantity | Taiyin - PMO |
 | --- | ---: |
@@ -521,7 +523,20 @@ Built-in models:
 - `dispatch::ECLIPSE_SHADOW_GEOMETRIC`: pure geometry, no atmospheric enlargement;
 - `dispatch::ECLIPSE_SHADOW_RAW_DANJON`: Danjon's 1/85 enlargement.
 
-`NativeCalcContext` currently defaults to `ECLIPSE_SHADOW_NASA_DANJON` and `ECLIPSE_MOON_ALMANAC`. In the current validation set, this combination best matches NASA lunar-catalog duration and magnitude. `Chauvenet` is a valid alternative convention, but its contacts and magnitudes should not be directly compared to NASA catalog values.
+`NativeCalcContext` defaults to `ECLIPSE_SHADOW_NASA_DANJON` for the lunar
+shadow and `ECLIPSE_MOON_MEAN` (**1737.4 km**) for the lunar radius in
+both solar and lunar eclipses. Select `ECLIPSE_MOON_ALMANAC` (about
+**1738.09 km**) explicitly to reproduce results using the larger Almanac
+radius. `Chauvenet` is a valid alternative lunar shadow convention, but
+its contacts and magnitudes should not be directly compared to NASA
+catalog values.
+
+For central solar eclipses, the global classifier evaluates the signed
+core radius at greatest eclipse and at the limiting surface points for
+`C1/C4`. Sampling a fixed ten seconds inside the center line can miss a
+short annular phase, as on
+[2013-11-03](https://eclipse.gsfc.nasa.gov/SEbeselm/SEbeselm2001/SE2013Nov03Hbeselm.html).
+This check does not move the contact bracket or change the solar radius.
 
 Important oracle caveat: NASA HTML lunar catalogs provide greatest-eclipse time, magnitudes, and phase durations (`P4-P1`, `U4-U1`, `U3-U2`). They do not provide individual `P1/U1/U2/U3/U4/P4` contact times. Do not derive individual contacts as `greatest +/- duration/2`; contact intervals are usually not symmetric around greatest eclipse.
 

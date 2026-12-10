@@ -1,6 +1,7 @@
 #include "taiyin/runtime/eclipse_search.h"
 
 #include "runtime/eclipse/eclipse_time.h"
+#include "runtime/eclipse/eclipse_radius_model.h"
 #include "runtime/eclipse/solar_apparent_snapshot.h"
 #include "runtime/eclipse/solar_route_geometry.h"
 #include "runtime/apparent/fast_apparent.h"
@@ -52,15 +53,6 @@ constexpr double kSunEarthRadiusRatio = 109.1222;
 
 SplitJulianDate invalid_jd() noexcept {
     return SplitJulianDate(0, std::numeric_limits<double>::quiet_NaN());
-}
-
-double moon_radius_km(uint8_t moon_radius_model) {
-    dispatch::EclipseMoonRadiusModelEntry entry;
-    if (dispatch::find_eclipse_moon_radius_model(static_cast<int>(moon_radius_model), &entry)) {
-        return entry.radius_km;
-    }
-    // Fallback: almanac radius
-    return kMoonAlmanacRadiusRatio * kEarthEquatorialRadiusKm;
 }
 
 bool include_contacts(uint64_t flags) {
@@ -391,7 +383,7 @@ Status eval_local_topocentric_geometry_from_vectors(
     };
     const double sun_dist_km = norm3(topo_sun);
     const double moon_dist_km = norm3(topo_moon);
-    const double moon_radius = moon_radius_km(context->eclipse_moon_radius_model_id);
+    const double moon_radius = eclipse_moon_radius_km(context->eclipse_moon_radius_model_id);
 
     *out_separation_deg = angular_separation_rad(topo_sun, topo_moon) * 180.0 / TAIYIN_PI;
     *out_sun_radius_deg = std::atan2(kSunRadiusKm, sun_dist_km) * 180.0 / TAIYIN_PI;
@@ -499,7 +491,7 @@ Status eval_local_topocentric_separation_radii(
     };
     const double sun_dist_km = norm3(topo_sun);
     const double moon_dist_km = norm3(topo_moon);
-    double moon_radius = moon_radius_km(context->eclipse_moon_radius_model_id);
+    double moon_radius = eclipse_moon_radius_km(context->eclipse_moon_radius_model_id);
     const double smooth_moon_radius_deg = std::atan2(moon_radius, moon_dist_km) * 180.0 / TAIYIN_PI;
     const double sun_radius_deg = std::atan2(kSunRadiusKm, sun_dist_km) * 180.0 / TAIYIN_PI;
     if (use_lunar_limb) {
@@ -668,7 +660,7 @@ Status eval_local_topocentric_xy(
     };
     const double sun_dist_km = norm3(topo_sun);
     const double moon_dist_km = norm3(topo_moon);
-    const double moon_radius = moon_radius_km(context->eclipse_moon_radius_model_id);
+    const double moon_radius = eclipse_moon_radius_km(context->eclipse_moon_radius_model_id);
 
     const double sr = std::atan2(kSunRadiusKm, sun_dist_km) * 180.0 / TAIYIN_PI;
     const double mr = std::atan2(moon_radius, moon_dist_km) * 180.0 / TAIYIN_PI;

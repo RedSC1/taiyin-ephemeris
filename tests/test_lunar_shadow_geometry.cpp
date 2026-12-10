@@ -2,6 +2,7 @@
 
 #include "taiyin/apparent_position.h"
 #include "taiyin/body_id.h"
+#include "taiyin/dispatch.h"
 #include "taiyin/runtime/native_context.h"
 #include "taiyin/runtime/eclipse_search.h"
 #include "taiyin/runtime/runtime.h"
@@ -83,6 +84,16 @@ int main() {
     Status status = evaluate_lunar_shadow_geometry(
         &context, greatest, 0, &center, &diagnostic);
     expect_true(status == TAIYIN_STATUS_OK, "evaluate center geometry");
+    expect_near(center.moon_radius_km, 1737.4, 1.0e-10, "default mean lunar radius");
+    NativeCalcContext almanac = make_context();
+    native_context_set_eclipse_moon_radius_model(&almanac, dispatch::ECLIPSE_MOON_ALMANAC);
+    LunarShadowGeometry almanac_center;
+    status = evaluate_lunar_shadow_geometry(&almanac, greatest, 0, &almanac_center, &diagnostic);
+    expect_true(status == TAIYIN_STATUS_OK, "evaluate geometry with explicit Almanac radius");
+    expect_near(almanac_center.moon_radius_km, 0.2725076 * 6378.1366, 1.0e-10,
+                "explicit Almanac lunar radius");
+    expect_near(almanac_center.umbra_radius_km, center.umbra_radius_km, 1.0e-10,
+                "changing the lunar radius does not change the Earth's umbra");
     status = evaluate_lunar_shadow_geometry(
         &context, greatest - 0.1, 0, &before, &diagnostic);
     expect_true(status == TAIYIN_STATUS_OK, "evaluate before geometry");

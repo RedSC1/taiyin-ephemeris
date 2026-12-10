@@ -1,6 +1,7 @@
 #include "taiyin/runtime/eclipse_search.h"
 
 #include "runtime/eclipse/eclipse_time.h"
+#include "runtime/eclipse/eclipse_radius_model.h"
 #include "runtime/eclipse/solar_apparent_snapshot.h"
 #include "runtime/apparent/fast_apparent.h"
 
@@ -27,18 +28,7 @@ namespace {
 // Physical constants
 // ---------------------------------------------------------------------------
 constexpr double kAuKm = 149597870.7;
-constexpr double kEarthEquatorialRadiusKm = TAIYIN_WGS84_A_KM;
 constexpr double kSunRadiusKm = 695700.0;
-constexpr double kMoonAlmanacRadiusRatio = 0.2725076;
-
-double moon_radius_km(uint8_t moon_radius_model) {
-    dispatch::EclipseMoonRadiusModelEntry entry;
-    if (dispatch::find_eclipse_moon_radius_model(static_cast<int>(moon_radius_model), &entry)) {
-        return entry.radius_km;
-    }
-    // Fallback: almanac radius
-    return kMoonAlmanacRadiusRatio * kEarthEquatorialRadiusKm;
-}
 
 double dot3(const double a[3], const double b[3]) noexcept {
     return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -276,7 +266,7 @@ Status compute_solar_besselian_elements_tt_impl(
     const double zeta_km = -dot3(moon_km, axis_unit);
     const double x = dot3(moon_km, x_hat) / TAIYIN_WGS84_A_KM;
     const double y = dot3(moon_km, y_hat) / TAIYIN_WGS84_A_KM;
-    const double moon_radius = moon_radius_km(context->eclipse_moon_radius_model_id);
+    const double moon_radius = eclipse_moon_radius_km(context->eclipse_moon_radius_model_id);
     const double tan_f1 = (kSunRadiusKm + moon_radius) / sun_moon_km;
     const double tan_f2 = (kSunRadiusKm - moon_radius) / sun_moon_km;
     const double l1 = (moon_radius + zeta_km * tan_f1) / TAIYIN_WGS84_A_KM;
@@ -397,7 +387,7 @@ Status compute_solar_besselian_elements_and_velocity_tt_impl(
         + dot3(moon_km, x_hat_velocity)) / TAIYIN_WGS84_A_KM;
     const double y_velocity = (dot3(moon_velocity_km_per_day, y_hat)
         + dot3(moon_km, y_hat_velocity)) / TAIYIN_WGS84_A_KM;
-    const double moon_radius = moon_radius_km(context->eclipse_moon_radius_model_id);
+    const double moon_radius = eclipse_moon_radius_km(context->eclipse_moon_radius_model_id);
     const double tan_f1 = (kSunRadiusKm + moon_radius) / sun_moon_km;
     const double tan_f2 = (kSunRadiusKm - moon_radius) / sun_moon_km;
     const double l1 = (moon_radius + zeta_km * tan_f1) / TAIYIN_WGS84_A_KM;
