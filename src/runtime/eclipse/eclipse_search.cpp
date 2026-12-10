@@ -3170,16 +3170,16 @@ Status append_solar_eclipse_route_curve_span_tt(
     const bool core_only_sampling =
         (layer_mask & (kRouteCurveLayerCenter | kRouteCurveLayerCore)) != 0u
         && (layer_mask & (kRouteCurveLayerPenumbral | kRouteCurveLayerHalfMagnitude)) == 0u;
-    const double visibility_padding_days = (layer_mask & kRouteCurveLayerPenumbral) != 0u
-        ? 10.0 * step_days
-        : (core_only_sampling ? 10.0 * step_days : 0.0);
+    const bool pad_visibility = (layer_mask & kRouteCurveLayerPenumbral) != 0u || core_only_sampling;
+    const size_t padding_steps = pad_visibility ? 10u : 0u;
+    const double visibility_padding_days = static_cast<double>(padding_steps) * step_days;
     const SplitJulianDate scan_start_jd_tt = start_jd_tt - visibility_padding_days;
     const SplitJulianDate scan_end_jd_tt = end_jd_tt + visibility_padding_days;
     const bool endpoint_dense_sampling = core_only_sampling;
-    const int scan_steps = std::max(
-        1,
-        static_cast<int>(std::ceil((scan_end_jd_tt - scan_start_jd_tt) / step_days)));
-    for (int sample_index = 0; sample_index <= scan_steps; ++sample_index) {
+    // The span is exactly this many steps by construction. Recovering the
+    // count from rounded Julian dates can make ceil add an extra step.
+    const size_t scan_steps = route_sample_count + 2u * padding_steps;
+    for (size_t sample_index = 0; sample_index <= scan_steps; ++sample_index) {
         SplitJulianDate sample_jd = scan_end_jd_tt;
         if (sample_index != scan_steps) {
             if (endpoint_dense_sampling) {
