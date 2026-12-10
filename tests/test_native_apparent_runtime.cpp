@@ -1477,6 +1477,8 @@ void test_precise_topocentric_observer_matches_erfa_baked_oracle(int* failures) 
     make_eop_table_around(julian_day(UTC_SAMPLE), -0.123, 0.091, -0.211, 0.0015, 3.50, -2.75, samples, &eop_table);
 
     NativeCalcContext context = make_geocentric_context();
+    context.model_context.precession_model_id = dispatch::PRECESSION_IAU2006;
+    context.model_context.nutation_model_id = dispatch::NUTATION_IAU2000A;
     expect_true(set_global_earth_orientation_table(&eop_table), "set ERFA oracle global EOP", failures);
 
     TimeScaleOptions options;

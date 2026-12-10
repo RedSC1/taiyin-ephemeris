@@ -22,6 +22,7 @@ These documents describe the implementation on `main`.
 | Event search | [`event_search.md`](event_search.md) | `include/taiyin/runtime/event_search.h`, `src/runtime/event_search.cpp` |
 | Orbital events | [`orbital_events.md`](orbital_events.md) | `include/taiyin/runtime/orbital_events.h`, `src/runtime/events/orbital_events.cpp` |
 | Equation of time and local solar time | [`solar_time.md`](solar_time.md) | `include/taiyin/runtime/solar_time.h`, `src/runtime/events/solar_time.cpp` |
+| Earth orientation and sidereal time | [`earth_orientation.md`](earth_orientation.md) | `include/taiyin/earth_rotation.h`, `src/internal/earth_orientation.cpp` |
 | Solar visibility | [`solar_visibility.md`](solar_visibility.md) | `include/taiyin/runtime/solar_visibility.h`, `include/taiyin/c/visibility.h`, `src/runtime/visibility/solar_visibility.cpp` |
 | Chinese lunisolar calendar | [`chinese_calendar.md`](chinese_calendar.md) | `include/taiyin/chinese_calendar/calendar.h`, `include/taiyin/c/chinese_calendar.h`, `src/chinese_calendar/` |
 | Optional BaZi extension | [`bazi.md`](bazi.md) | `bazi_astrology/include/taiyin/bazi/bazi.h`, `bazi_astrology/include/taiyin/c/bazi.h` |

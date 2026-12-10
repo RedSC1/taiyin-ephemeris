@@ -33,11 +33,12 @@ Third-party notices
 ERFA / SOFA-derived routines
 ----------------------------
 
-`src/internal/erfa_cirs_subset.cpp` contains routines adapted from ERFA. The
-adapted routine headers carry copyright (C) 2013-2023, NumFOCUS Foundation.
+`src/internal/erfa_cirs_subset.cpp` and `src/internal/erfa_sidereal_subset.inc`
+contain routines adapted from ERFA. The adapted routine headers carry
+copyright (C) 2013-2023, NumFOCUS Foundation.
 ERFA is distributed under the three-clause BSD license and is derived, with
 permission, from the IAU SOFA library. The complete per-routine copyright and
-redistribution terms are retained in that source file and reproduced in
+redistribution terms are retained in the source and reproduced in
 `LICENSES/erfa.txt` for binary distributions.
 
 miniz

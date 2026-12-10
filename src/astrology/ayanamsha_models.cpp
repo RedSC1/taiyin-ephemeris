@@ -7,6 +7,7 @@
 #include "taiyin/angle.h"
 #include "taiyin/coordinates.h"
 #include "taiyin/dispatch.h"
+#include "internal/earth_orientation.h"
 #include "taiyin/time.h"
 
 #include <cmath>
@@ -542,17 +543,17 @@ Status calc_longitude_nutation_tt(
     if ((native_position_flags & runtime::TAIYIN_NATIVE_POSITION_NONUT) != 0u) {
         return TAIYIN_STATUS_OK;
     }
-    NutationAngles nutation;
-    if (!dispatch::eval_nutation(
+    ::taiyin::internal::EarthOrientation o;
+    if (!::taiyin::internal::earth_orientation(
+            native_context->model_context.precession_model_id,
             native_context->model_context.nutation_model_id,
             jd_tt,
-            nullptr,
-            &nutation)
-        || !std::isfinite(nutation.dpsi_rad)) {
+            false,
+            &o)) {
         *out_dpsi_rad = NAN;
         return TAIYIN_ERROR_UNSUPPORTED;
     }
-    *out_dpsi_rad = nutation.dpsi_rad;
+    *out_dpsi_rad = o.nutation.dpsi_rad;
     return TAIYIN_STATUS_OK;
 }
 

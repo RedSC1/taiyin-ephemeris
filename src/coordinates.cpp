@@ -6,6 +6,7 @@
 
 #include "internal/coordinate_model_data.h"
 #include "internal/erfa_cirs_subset.h"
+#include "internal/earth_orientation.h"
 
 #include <cmath>
 
@@ -128,10 +129,6 @@ Matrix3x3 vondrak_frame_bias_matrix() noexcept {
     return matrix3x3_multiply(
         matrix3x3_multiply(rotation_x_matrix(-FRAME_BIAS_DE_RAD), rotation_y_matrix(FRAME_BIAS_DX_RAD)),
         rotation_z_matrix(FRAME_BIAS_DR_RAD));
-}
-
-double equation_of_origins_from_nutation(const SplitJulianDate& jd_tt, const NutationAngles& nutation) noexcept {
-    return -(gmst_minus_era_rad(jd_tt) + nutation.dpsi_rad * std::cos(nutation.true_obliquity_rad));
 }
 
 }  // namespace
@@ -506,11 +503,9 @@ bool cirs_matrix_iau2006a(
 }
 
 double equation_of_origins_iau2000b_rad(const SplitJulianDate& jd_tt) noexcept {
-    NutationAngles nutation;
-    if (!iau2000b_nutation(jd_tt, &nutation)) {
-        return 0.0;
-    }
-    return equation_of_origins_from_nutation(jd_tt, nutation);
+    internal::EarthOrientation o;
+    return internal::earth_orientation(dispatch::PRECESSION_IAU2000, dispatch::NUTATION_IAU2000B,
+        jd_tt, true, &o) ? o.eo_rad : std::nan("");
 }
 
 Vector3 transform_position_with_matrix(const Vector3& position, const Matrix3x3& matrix) noexcept {

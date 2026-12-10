@@ -40,6 +40,7 @@ bool equation_of_equinoxes_rate_model_rad_per_day(
 ) noexcept;
 double equation_of_equinoxes_rate_iau2000b_rad_per_day(const SplitJulianDate& jd_tt, double step_days) noexcept;
 double equation_of_equinoxes_acceleration_iau2000b_rad_per_day2(const SplitJulianDate& jd_tt, double step_days) noexcept;
+// UT1 sets Earth rotation; TT sets the origin in the selected frame.
 bool gast_model_rad(
     int precession_model_id,
     int nutation_model_id,
@@ -47,6 +48,7 @@ bool gast_model_rad(
     const SplitJulianDate& jd_tt,
     double* out
 ) noexcept;
+// Named helpers pair IAU 2000 precession with the indicated nutation.
 double gast_iau2000b_rad(const SplitJulianDate& jd_ut1, const SplitJulianDate& jd_tt) noexcept;
 double gast_iau2000a_rad(const SplitJulianDate& jd_ut1, const SplitJulianDate& jd_tt) noexcept;
 bool gast_rate_model_rad_per_day(

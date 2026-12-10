@@ -29,10 +29,10 @@ For `calc_houses_ut()` and `calc_houses_tt()`, the result uses the context's
 selected precession and nutation models. `calc_houses_from_armc()` instead uses
 the caller-supplied ARMC and true obliquity directly:
 
-The time-based entry points also carry the conventional IAU Earth-rotation
-angle into the selected precession frame before forming GAST. This matters for
-long-term and custom precession models: changing only the model's equinox does
-not spuriously rotate the physical observer or the local meridian.
+The time-based entry points compute GAST from UT1 Earth rotation and the
+equation of the origins of the selected TT precession–nutation frame.
+See [Earth orientation](earth_orientation.md) for the standard pairings,
+mixed-model accuracy, and numerical behavior changes.
 
 - `armc_rad` is local apparent sidereal time.
 - `ascendant_rad`, `midheaven_rad`, `vertex_rad`, `east_point_rad`, and every

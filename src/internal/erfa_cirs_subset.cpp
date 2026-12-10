@@ -5540,6 +5540,8 @@ void eraXys06a(double date1, double date2,
 **  
 */
 
+#include "erfa_sidereal_subset.inc"
+
 void erfa_nut00a(const SplitJulianDate& jd_tt, double* dpsi, double* deps) {
     eraNut00a(
         ERFA_DJ00,
@@ -5577,6 +5579,63 @@ void erfa_pfw06(const SplitJulianDate& jd_tt, double* gamb, double* phib, double
 
 void erfa_fw2m(double gamb, double phib, double psi, double eps, double rm[3][3]) {
     eraFw2m(gamb, phib, psi, eps, rm);
+}
+
+void erfa_nut80(const SplitJulianDate& tt, double* dp, double* de) {
+    eraNut80(double(tt.day_number), tt.day_fraction, dp, de);
+}
+
+double erfa_obl80(const SplitJulianDate& tt) {
+    return eraObl80(double(tt.day_number), tt.day_fraction);
+}
+
+double erfa_obl00(const SplitJulianDate& tt) {
+    double dpsi = 0.0, deps = 0.0;
+    eraPr00(double(tt.day_number), tt.day_fraction, &dpsi, &deps);
+    return erfa_obl80(tt) + deps;
+}
+
+void erfa_bp00(const SplitJulianDate& tt, double rbp[3][3], double* eps) {
+    double rb[3][3], rp[3][3];
+    eraBp00(double(tt.day_number), tt.day_fraction, rb, rp, rbp);
+    *eps = erfa_obl00(tt);
+}
+
+double erfa_ee94(const SplitJulianDate& tt) {
+    return eraEqeq94(double(tt.day_number), tt.day_fraction);
+}
+
+double erfa_eect00(const SplitJulianDate& tt) {
+    return eraEect00(double(tt.day_number), tt.day_fraction);
+}
+
+double erfa_gmst82(const SplitJulianDate& ut1) {
+    return eraGmst82(double(ut1.day_number), ut1.day_fraction);
+}
+
+double erfa_gmst00(const SplitJulianDate& ut1, const SplitJulianDate& tt) {
+    return eraGmst00(double(ut1.day_number), ut1.day_fraction,
+        double(tt.day_number), tt.day_fraction);
+}
+
+double erfa_s06(const SplitJulianDate& tt, double x, double y) {
+    return eraS06(double(tt.day_number), tt.day_fraction, x, y);
+}
+
+double erfa_era00(const SplitJulianDate& ut1) {
+    return eraEra00(double(ut1.day_number), ut1.day_fraction);
+}
+
+double erfa_eors(double rnpb[3][3], double s) {
+    return eraEors(rnpb, s);
+}
+
+void erfa_delaunay(double t, double fa[5]) {
+    fa[0] = eraFal03(t);
+    fa[1] = eraFalp03(t);
+    fa[2] = eraFaf03(t);
+    fa[3] = eraFad03(t);
+    fa[4] = eraFaom03(t);
 }
 
 }  // namespace internal

@@ -9,6 +9,7 @@
 #include "taiyin/corrections.h"
 #include "taiyin/dispatch.h"
 #include "taiyin/earth_rotation.h"
+#include "internal/earth_orientation.h"
 #include "taiyin/internal/eop.h"
 #include "taiyin/observer.h"
 #include "taiyin/physical_constants.h"
@@ -67,6 +68,8 @@ Status copy_deflectors(
 }
 
 struct CirsToIcrfMatrixEvalData {
+    int precession_model_id;
+    int nutation_model_id;
     double celestial_pole_offset_dx_rad;
     double celestial_pole_offset_dy_rad;
 };
@@ -145,10 +148,12 @@ bool cirs_to_icrf_matrix_eval(const SplitJulianDate& jd_tt, const void* data, Ma
     }
     const CirsToIcrfMatrixEvalData* eval_data = static_cast<const CirsToIcrfMatrixEvalData*>(data);
     Matrix3x3 icrf_to_cirs;
-    if (!cirs_matrix_iau2006a(
+    if (!eval_data || !internal::celestial_intermediate_model(
+            eval_data->precession_model_id,
+            eval_data->nutation_model_id,
             jd_tt,
-            eval_data ? eval_data->celestial_pole_offset_dx_rad : 0.0,
-            eval_data ? eval_data->celestial_pole_offset_dy_rad : 0.0,
+            eval_data->celestial_pole_offset_dx_rad,
+            eval_data->celestial_pole_offset_dy_rad,
             &icrf_to_cirs)) {
         return false;
     }
@@ -217,12 +222,15 @@ bool transform_topocentric_offset_to_icrf(
 }
 
 bool transform_cirs_topocentric_offset_to_icrf(
+    const AstroModelContext& models,
     const SplitJulianDate& jd_tt,
     double celestial_pole_offset_dx_rad,
     double celestial_pole_offset_dy_rad,
     CartesianState* offset
 ) noexcept {
     const CirsToIcrfMatrixEvalData eval_data = {
+        models.precession_model_id,
+        models.nutation_model_id,
         celestial_pole_offset_dx_rad,
         celestial_pole_offset_dy_rad,
     };
@@ -1019,7 +1027,7 @@ Status native_context_set_precise_topocentric_observer(
             derivatives.lod_seconds,
             derivatives.lod_rate_seconds_per_day,
             &offset.acceleration_au_per_day2)
-        || !transform_cirs_topocentric_offset_to_icrf(jd_tt, eop.dx_rad, eop.dy_rad, &offset)) {
+        || !transform_cirs_topocentric_offset_to_icrf(context->model_context, jd_tt, eop.dx_rad, eop.dy_rad, &offset)) {
         return TAIYIN_ERROR_UNSUPPORTED;
     }
 

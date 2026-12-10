@@ -7,6 +7,7 @@
 #include "taiyin/geometry.h"
 #include "taiyin/time.h"
 #include "taiyin/vector3.h"
+#include "internal/earth_orientation.h"
 
 #include <cmath>
 #include <vector>
@@ -227,29 +228,6 @@ Matrix3x3 true_ecliptic_matrix(
     return matrix3x3_multiply(rotation_x_matrix(nutation.true_obliquity_rad), true_equator_matrix(precession, nutation));
 }
 
-bool cirs_equinox_matrix(
-    const SplitJulianDate& jd_tt,
-    int precession_model_id,
-    const Matrix3x3& precession,
-    const NutationAngles& nutation,
-    Matrix3x3* out
-) noexcept {
-    if (!out) {
-        return false;
-    }
-    double mean_sidereal_offset = 0.0;
-    if (!gmst_minus_era_model_rad(
-            precession_model_id, jd_tt, &mean_sidereal_offset)) {
-        return false;
-    }
-    const double equation_of_origins = -(mean_sidereal_offset
-        + nutation.dpsi_rad * std::cos(nutation.true_obliquity_rad));
-    *out = matrix3x3_multiply(
-        rotation_z_matrix(-equation_of_origins),
-        true_equator_matrix(precession, nutation));
-    return true;
-}
-
 bool build_output_matrix(
     const SplitJulianDate& jd_tt,
     int output_frame_id,
@@ -338,14 +316,11 @@ bool build_output_matrix(
         return true;
     }
 
-    Matrix3x3 precession = matrix3x3_identity();
-    double mean_obliquity = 0.0;
-    if (!dispatch::eval_precession(precession_model_id, jd_tt, 0, &precession, &mean_obliquity)) {
-        return false;
-    }
-
     if (output_frame_id == TAIYIN_APPARENT_FRAME_MEAN_EQUATOR_OF_DATE
         || output_frame_id == TAIYIN_APPARENT_FRAME_MEAN_ECLIPTIC_OF_DATE) {
+        Matrix3x3 precession;
+        double mean_obliquity = 0.0;
+        if (!dispatch::eval_precession(precession_model_id, jd_tt, 0, &precession, &mean_obliquity)) return false;
         *out_output = output_frame_id == TAIYIN_APPARENT_FRAME_MEAN_EQUATOR_OF_DATE
             ? precession
             : matrix3x3_multiply(rotation_x_matrix(mean_obliquity), precession);
@@ -359,16 +334,13 @@ bool build_output_matrix(
         return true;
     }
 
-    NutationAngles nutation;
-    nutation.dpsi_rad = 0.0;
-    nutation.deps_rad = 0.0;
-    nutation.mean_obliquity_rad = mean_obliquity;
-    nutation.true_obliquity_rad = mean_obliquity;
-    if (!dispatch::eval_nutation(nutation_model_id, jd_tt, 0, &nutation)) {
-        return false;
-    }
-    nutation.mean_obliquity_rad = mean_obliquity;
-    nutation.true_obliquity_rad = mean_obliquity + nutation.deps_rad;
+    internal::EarthOrientation orientation;
+    const bool equinox_cirs = output_frame_id == TAIYIN_APPARENT_FRAME_CIRS
+        && frame_route_id == dispatch::FRAME_ROUTE_EQUINOX;
+    if (!internal::earth_orientation(precession_model_id, nutation_model_id, jd_tt,
+            equinox_cirs, &orientation)) return false;
+    const auto& precession = orientation.precession;
+    const auto& nutation = orientation.nutation;
 
     if (output_frame_id == TAIYIN_APPARENT_FRAME_CIRS) {
         const double dt_days = days_between_split_jd(reference_jd_tt, jd_tt);
@@ -376,15 +348,8 @@ bool build_output_matrix(
             + celestial_pole_offset_dx_rate_rad_per_day * dt_days;
         const double dy_rad = celestial_pole_offset_dy_rad
             + celestial_pole_offset_dy_rate_rad_per_day * dt_days;
-        if (frame_route_id == dispatch::FRAME_ROUTE_EQUINOX) {
-            if (!cirs_equinox_matrix(
-                    jd_tt,
-                    precession_model_id,
-                    precession,
-                    nutation,
-                    out_output)) {
-                return false;
-            }
+        if (equinox_cirs) {
+            *out_output = matrix3x3_multiply(rotation_z_matrix(-orientation.eo_rad), orientation.equator);
         } else {
             dispatch::FrameRouteDispatchData frame_data;
             frame_data.xp_rad = 0.0;

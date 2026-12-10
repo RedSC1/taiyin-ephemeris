@@ -2,6 +2,7 @@
 
 #include "runtime/core/native_context_checks.h"
 #include "sidereal_internal.h"
+#include "internal/earth_orientation.h"
 
 #include "taiyin/angle.h"
 #include "taiyin/dispatch.h"
@@ -39,36 +40,17 @@ Status calc_house_geometry(
         return TAIYIN_ERROR_UNSUPPORTED;
     }
 
-    Matrix3x3 precession;
-    double mean_obliquity = 0.0;
-    NutationAngles nutation;
-    if (!dispatch::eval_precession(
-            context->model_context.precession_model_id,
-            jd_tt,
-            nullptr,
-            &precession,
-            &mean_obliquity)
-        || !dispatch::eval_nutation(
-            context->model_context.nutation_model_id,
-            jd_tt,
-            nullptr,
-            &nutation)) {
-        return TAIYIN_ERROR_UNSUPPORTED;
-    }
-    const double true_obliquity = mean_obliquity + nutation.deps_rad;
-    double gast = 0.0;
-    if (!std::isfinite(true_obliquity)
-        || !gast_model_rad(
+    ::taiyin::internal::EarthOrientation o;
+    if (!::taiyin::internal::earth_orientation(
             context->model_context.precession_model_id,
             context->model_context.nutation_model_id,
-            jd_ut,
-            jd_tt,
-            &gast)) {
+            jd_tt, true, &o)) {
         return TAIYIN_ERROR_UNSUPPORTED;
     }
+    const double gast = earth_rotation_angle_rad(jd_ut) - o.eo_rad;
     out.armc_rad = normalize_radians(gast + context->observer_location.longitude_rad);
     out.observer_latitude_rad = context->observer_location.latitude_rad;
-    out.true_obliquity_rad = true_obliquity;
+    out.true_obliquity_rad = o.nutation.true_obliquity_rad;
     return TAIYIN_STATUS_OK;
 }
 

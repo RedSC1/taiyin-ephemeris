@@ -1,4 +1,5 @@
 #include "taiyin/runtime/observed_position.h"
+#include "internal/earth_orientation.h"
 
 #include "runtime/core/native_context_checks.h"
 #include "runtime/core/time_scale_diagnostic.h"
@@ -135,19 +136,13 @@ bool eval_true_equator_topocentric_to_icrf_matrix(
         return false;
     }
 
-    Matrix3x3 precession;
-    double mean_obliquity = 0.0;
-    NutationAngles nutation;
-    double sidereal = 0.0;
-    if (!dispatch::eval_precession(eval_data->precession_model_id, jd_tt, 0, &precession, &mean_obliquity)
-        || !dispatch::eval_nutation(eval_data->nutation_model_id, jd_tt, 0, &nutation)
-        || !gast_model_rad(eval_data->precession_model_id, eval_data->nutation_model_id, jd_ut1, jd_tt, &sidereal)) {
+    internal::EarthOrientation o;
+    if (!internal::earth_orientation(eval_data->precession_model_id, eval_data->nutation_model_id,
+            jd_tt, true, &o)) {
         return false;
     }
-    nutation.mean_obliquity_rad = mean_obliquity;
-    nutation.true_obliquity_rad = mean_obliquity + nutation.deps_rad;
-
-    const Matrix3x3 true_to_icrf = matrix3x3_transpose(matrix3x3_multiply(nutation_matrix(nutation), precession));
+    const double sidereal = earth_rotation_angle_rad(jd_ut1) - o.eo_rad;
+    const Matrix3x3 true_to_icrf = matrix3x3_transpose(o.equator);
     *out_matrix = matrix3x3_multiply(true_to_icrf, earth_rotation_matrix(sidereal));
     return true;
 }

@@ -694,7 +694,7 @@ void test_output_frame_matrix_variants(int* failures) {
             jd_tt,
             0,
             TAIYIN_APPARENT_FRAME_CIRS,
-            dispatch::PRECESSION_IAU2006,
+            dispatch::PRECESSION_IAU2000,
             dispatch::NUTATION_IAU2000B,
             0,
             dispatch::FRAME_ROUTE_EQUINOX,
@@ -716,6 +716,11 @@ void test_output_frame_matrix_variants(int* failures) {
         failures);
     NutationAngles nutation;
     expect_true(iau2000b_nutation(jd_tt, &nutation), "expected CIRS equinox nutation succeeds", failures);
+    expect_true(
+        dispatch::eval_precession(dispatch::PRECESSION_IAU2000, jd_tt, nullptr,
+            &precession, &expected_mean_obliquity),
+        "expected IAU 2000 precession succeeds",
+        failures);
     nutation.mean_obliquity_rad = expected_mean_obliquity;
     nutation.true_obliquity_rad = expected_mean_obliquity + nutation.deps_rad;
     matrix_to_array(
@@ -753,7 +758,9 @@ void test_output_frame_matrix_variants(int* failures) {
     Matrix3x3 cirs;
     expect_true(cirs_matrix_iau2006a(jd_tt, 0.0, 0.0, &cirs), "expected CIRS matrix succeeds", failures);
     matrix_to_array(cirs, expected);
-    expect_array9_near(matrix, expected, 0.0, "CIRS XYS/CIO route matrix", failures);
+    // The EO rotation and direct X,Y,s evaluate the same matrix in a
+    // different arithmetic order.
+    expect_array9_near(matrix, expected, 5.0e-16, "CIRS XYS/CIO route matrix", failures);
 
     const double cpo_dx = 0.15e-6;
     const double cpo_dy = -0.23e-6;

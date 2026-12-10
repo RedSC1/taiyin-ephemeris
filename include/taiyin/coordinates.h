@@ -45,6 +45,8 @@ bool vondrak2011_precession_matrix(const SplitJulianDate& jd_tt, Matrix3x3* out,
 bool iau2006_precession_matrix(const SplitJulianDate& jd_tt, Matrix3x3* out, double* out_mean_obliquity_rad = nullptr) noexcept;
 bool iau1976_precession_matrix(const SplitJulianDate& jd_tt, Matrix3x3* out, double* out_mean_obliquity_rad = nullptr) noexcept;
 bool newcomb1895_precession_matrix(const SplitJulianDate& jd_tt, Matrix3x3* out, double* out_mean_obliquity_rad = nullptr) noexcept;
+// Low-level IAU 2006 obliquity helpers. The A variant includes the P03
+// adjustment (SOFA Nut06a); dispatch::NUTATION_IAU2000A denotes raw Nut00a.
 bool iau2000b_nutation(const SplitJulianDate& jd_tt, NutationAngles* out) noexcept;
 bool iau2000a_nutation(const SplitJulianDate& jd_tt, NutationAngles* out) noexcept;
 Matrix3x3 nutation_matrix(const NutationAngles& nutation) noexcept;
@@ -57,6 +59,7 @@ bool cirs_matrix_iau2006a(
     double celestial_pole_offset_dy_rad,
     Matrix3x3* out
 ) noexcept;
+// EO for the IAU 2000 precession + 2000B nutation pair.
 double equation_of_origins_iau2000b_rad(const SplitJulianDate& jd_tt) noexcept;
 
 Vector3 transform_position_with_matrix(const Vector3& position, const Matrix3x3& matrix) noexcept;

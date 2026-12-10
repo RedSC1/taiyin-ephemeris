@@ -2729,10 +2729,11 @@ void test_lunar_occultation_local_visibility_summary(int* failures) {
     // This is a local-circumstances fixture for Taiyin's structured summary.
     // The local search/contact times are separately compared with SwissEph in
     // the Swiss oracle tests above; interval arrays and phenomena are Taiyin-only
-    // summary products.
+    // summary products. The model-consistent terrestrial rotation moves
+    // this structured-summary maximum by about 14 ms vs the previous pin.
     expect_near(
         star_occultation.jd_ut,
-        2460318.1365589174,
+        2460318.1365590822,
         1.0e-7,
         "Antares local search maximum fixture",
         failures);

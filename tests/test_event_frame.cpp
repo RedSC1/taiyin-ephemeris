@@ -120,6 +120,15 @@ void test_builtin_models_resolve_to_user_selected_entries(int* failures) {
         "resolve builtin IAU2000A event frame models",
         failures);
     expect_int(nutation.model_id, taiyin::dispatch::NUTATION_IAU2000A, "IAU2000A nutation id", failures);
+    const auto tt = split_jd(taiyin::JD_J2000 + 9000.5);
+    taiyin::Matrix3x3 frame;
+    taiyin::NutationAngles actual, sofa_nut06a;
+    expect_true(taiyin::iau2000a_nutation(tt, &sofa_nut06a), "SOFA Nut06a reference", failures);
+    expect_true(taiyin::internal::eval_event_output_frame_matrix(
+        tt, taiyin::TAIYIN_APPARENT_FRAME_TRUE_EQUATOR_OF_DATE,
+        precession, nutation, nullptr, &actual, &frame), "evaluate IAU 2006/2000A event frame", failures);
+    expect_near(actual.dpsi_rad, sofa_nut06a.dpsi_rad, 1e-18, "event frame applies P03 once in dpsi", failures);
+    expect_near(actual.deps_rad, sofa_nut06a.deps_rad, 1e-18, "event frame applies P03 once in deps", failures);
 }
 
 void test_custom_models_are_not_rewritten(int* failures) {

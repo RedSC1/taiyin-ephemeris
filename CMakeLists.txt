@@ -122,6 +122,7 @@ set(TAIYIN_NATIVE_CORE_SOURCES
     src/dispatch_wrappers/heliacal_visibility.cpp
     src/dispatch_wrappers/lunar_eclipse.cpp
     src/earth_rotation.cpp
+    src/internal/earth_orientation.cpp
     src/eop.cpp
     src/custom_ephemeris_method.cpp
     src/descriptor_loader.cpp
@@ -663,6 +664,10 @@ add_executable(test_coordinates
 )
 target_link_libraries(test_coordinates PRIVATE taiyin_ephemeris)
 
+add_executable(test_earth_orientation tests/test_earth_orientation.cpp)
+target_include_directories(test_earth_orientation PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_link_libraries(test_earth_orientation PRIVATE taiyin_ephemeris)
+
 add_executable(test_sidereal_astrology
     tests/test_sidereal_astrology.cpp
 )
@@ -1202,6 +1207,7 @@ add_test(NAME corrections COMMAND test_corrections)
 add_test(NAME corrections_oracles COMMAND test_corrections_oracles)
 add_test(NAME geometry COMMAND test_geometry)
 add_test(NAME coordinates COMMAND test_coordinates)
+add_test(NAME earth_orientation COMMAND test_earth_orientation)
 add_test(NAME sidereal_astrology COMMAND test_sidereal_astrology)
 add_test(NAME houses_astrology COMMAND test_houses_astrology)
 add_test(NAME lunar_points_astrology COMMAND test_lunar_points_astrology)
