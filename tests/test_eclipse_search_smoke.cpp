@@ -15,6 +15,16 @@
 #include <string>
 #include <vector>
 
+namespace taiyin {
+namespace runtime {
+struct FastApparentCorrectionSeries;
+Status compute_local_solar_circumstances_tt_with_options(
+    const NativeCalcContext*, SplitJulianDate, double, double, double, uint64_t,
+    FastApparentCorrectionSeries*, LocalSolarEclipseCircumstances*,
+    EphemerisEvalDiagnostic*) noexcept;
+}  // namespace runtime
+}  // namespace taiyin
+
 namespace {
 
 std::string repo_data_root() {
@@ -1396,24 +1406,14 @@ int main() {
                 0.001, "lightweight core south latitude")) return 1;
 
         // ``where`` reuses the canonical apparent Sun/Moon snapshot produced
-        // for its Besselian geometry.  Its center-point circumstances must be
-        // indistinguishable from an independent public local calculation at
-        // the same TT epoch and observer location.
-        NativeCalcContext where_center_ctx = ctx;
-        if (expect_status(
-                native_context_set_observer_location(
-                    &where_center_ctx,
-                    native_observer_location_degrees(
-                        where.center_line.longitude_deg,
-                        where.center_line.latitude_deg,
-                        0.0)),
-                "set lightweight where center observer")) {
-            return 1;
-        }
+        // for its Besselian geometry. Compare it to independently evaluated
+        // circumstances with the same route context, not the public local
+        // API, which now normalizes the light-time origin to the SSB.
         LocalSolarEclipseCircumstances independent_where_center;
         if (expect_status(
-                compute_local_solar_circumstances_tt(
-                    &where_center_ctx, where.jd_tt,
+                compute_local_solar_circumstances_tt_with_options(
+                    &ctx, where.jd_tt, where.center_line.longitude_deg,
+                    where.center_line.latitude_deg, 0.0, 0, nullptr,
                     &independent_where_center, &diag),
                 "independent lightweight where center circumstances")) {
             return 1;
@@ -2405,8 +2405,9 @@ int main() {
         if (result.magnitude <= 0.0 || result.magnitude >= 1.0) return fail("NYC magnitude should be 0-1 for partial");
         if (expect_close_days(result.maximum_jd_ut,
                               2460409.309436735231, 10.0 / 86400.0, "NYC maximum")) return 1;
-        if (expect_close_value(result.magnitude, 0.910609821, 1e-6, "NYC magnitude")) return 1;
-        if (expect_close_value(result.obscuration, 0.899247745, 1e-6, "NYC obscuration")) return 1;
+        // Fixed-site snapshots use barycentric light time in the local solve.
+        if (expect_close_value(result.magnitude, 0.910607855, 1e-6, "NYC magnitude")) return 1;
+        if (expect_close_value(result.obscuration, 0.899245032, 1e-6, "NYC obscuration")) return 1;
         if (expect_nan(result.contact_jd_ut[TAIYIN_LOCAL_SOLAR_CONTACT_C2], "NYC C2 should be NAN")) return 1;
         if (expect_nan(result.contact_jd_ut[TAIYIN_LOCAL_SOLAR_CONTACT_C3], "NYC C3 should be NAN")) return 1;
         if (expect_close_days(result.contact_jd_ut[TAIYIN_LOCAL_SOLAR_CONTACT_C1],

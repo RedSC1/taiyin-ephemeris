@@ -584,7 +584,7 @@ Status search_next_local_solar_eclipse_tt(
         return TAIYIN_ERROR_INVALID_ARGUMENT;
     }
     NativeCalcContext local;
-    Status st = native_context_copy_geocentric_with_observer(*context, &local);
+    Status st = native_context_copy_geocentric_with_observer(*context, &local, TAIYIN_BODY_SSB);
     if (st != TAIYIN_STATUS_OK) return st;
     if (kind_filter == 0) {
         kind_filter = TAIYIN_ECLIPSE_ALL_SOLAR;

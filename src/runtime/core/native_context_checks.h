@@ -1,6 +1,7 @@
 #ifndef TAIYIN_RUNTIME_NATIVE_CONTEXT_CHECKS_H
 #define TAIYIN_RUNTIME_NATIVE_CONTEXT_CHECKS_H
 
+#include "taiyin/body_id.h"
 #include "taiyin/observer.h"
 #include "taiyin/runtime/native_context.h"
 
@@ -19,7 +20,8 @@ bool native_context_observer_degrees(
 ) noexcept;
 Status native_context_copy_geocentric_with_observer(
     const NativeCalcContext& context,
-    NativeCalcContext* out
+    NativeCalcContext* out,
+    int ephemeris_center_id = TAIYIN_BODY_EARTH
 ) noexcept;
 bool native_cartesian_state_is_finite(const CartesianState& state) noexcept;
 

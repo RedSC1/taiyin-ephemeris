@@ -520,7 +520,8 @@ bool native_context_observer_degrees(
 
 Status native_context_copy_geocentric_with_observer(
     const NativeCalcContext& context,
-    NativeCalcContext* out
+    NativeCalcContext* out,
+    int ephemeris_center_id
 ) noexcept {
     if (!out || !native_context_has_observer_location(context)) {
         return TAIYIN_ERROR_INVALID_ARGUMENT;
@@ -528,11 +529,12 @@ Status native_context_copy_geocentric_with_observer(
     const NativeObserverLocation location = context.observer_location;
     *out = context;
     // This clears topocentric apparent state and observer-location bits, so the
-    // validated geographic location must be restored afterwards.
+    // validated geographic location must be restored afterwards. The observer
+    // remains Earth; the caller can choose the origin of the light-time states.
     Status status = native_context_set_geocentric_observer(
         out,
         TAIYIN_BODY_EARTH,
-        TAIYIN_BODY_EARTH);
+        ephemeris_center_id);
     if (status != TAIYIN_STATUS_OK) return status;
     return native_context_set_observer_location(out, location);
 }

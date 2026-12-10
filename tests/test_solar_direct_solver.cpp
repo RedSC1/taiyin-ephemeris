@@ -3,6 +3,7 @@
 
 #include "taiyin/apparent_position.h"
 #include "taiyin/body_id.h"
+#include "taiyin/corrections.h"
 #include "taiyin/dispatch.h"
 #include "taiyin/runtime/native_context.h"
 #include "taiyin/runtime/runtime.h"
@@ -67,6 +68,38 @@ int main() {
 
     const taiyin::runtime::NativeCalcContext context = make_context();
     const uint64_t flags = taiyin::runtime::TAIYIN_ECLIPSE_INCLUDE_CONTACTS;
+    // 2024-04-08 Dallas: an exaggerated precomputed site offset must not
+    // leak into the pair, and the Earth-centered light-time formula moves
+    // C4 by about 40 ms even though both routes classify this as total.
+    {
+        using namespace taiyin;
+        using namespace taiyin::runtime;
+        NativeCalcContext solar = context;
+        solar.model_context.precession_model_id = dispatch::PRECESSION_VONDRAK2011;
+        solar.model_context.nutation_model_id = dispatch::NUTATION_IAU2000B;
+        solar.model_context.tdb_model_id = dispatch::TDB_FAST_PERIODIC;
+        solar.apparent_options.deflection_model_id = TAIYIN_DEFLECTION_MODEL_ERFA;
+        CartesianState old_offset{};
+        old_offset.position_au.x = 0.01;
+        if (native_context_set_route_rule(&solar, TAIYIN_EPHEMERIS_ROUTE_OPM2) != TAIYIN_STATUS_OK
+            || native_context_set_delta_t_model(&solar, dispatch::DELTA_T_ESTIMATED_DEFAULT,
+                dispatch::EPHEMERIS_FAMILY_DE441) != TAIYIN_STATUS_OK
+            || native_context_set_observer_location(&solar,
+                native_observer_location_degrees(-96.797, 32.7767, 131.0)) != TAIYIN_STATUS_OK
+            || native_context_set_topocentric_observer_offset(&solar, old_offset) != TAIYIN_STATUS_OK) {
+            return 1;
+        }
+        const SplitJulianDate seed(2460409, 0.28);
+        LocalSolarEclipseResult local;
+        const Status status = solve_local_solar_eclipse_at_tt(&solar, seed, flags, &local, nullptr);
+        if (status != TAIYIN_STATUS_OK || (local.kind & TAIYIN_ECLIPSE_TOTAL) == 0
+            || !split_julian_date_is_finite(local.contact_jd_tt[TAIYIN_LOCAL_SOLAR_CONTACT_C4])
+            || std::fabs((local.contact_jd_tt[TAIYIN_LOCAL_SOLAR_CONTACT_C4] - seed) * 86400.0
+                         - 4836.803267456) > 0.001) {
+            std::printf("FAIL: local solar barycentric light time / site offset (status=%d)\n", status);
+            return 1;
+        }
+    }
     // 2013-11-03: with the default solar radii, the annular phase at the
     // start of the center line is shorter than the old 10-second sample.
     {

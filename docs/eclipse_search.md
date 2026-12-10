@@ -352,6 +352,13 @@ Sun/Moon geometry, and observer visibility model for a geographic longitude,
 latitude, and height. The final contact and greatest-eclipse refinements do not
 call the archived compatibility implementation.
 
+The local solar solver clears any precomputed topocentric offset before forming
+the apparent Sun/Moon pair. It solves light time in solar-system barycentric
+coordinates with Earth at reception, then applies the configured annual
+aberration once using Earth's barycentric velocity. The geographic site offset
+is subtracted once for the local geometry. The default corrections are not
+reapplied to the resulting topocentric vectors.
+
 Local search scans global solar-eclipse candidates first, then uses an observer-local probe table to decide whether the observer may see the eclipse. Contact times use a Besselian local scalar as a seed and are refined with topocentric apparent geometry. This covers cases where greatest eclipse is below the horizon, but a partial eclipse is still visible at sunrise or sunset.
 
 Local results include:

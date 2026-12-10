@@ -1839,7 +1839,7 @@ Status solve_local_solar_eclipse_at_tt(
         return TAIYIN_ERROR_INVALID_ARGUMENT;
     }
     NativeCalcContext local;
-    Status status = native_context_copy_geocentric_with_observer(*context, &local);
+    Status status = native_context_copy_geocentric_with_observer(*context, &local, TAIYIN_BODY_SSB);
     if (status != TAIYIN_STATUS_OK) return status;
     return solve_local_solar_eclipse_at_tt_with_besselian_seed(
         &local, jd_tt, longitude_deg, latitude_deg, height_m,
@@ -1948,7 +1948,7 @@ Status compute_local_solar_circumstances_tt(
         return TAIYIN_ERROR_INVALID_ARGUMENT;
     }
     NativeCalcContext local;
-    Status status = native_context_copy_geocentric_with_observer(*context, &local);
+    Status status = native_context_copy_geocentric_with_observer(*context, &local, TAIYIN_BODY_SSB);
     if (status != TAIYIN_STATUS_OK) return status;
     return compute_local_solar_circumstances_tt_with_options(
         &local, jd_tt, longitude_deg, latitude_deg, height_m, 0, nullptr, out, diagnostic);
