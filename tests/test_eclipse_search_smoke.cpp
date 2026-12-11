@@ -1052,6 +1052,25 @@ int main() {
             || london.contact_moon_altitude_deg[TAIYIN_LUNAR_ECLIPSE_CONTACT_GREATEST] >= 0.0) {
             return fail("local lunar London greatest altitude should be negative");
         }
+        if (expect_status(native_context_set_route_rule(&london_ctx, TAIYIN_EPHEMERIS_ROUTE_OPM2),
+                "London explicit OPM2 route")) return 1;
+        constexpr uint64_t lunar_flags = TAIYIN_ECLIPSE_INCLUDE_CONTACTS;
+        const auto start = split_jd(jd(2025, 9, 7));
+        LocalLunarEclipseResultUt fast, precise;
+        if (expect_status(search_next_local_lunar_eclipse_ut(
+                &london_ctx, start, TAIYIN_ECLIPSE_TOTAL, lunar_flags, &fast, nullptr),
+                "London lunar shared altitude samples")
+            || expect_status(search_next_local_lunar_eclipse_ut(
+                &london_ctx, start, TAIYIN_ECLIPSE_TOTAL,
+                lunar_flags | TAIYIN_ECLIPSE_LOCAL_PRECISE_VISIBILITY, &precise, nullptr),
+                "London lunar independent scans")) return 1;
+        if (fast.visibility_flags != precise.visibility_flags
+            || fast.maximum_jd_ut != precise.maximum_jd_ut
+            || fast.moonrise_jd_ut != precise.moonrise_jd_ut
+            || split_julian_date_is_finite(fast.moonset_jd_ut)
+            || split_julian_date_is_finite(precise.moonset_jd_ut)) {
+            return fail("local lunar sample reuse must preserve contacts, visibility and moonrise");
+        }
     }
 
     // Global solar eclipse solver: 2024-04-08 total solar eclipse.
@@ -2220,6 +2239,7 @@ int main() {
             if (count == 0) return fail("partial route should expose a one-sided limit");
 
             size_t penumbral_count = 0;
+            size_t partial_contact_count = 0;
             size_t opposite_penumbral_count = 0;
             size_t half_magnitude_count = 0;
             size_t opposite_half_magnitude_count = 0;
@@ -2233,6 +2253,9 @@ int main() {
                     ? TAIYIN_SOLAR_ROUTE_CURVE_HALF_MAGNITUDE_SOUTH
                     : TAIYIN_SOLAR_ROUTE_CURVE_HALF_MAGNITUDE_NORTH;
             for (size_t i = 0; i < count; ++i) {
+                if (points[i].curve_kind <= TAIYIN_SOLAR_ROUTE_CURVE_PARTIAL_END_B) {
+                    ++partial_contact_count;
+                }
                 if (points[i].curve_kind == cases[case_index].penumbral_kind) ++penumbral_count;
                 if (points[i].curve_kind == opposite_penumbral_kind) ++opposite_penumbral_count;
                 if (points[i].curve_kind == cases[case_index].half_magnitude_kind) ++half_magnitude_count;
@@ -2297,6 +2320,9 @@ int main() {
                 || (summary.half_magnitude_polygon_point_count > 0)
                     != cases[case_index].expect_half_magnitude) {
                 return fail("partial route should close wide layers with sunrise/sunset boundaries");
+            }
+            if (partial_contact_count == 0 || summary.curve_point_count != count - partial_contact_count) {
+                return fail("map product should omit only the separate partial-contact tracks");
             }
             if (summary.curve_point_count == 0
                 || (summary.penumbral_north_count == 0) == (summary.penumbral_south_count == 0)) {
@@ -2764,6 +2790,19 @@ int main() {
             || split_julian_date_is_finite(selected.visibility.contact_jd_ut[TAIYIN_LOCAL_SOLAR_CONTACT_C1])
             || !split_julian_date_is_finite(selected.visibility.contact_jd_ut[TAIYIN_LOCAL_SOLAR_CONTACT_C4])) {
             return fail("explicit solar visibility must keep sunrise-visible event and both sets of contacts");
+        }
+        LocalSolarEclipseSearchResultUt precise;
+        if (expect_status(search_next_local_solar_eclipse_ut_with_visibility(
+                &site, split_jd(2457090.0), TAIYIN_ECLIPSE_PARTIAL,
+                flags | TAIYIN_ECLIPSE_LOCAL_PRECISE_VISIBILITY,
+                LocalEclipseVisibility::VisibleOnly, &precise, &diag),
+                "Sisimiut full solar horizon search")) return 1;
+        if (precise.geometric.kind != selected.geometric.kind
+            || precise.geometric.maximum_jd_ut != selected.geometric.maximum_jd_ut
+            || !(precise.geometric.maximum_jd_ut < precise.visible_maximum_jd_ut)
+            || split_julian_date_is_finite(precise.visibility.contact_jd_ut[TAIYIN_LOCAL_SOLAR_CONTACT_C1])
+            || !split_julian_date_is_finite(precise.visibility.contact_jd_ut[TAIYIN_LOCAL_SOLAR_CONTACT_C4])) {
+            return fail("precise solar visibility must preserve the geometric solution and sunrise visibility");
         }
     }
 

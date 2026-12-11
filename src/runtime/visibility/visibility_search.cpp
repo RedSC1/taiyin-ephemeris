@@ -114,6 +114,26 @@ Status sample_residual(
         return TAIYIN_STATUS_OK;
     }
 
+    // Non-null only for paired searches with built-in, fixed inputs and no
+    // diagnostic or route-tracking side effects to replay.
+    auto* cache = spec.sample_cache;
+    if (cache && cache->model_generation != dispatch::model_registry_generation()) {
+        cache = nullptr;
+    }
+    if (cache) {
+        for (size_t i = 0; i < cache->count; ++i) {
+            const auto& entry = cache->entries[i];
+            if (entry.epoch != jd_ut) continue;
+            *out_residual_rad = entry.residual;
+            if (result) {
+                if (refine_sample) ++result->refine_count;
+                else ++result->sample_count;
+                update_range(result, jd_ut, entry.residual);
+            }
+            return TAIYIN_STATUS_OK;
+        }
+    }
+
     uint64_t flags = spec.observed_flags;
     if (spec.residual_mode == TAIYIN_VISIBILITY_RESIDUAL_TRUE_UPPER_LIMB
         || spec.residual_mode == TAIYIN_VISIBILITY_RESIDUAL_APPARENT_UPPER_LIMB
@@ -163,6 +183,9 @@ Status sample_residual(
     const double residual = event_altitude - spec.target_altitude_rad;
     if (!std::isfinite(residual)) return TAIYIN_EPHEMERIS_ERROR_EVAL_FAILED;
     *out_residual_rad = residual;
+    if (cache && cache->count < cache->entries.size()) {
+        cache->entries[cache->count++] = {jd_ut, residual};
+    }
     if (result) {
         if (refine_sample) ++result->refine_count;
         else ++result->sample_count;
@@ -551,6 +574,7 @@ VisibilityAltitudeSearchSpec::VisibilityAltitudeSearchSpec() noexcept
       observed_flags(0u),
       residual_sampler(0),
       residual_sampler_data(0),
+      sample_cache(nullptr),
       predict_daily_moon_bracket(false) {}
 
 VisibilityAltitudeSearchResult::VisibilityAltitudeSearchResult() noexcept

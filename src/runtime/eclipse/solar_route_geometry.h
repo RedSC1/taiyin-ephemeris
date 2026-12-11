@@ -51,6 +51,13 @@ struct HorizonPoint {
     double latitude_rad;
 };
 
+struct HorizonProjection {
+    bool found;
+    double x;
+    double y;
+    double distance;
+};
+
 struct LimitState {
     bool initialized;
     bool was_valid;
@@ -122,6 +129,22 @@ LimitPoint compute_shadow_limit(
     const Frame& frame,
     double moon_radius_ratio,
     double earth_axis_ratio
+) noexcept;
+
+HorizonProjection project_horizon_curve_point(
+    double shadow_x,
+    double shadow_y,
+    double velocity_x_per_day,
+    double velocity_y_per_day,
+    bool second_root,
+    const Frame& frame,
+    double projected_axis_ratio
+) noexcept;
+
+HorizonPoint horizon_point_for_radius(
+    const HorizonProjection& projection,
+    double shadow_radius,
+    const Frame& frame
 ) noexcept;
 
 HorizonPoint find_horizon_curve_point(

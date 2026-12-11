@@ -288,6 +288,8 @@ double atmospheric_refraction_auer_standish_rad(
     double tolerance_rad
 ) noexcept;
 double atmospheric_refraction_auer_standish_rad(double altitude_rad, double pressure_mbar, double temperature_celsius) noexcept;
+// The refraction helpers below take humidity as a fraction [0, 1], unlike
+// NativeAtmosphere and the public context setters, which use percent [0, 100].
 double atmospheric_refraction_sofa_rad(
     double altitude_rad,
     double pressure_mbar,

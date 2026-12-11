@@ -111,11 +111,13 @@ constexpr uint32_t kRouteCurveLayerCenter = 1u << 0;
 constexpr uint32_t kRouteCurveLayerPenumbral = 1u << 1;
 constexpr uint32_t kRouteCurveLayerCore = 1u << 2;
 constexpr uint32_t kRouteCurveLayerHalfMagnitude = 1u << 3;
+constexpr uint32_t kRouteCurveLayerPartialContacts = 1u << 4;
 constexpr uint32_t kRouteCurveLayerAll =
     kRouteCurveLayerCenter
     | kRouteCurveLayerPenumbral
     | kRouteCurveLayerCore
-    | kRouteCurveLayerHalfMagnitude;
+    | kRouteCurveLayerHalfMagnitude
+    | kRouteCurveLayerPartialContacts;
 constexpr double kRouteEndpointSnapRelativeToStep = 1.0e-5;
 constexpr double kRouteEndpointSnapMaximumSeconds = 1.0e-3;
 // Even the longest partial phase is measured in hours. A larger gap between
@@ -2286,6 +2288,7 @@ Status compute_solar_eclipse_route_map_curve_points_tt(
     SplitJulianDate jd_near_tt,
     uint64_t flags,
     size_t route_sample_count,
+    bool include_partial_contact_curves,
     std::vector<SolarEclipseRouteCurvePoint>* out_points,
     EphemerisEvalDiagnostic* diagnostic
 ) noexcept;
@@ -2330,7 +2333,7 @@ Status compute_solar_eclipse_route_curves_tt_with_options(
 
     std::vector<SolarEclipseRouteCurvePoint> points;
     const Status st = compute_solar_eclipse_route_map_curve_points_tt(
-        context, jd_near_tt, flags, route_sample_count, &points, diagnostic);
+        context, jd_near_tt, flags, route_sample_count, true, &points, diagnostic);
     if (st != TAIYIN_STATUS_OK) return st;
     *out_point_count = points.size();
     if (out_points) {
@@ -3227,69 +3230,74 @@ Status append_solar_eclipse_route_curve_span_tt(
                     context, sample_jd, flags, elements, &limb_geometry, diagnostic);
                 if (st != TAIYIN_STATUS_OK) return st;
             }
-            if ((layer_mask & kRouteCurveLayerPenumbral) != 0u) {
-                const solar_route_geometry::ProjectedIntersection overlap = solar_route_geometry::intersect_projected_ellipse_circle(
-                    1.0,
-                    projected_axis_ratio,
-                    elements.l1,
-                    -elements.x,
-                    elements.y);
-                if ((partial_overlap_phase & 1) != 0) {
-                    if (overlap.count == 0) ++partial_overlap_phase;
-                } else if (overlap.count != 0) {
-                    ++partial_overlap_phase;
+            // The two wide contours project onto the same limb. Radius is
+            // only used to accept or reject the result for each contour.
+            solar_route_geometry::HorizonProjection horizon_projections[2]{};
+            if ((layer_mask & (kRouteCurveLayerPenumbral | kRouteCurveLayerHalfMagnitude)) != 0u) {
+                for (int root = 0; root < 2; ++root) {
+                    horizon_projections[root] = solar_route_geometry::project_horizon_curve_point(
+                        -elements.x, elements.y, vx_per_day, vy_per_day, root != 0,
+                        frame, projected_axis_ratio);
                 }
-                if (overlap.count != 0) {
-                    const solar_route_geometry::SurfacePoint point_a = solar_route_geometry::fundamental_to_geodetic(
-                        overlap.ax, overlap.ay, 0.0, frame, true);
-                    const solar_route_geometry::SurfacePoint point_b = solar_route_geometry::fundamental_to_geodetic(
-                        overlap.bx, overlap.by, 0.0, frame, true);
-                    if (partial_overlap_phase == 1) {
-                        st = append_route_geo_point(
-                            context,
-                            sample_jd,
-                            point_a,
-                            TAIYIN_SOLAR_ROUTE_CURVE_PARTIAL_BEGIN_A,
-                            &buckets->partial_begin_a,
-                            diagnostic);
-                        if (st != TAIYIN_STATUS_OK) return st;
-                        st = append_route_geo_point(
-                            context,
-                            sample_jd,
-                            point_b,
-                            TAIYIN_SOLAR_ROUTE_CURVE_PARTIAL_BEGIN_B,
-                            &buckets->partial_begin_b,
-                            diagnostic);
-                        if (st != TAIYIN_STATUS_OK) return st;
-                    } else if (partial_overlap_phase == 3) {
-                        st = append_route_geo_point(
-                            context,
-                            sample_jd,
-                            point_a,
-                            TAIYIN_SOLAR_ROUTE_CURVE_PARTIAL_END_A,
-                            &buckets->partial_end_a,
-                            diagnostic);
-                        if (st != TAIYIN_STATUS_OK) return st;
-                        st = append_route_geo_point(
-                            context,
-                            sample_jd,
-                            point_b,
-                            TAIYIN_SOLAR_ROUTE_CURVE_PARTIAL_END_B,
-                            &buckets->partial_end_b,
-                            diagnostic);
-                        if (st != TAIYIN_STATUS_OK) return st;
+            }
+            if ((layer_mask & kRouteCurveLayerPenumbral) != 0u) {
+                if ((layer_mask & kRouteCurveLayerPartialContacts) != 0u) {
+                    const solar_route_geometry::ProjectedIntersection overlap = solar_route_geometry::intersect_projected_ellipse_circle(
+                        1.0,
+                        projected_axis_ratio,
+                        elements.l1,
+                        -elements.x,
+                        elements.y);
+                    if ((partial_overlap_phase & 1) != 0) {
+                        if (overlap.count == 0) ++partial_overlap_phase;
+                    } else if (overlap.count != 0) {
+                        ++partial_overlap_phase;
+                    }
+                    if (overlap.count != 0) {
+                        const solar_route_geometry::SurfacePoint point_a = solar_route_geometry::fundamental_to_geodetic(
+                            overlap.ax, overlap.ay, 0.0, frame, true);
+                        const solar_route_geometry::SurfacePoint point_b = solar_route_geometry::fundamental_to_geodetic(
+                            overlap.bx, overlap.by, 0.0, frame, true);
+                        if (partial_overlap_phase == 1) {
+                            st = append_route_geo_point(
+                                context,
+                                sample_jd,
+                                point_a,
+                                TAIYIN_SOLAR_ROUTE_CURVE_PARTIAL_BEGIN_A,
+                                &buckets->partial_begin_a,
+                                diagnostic);
+                            if (st != TAIYIN_STATUS_OK) return st;
+                            st = append_route_geo_point(
+                                context,
+                                sample_jd,
+                                point_b,
+                                TAIYIN_SOLAR_ROUTE_CURVE_PARTIAL_BEGIN_B,
+                                &buckets->partial_begin_b,
+                                diagnostic);
+                            if (st != TAIYIN_STATUS_OK) return st;
+                        } else if (partial_overlap_phase == 3) {
+                            st = append_route_geo_point(
+                                context,
+                                sample_jd,
+                                point_a,
+                                TAIYIN_SOLAR_ROUTE_CURVE_PARTIAL_END_A,
+                                &buckets->partial_end_a,
+                                diagnostic);
+                            if (st != TAIYIN_STATUS_OK) return st;
+                            st = append_route_geo_point(
+                                context,
+                                sample_jd,
+                                point_b,
+                                TAIYIN_SOLAR_ROUTE_CURVE_PARTIAL_END_B,
+                                &buckets->partial_end_b,
+                                diagnostic);
+                            if (st != TAIYIN_STATUS_OK) return st;
+                        }
                     }
                 }
 
-                solar_route_geometry::HorizonPoint horizon = solar_route_geometry::find_horizon_curve_point(
-                    -elements.x,
-                    elements.y,
-                    vx_per_day,
-                    vy_per_day,
-                    false,
-                    elements.l1,
-                    frame,
-                    projected_axis_ratio);
+                solar_route_geometry::HorizonPoint horizon =
+                    solar_route_geometry::horizon_point_for_radius(horizon_projections[0], elements.l1, frame);
                 if (!horizon.found) {
                     if (!max_a->empty()) max_a = &buckets->sunset_max_a;
                 } else {
@@ -3301,15 +3309,8 @@ Status append_solar_eclipse_route_curve_span_tt(
                     if (st != TAIYIN_STATUS_OK) return st;
                 }
 
-                horizon = solar_route_geometry::find_horizon_curve_point(
-                    -elements.x,
-                    elements.y,
-                    vx_per_day,
-                    vy_per_day,
-                    true,
-                    elements.l1,
-                    frame,
-                    projected_axis_ratio);
+                horizon = solar_route_geometry::horizon_point_for_radius(
+                    horizon_projections[1], elements.l1, frame);
                 if (!horizon.found) {
                     if (!max_b->empty()) max_b = &buckets->sunset_max_b;
                 } else {
@@ -3422,15 +3423,9 @@ Status append_solar_eclipse_route_curve_span_tt(
             }
             if ((layer_mask & kRouteCurveLayerHalfMagnitude) != 0u) {
                 const double half_magnitude_radius = 0.5 * (elements.l1 + elements.l2);
-                solar_route_geometry::HorizonPoint horizon = solar_route_geometry::find_horizon_curve_point(
-                    -elements.x,
-                    elements.y,
-                    vx_per_day,
-                    vy_per_day,
-                    false,
-                    half_magnitude_radius,
-                    frame,
-                    projected_axis_ratio);
+                solar_route_geometry::HorizonPoint horizon =
+                    solar_route_geometry::horizon_point_for_radius(
+                        horizon_projections[0], half_magnitude_radius, frame);
                 if (!horizon.found) {
                     if (!half_max_a->empty()) {
                         half_max_a = &buckets->half_magnitude_sunset_a;
@@ -3444,15 +3439,8 @@ Status append_solar_eclipse_route_curve_span_tt(
                         context, sample_jd, horizon, curve_kind, half_max_a, diagnostic);
                     if (st != TAIYIN_STATUS_OK) return st;
                 }
-                horizon = solar_route_geometry::find_horizon_curve_point(
-                    -elements.x,
-                    elements.y,
-                    vx_per_day,
-                    vy_per_day,
-                    true,
-                    half_magnitude_radius,
-                    frame,
-                    projected_axis_ratio);
+                horizon = solar_route_geometry::horizon_point_for_radius(
+                    horizon_projections[1], half_magnitude_radius, frame);
                 if (!horizon.found) {
                     if (!half_max_b->empty()) {
                         half_max_b = &buckets->half_magnitude_sunset_b;
@@ -3821,7 +3809,7 @@ Status compute_solar_eclipse_route_product_curve_points_tt(
         start,
         end,
         flags,
-        kRouteCurveLayerPenumbral | kRouteCurveLayerHalfMagnitude,
+        kRouteCurveLayerPenumbral | kRouteCurveLayerHalfMagnitude | kRouteCurveLayerPartialContacts,
         route_sample_count,
         invalid_jd(),
         invalid_jd(),
@@ -3858,6 +3846,7 @@ Status compute_solar_eclipse_route_map_curve_points_tt(
     SplitJulianDate jd_near_tt,
     uint64_t flags,
     size_t route_sample_count,
+    bool include_partial_contact_curves,
     std::vector<SolarEclipseRouteCurvePoint>* out_points,
     EphemerisEvalDiagnostic* diagnostic
 ) noexcept {
@@ -3925,7 +3914,8 @@ Status compute_solar_eclipse_route_map_curve_points_tt(
         wide_start,
         wide_end,
         flags,
-        kRouteCurveLayerPenumbral | kRouteCurveLayerHalfMagnitude,
+        kRouteCurveLayerPenumbral | kRouteCurveLayerHalfMagnitude
+            | (include_partial_contact_curves ? kRouteCurveLayerPartialContacts : 0u),
         route_sample_count,
         invalid_jd(),
         invalid_jd(),
@@ -4184,6 +4174,7 @@ Status compute_solar_eclipse_route_map_product_tt_with_options(
         jd_near_tt,
         flags,
         route_sample_count,
+        false,  // Polygon assembly does not consume the partial-contact curves.
         &curve_points,
         diagnostic);
     if (st != TAIYIN_STATUS_OK) return st;

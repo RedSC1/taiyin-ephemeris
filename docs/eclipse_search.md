@@ -588,6 +588,14 @@ computed with barycentric light time, and reports site visibility flags.
 The original searches keep their behavior: solar skips invisible events;
 lunar can return them with visibility flags clear.
 
+Set `TAIYIN_ECLIPSE_LOCAL_PRECISE_VISIBILITY` (C ABI:
+`TAIYIN_ECLIPSE_OPTION_LOCAL_PRECISE_VISIBILITY`) for a full horizon scan.
+The default uses the existing solar fast path and can share exact lunar
+altitude samples between the two searches on the explicit OPM2 route with
+built-in models. Lunar searches that need diagnostics, source-switch
+tracking, or custom evaluators use independent scans. This option changes
+only the visibility calculation, not geometric contacts or data routing.
+
 ### Global Solar Eclipses
 
 ```cpp
@@ -771,7 +779,9 @@ polygon, then the half-magnitude polygon. Use the three `*_polygon_point_count`
 fields in `SolarEclipseRouteProductSummary` to split the array; do not infer
 boundaries from coordinates. `longitude_deg` is normalized for ordinary map
 display, while `unwrapped_longitude_deg` preserves continuity across the
-antimeridian.
+antimeridian. For this product, `curve_point_count` counts only the curves
+assembled for the map. The separate partial-contact tracks are still available
+from `compute_solar_eclipse_route_curves_*`.
 
 ## Validation Notes
 

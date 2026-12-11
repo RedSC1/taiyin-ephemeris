@@ -1376,6 +1376,49 @@ Status refine_local_solar_inner_contact_duration_tt(
         : TAIYIN_ERROR_UNSUPPORTED;
 }
 
+static Status compute_local_solar_rise_set_precise_tt(
+    const NativeCalcContext* context,
+    const SplitJulianDate& center_tt,
+    uint64_t visibility_flags,
+    SolarRiseSetFastResult* out,
+    EphemerisEvalDiagnostic* diagnostic
+) noexcept {
+    *out = SolarRiseSetFastResult();
+    SplitJulianDate center_ut;
+    Status st = eclipse_tt_to_ut(*context, center_tt, &center_ut, nullptr, diagnostic);
+    if (st != TAIYIN_STATUS_OK) return st;
+    SolarVisibilityEventResult rise;
+    SolarVisibilityEventResult set;
+    const auto start_ut = center_ut - 0.5;
+    const auto end_ut = center_ut + 0.5;
+    st = search_solar_rise_set_at_horizon_ut(
+        context, start_ut, end_ut, TAIYIN_SOLAR_VISIBILITY_EVENT_RISE,
+        TAIYIN_SOLAR_VISIBILITY_LIMB_UPPER, 0.0, visibility_flags, &rise, diagnostic);
+    if (st != TAIYIN_STATUS_OK) return st;
+    st = search_solar_rise_set_at_horizon_ut(
+        context, start_ut, end_ut, TAIYIN_SOLAR_VISIBILITY_EVENT_SET,
+        TAIYIN_SOLAR_VISIBILITY_LIMB_UPPER, 0.0, visibility_flags, &set, diagnostic);
+    if (st != TAIYIN_STATUS_OK) return st;
+
+    if (rise.altitude_state == TAIYIN_SOLAR_VISIBILITY_ALTITUDE_STATE_CROSSES) {
+        st = eclipse_ut_to_tt(*context, rise.jd_ut, &out->rise_jd_tt, nullptr, diagnostic);
+        if (st != TAIYIN_STATUS_OK) return st;
+    }
+    if (set.altitude_state == TAIYIN_SOLAR_VISIBILITY_ALTITUDE_STATE_CROSSES) {
+        st = eclipse_ut_to_tt(*context, set.jd_ut, &out->set_jd_tt, nullptr, diagnostic);
+        if (st != TAIYIN_STATUS_OK) return st;
+    }
+    if (split_julian_date_is_finite(out->rise_jd_tt)
+        || split_julian_date_is_finite(out->set_jd_tt)) {
+        out->altitude_state = TAIYIN_SOLAR_VISIBILITY_ALTITUDE_STATE_CROSSES;
+    } else if (rise.altitude_state == set.altitude_state) {
+        out->altitude_state = rise.altitude_state;
+    }
+    out->sample_count = rise.sample_count + set.sample_count;
+    out->refine_count = rise.refine_count + set.refine_count;
+    return TAIYIN_STATUS_OK;
+}
+
 Status complete_local_solar_eclipse_contacts_from_max(
     const NativeCalcContext* context,
     double longitude_deg,
@@ -1551,30 +1594,34 @@ Status complete_local_solar_eclipse_contacts_from_max(
 
     SplitJulianDate sun_s_jd = invalid_jd();
     SplitJulianDate sun_j_jd = invalid_jd();
-    SolarRiseSetFastResult fast_rise_set;
-    const Status fast_status = compute_solar_rise_set_fast_tt(
-        context,
-        best_jd,
-        longitude_deg,
-        latitude_deg,
-        height_m,
-        TAIYIN_SOLAR_VISIBILITY_LIMB_UPPER,
-        0.0,
-        fast_visibility_flags,
-        &fast_rise_set,
-        diagnostic);
-    if (fast_status != TAIYIN_STATUS_OK
-        && (visible_maximum || (flags & TAIYIN_ECLIPSE_LOCAL_REFRACTION) != 0u)) {
-        return fast_status;
+    SolarRiseSetFastResult rise_set;
+    const bool precise_visibility = (flags & TAIYIN_ECLIPSE_LOCAL_PRECISE_VISIBILITY) != 0u;
+    const Status horizon_status = precise_visibility
+        ? compute_local_solar_rise_set_precise_tt(
+            context, best_jd, fast_visibility_flags, &rise_set, diagnostic)
+        : compute_solar_rise_set_fast_tt(
+            context,
+            best_jd,
+            longitude_deg,
+            latitude_deg,
+            height_m,
+            TAIYIN_SOLAR_VISIBILITY_LIMB_UPPER,
+            0.0,
+            fast_visibility_flags,
+            &rise_set,
+            diagnostic);
+    if (horizon_status != TAIYIN_STATUS_OK
+        && (precise_visibility || visible_maximum || (flags & TAIYIN_ECLIPSE_LOCAL_REFRACTION) != 0u)) {
+        return horizon_status;
     }
-    if (fast_status == TAIYIN_STATUS_OK) {
-        sun_s_jd = fast_rise_set.rise_jd_tt;
-        sun_j_jd = fast_rise_set.set_jd_tt;
+    if (horizon_status == TAIYIN_STATUS_OK) {
+        sun_s_jd = rise_set.rise_jd_tt;
+        sun_j_jd = rise_set.set_jd_tt;
         out->kind &= ~(TAIYIN_ECLIPSE_VISIBLE_AT_OBSERVER | TAIYIN_ECLIPSE_MAXIMUM_VISIBLE);
         bool maximum_visible = false;
-        if (fast_rise_set.altitude_state == TAIYIN_SOLAR_VISIBILITY_ALTITUDE_STATE_ALWAYS_ABOVE) {
+        if (rise_set.altitude_state == TAIYIN_SOLAR_VISIBILITY_ALTITUDE_STATE_ALWAYS_ABOVE) {
             maximum_visible = true;
-        } else if (fast_rise_set.altitude_state == TAIYIN_SOLAR_VISIBILITY_ALTITUDE_STATE_CROSSES) {
+        } else if (rise_set.altitude_state == TAIYIN_SOLAR_VISIBILITY_ALTITUDE_STATE_CROSSES) {
             maximum_visible = local_solar_horizon_contains(best_jd, sun_s_jd, sun_j_jd);
         }
         if (maximum_visible) {

@@ -1,7 +1,9 @@
 #include "runtime/visibility/visibility_sampling_internal.h"
 
 #include "taiyin/body_id.h"
+#include "taiyin/corrections.h"
 #include "taiyin/dispatch.h"
+#include "taiyin/runtime/moon_visibility.h"
 #include "taiyin/runtime/native_context.h"
 #include "taiyin/runtime/observed_position.h"
 #include "taiyin/runtime/runtime.h"
@@ -281,6 +283,70 @@ void test_refraction_requires_atmosphere(int* failures) {
         failures);
 }
 
+void test_sofa_moonrise_humidity_units(int* failures) {
+    using namespace taiyin;
+    using namespace taiyin::runtime;
+
+    NativeCalcContext context = make_context(false);
+    expect_status(native_context_set_geocentric_observer(&context, TAIYIN_BODY_EARTH, TAIYIN_BODY_SSB),
+        TAIYIN_STATUS_OK, "set lunar observer and origin", failures);
+    expect_status(native_context_set_route_rule(&context, TAIYIN_EPHEMERIS_ROUTE_OPM2),
+        TAIYIN_STATUS_OK, "use OPM2 for the lunar SOFA case", failures);
+    expect_status(native_context_set_delta_t_model(&context, dispatch::DELTA_T_ESTIMATED_DEFAULT,
+        dispatch::EPHEMERIS_FAMILY_DE441), TAIYIN_STATUS_OK, "use DE441 Delta T", failures);
+    expect_status(native_context_set_observer_location(&context, native_observer_location_degrees(18.95, 69.65, 0.0)),
+        TAIYIN_STATUS_OK, "set high-latitude lunar site", failures);
+    expect_status(native_context_set_refraction_model(&context, dispatch::REFRACTION_SOFA),
+        TAIYIN_STATUS_OK, "use SOFA for the lunar center", failures);
+    context.model_context.tdb_model_id = dispatch::TDB_FAST_PERIODIC;
+    context.model_context.precession_model_id = dispatch::PRECESSION_VONDRAK2011;
+    context.model_context.nutation_model_id = dispatch::NUTATION_IAU2000B;
+    context.apparent_options.deflection_model_id = TAIYIN_DEFLECTION_MODEL_ERFA;
+
+    NativeAtmosphere atmosphere;
+    atmosphere.pressure_mbar = 1010.0;
+    atmosphere.temperature_celsius = 10.0;
+    atmosphere.relative_humidity = 50.0;
+    atmosphere.wavelength_micrometer = 13000.0; // Radio; sensitive to humidity.
+    expect_status(native_context_set_atmosphere(&context, atmosphere),
+        TAIYIN_STATUS_OK, "set 50 percent humidity", failures);
+
+    const SplitJulianDate start(2460666, 0.0); // 2024-12-21 12:00 UT1.
+    MoonVisibilityEventResult rise;
+    const Status rise_status = search_moon_rise_set_at_horizon_ut(&context, start, start + 1.08,
+        TAIYIN_MOON_VISIBILITY_EVENT_RISE, TAIYIN_MOON_VISIBILITY_LIMB_CENTER, 0.0,
+        TAIYIN_MOON_VISIBILITY_FLAG_REFRACTION | TAIYIN_MOON_VISIBILITY_STRICT_METEOROLOGY,
+        &rise, nullptr);
+    expect_status(rise_status, TAIYIN_STATUS_OK, "high-latitude SOFA moonrise", failures);
+    expect_true(rise.altitude_state == TAIYIN_MOON_VISIBILITY_ALTITUDE_STATE_CROSSES,
+        "high-latitude Moon crosses the apparent horizon", failures);
+    if (rise_status != TAIYIN_STATUS_OK || !split_julian_date_is_finite(rise.jd_ut)) return;
+    // Passing percent directly used to advance this result by 22.009 s.
+    expect_near((rise.jd_ut - start) * 86400.0, 33116.87403694, 0.001,
+        "high-latitude SOFA moonrise uses relative humidity as a fraction", failures);
+
+    const int body = TAIYIN_BODY_MOON;
+    ObservedPosition observed;
+    const uint64_t observed_flags = TAIYIN_OBSERVED_TOPOCENTRIC | TAIYIN_OBSERVED_HORIZONTAL
+        | TAIYIN_OBSERVED_REFRACTION | TAIYIN_OBSERVED_STRICT_METEOROLOGY | TAIYIN_OBSERVED_SPEED;
+    const Status observed_status = calc_observed_ut(
+        &context, rise.jd_ut, &body, 1, observed_flags, &observed, nullptr);
+    expect_status(observed_status, TAIYIN_STATUS_OK, "observed SOFA Moon with rates", failures);
+    if (observed_status != TAIYIN_STATUS_OK) return;
+    expect_status(observed.status, TAIYIN_STATUS_OK, "observed SOFA Moon body status", failures);
+    double expected_altitude = 0.0;
+    expect_status(visibility_apply_refraction_from_context(
+        &context, observed.horizontal.altitude_rad, TAIYIN_OBSERVED_STRICT_METEOROLOGY, &expected_altitude),
+        TAIYIN_STATUS_OK, "SOFA visibility dispatch uses the same atmosphere", failures);
+    expect_near(observed.refracted_horizontal.altitude_rad, expected_altitude, 1e-14,
+        "observed center and limb dispatch use the same SOFA humidity units", failures);
+    const auto expected_rates = refract_horizontal_rates(observed.horizontal, observed.horizontal_rates,
+        atmosphere.pressure_mbar, atmosphere.temperature_celsius, 0.5,
+        atmosphere.wavelength_micrometer, RefractionModel::Sofa);
+    expect_near(observed.refracted_horizontal_rates.altitude_rate_rad_per_day,
+        expected_rates.altitude_rate_rad_per_day, 1e-13, "observed SOFA lunar altitude rate", failures);
+}
+
 void test_refraction_helper_uses_context_dispatch(int* failures) {
     using namespace taiyin;
     using namespace taiyin::runtime;
@@ -312,6 +378,7 @@ int main() {
         test_center_residual(&failures);
         test_hour_angle_altitude_consistency(&failures);
         test_refraction_requires_atmosphere(&failures);
+        test_sofa_moonrise_humidity_units(&failures);
         test_refraction_helper_uses_context_dispatch(&failures);
     }
     if (failures != 0) {

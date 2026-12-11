@@ -12,6 +12,8 @@ extern "C" {
 #define TAIYIN_ECLIPSE_OPTION_BACKWARD (UINT64_C(1) << 35)
 #define TAIYIN_ECLIPSE_OPTION_LOCAL_REFRACTION (UINT64_C(1) << 37)
 #define TAIYIN_ECLIPSE_OPTION_LUNAR_LIMB_CORRECTION (UINT64_C(1) << 38)
+// Full horizon search during local eclipse calculations (fast by default).
+#define TAIYIN_ECLIPSE_OPTION_LOCAL_PRECISE_VISIBILITY (UINT64_C(1) << 39)
 
 // Local solar-eclipse visibility-window semantics. LOCAL_REFRACTION selects
 // the apparent (refracted) rise/set window; LOCAL_STRICT_METEOROLOGY is only

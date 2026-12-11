@@ -5,6 +5,7 @@
 #include "taiyin/status.h"
 
 #include <stdint.h>
+#include <array>
 
 namespace taiyin {
 namespace runtime {
@@ -26,6 +27,18 @@ const int TAIYIN_VISIBILITY_CROSSING_ANY = 0;
 const int TAIYIN_VISIBILITY_CROSSING_RISING = 1;
 const int TAIYIN_VISIBILITY_CROSSING_SETTING = 2;
 
+// Optional scratch space for two searches with identical residual settings.
+// Keys are exact split epochs; no interpolation, persistent cache or I/O.
+struct VisibilityAltitudeSampleCache {
+    struct Entry {
+        SplitJulianDate epoch;
+        double residual;
+    };
+    std::array<Entry, 128> entries;
+    size_t count = 0;
+    uint64_t model_generation = 0;
+};
+
 struct VisibilityAltitudeSearchSpec {
     int body_id;
     int residual_mode;
@@ -41,6 +54,7 @@ struct VisibilityAltitudeSearchSpec {
     uint64_t observed_flags;
     VisibilityAltitudeResidualSampler residual_sampler;
     const void* residual_sampler_data;
+    VisibilityAltitudeSampleCache* sample_cache;
     // Only the public Moon rise/set APIs opt into the daily bracket predictor.
     bool predict_daily_moon_bracket;
 

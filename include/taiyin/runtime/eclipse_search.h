@@ -101,6 +101,9 @@ const uint64_t TAIYIN_ECLIPSE_LOCAL_REFRACTION = 1ull << 37;
 // Bit 36 was used by a pre-release TRUEPOS layout; leave it rejected rather
 // than silently reinterpreting persisted flags from an old binding.
 const uint64_t TAIYIN_ECLIPSE_LUNAR_LIMB_CORRECTION = 1ull << 38;
+// Use the full horizon search for local eclipses instead of the fast path.
+// This affects observer visibility, not the geometric eclipse solution.
+const uint64_t TAIYIN_ECLIPSE_LOCAL_PRECISE_VISIBILITY = 1ull << 39;
 
 const uint64_t TAIYIN_ECLIPSE_KNOWN_FLAGS =
     static_cast<uint64_t>(TAIYIN_ECLIPSE_SUPPORTED_POSITION_FLAGS)
@@ -112,7 +115,8 @@ const uint64_t TAIYIN_ECLIPSE_KNOWN_FLAGS =
 const uint64_t TAIYIN_LOCAL_SOLAR_ECLIPSE_KNOWN_FLAGS =
     TAIYIN_ECLIPSE_KNOWN_FLAGS
     | TAIYIN_ECLIPSE_LOCAL_STRICT_METEOROLOGY
-    | TAIYIN_ECLIPSE_LOCAL_REFRACTION;
+    | TAIYIN_ECLIPSE_LOCAL_REFRACTION
+    | TAIYIN_ECLIPSE_LOCAL_PRECISE_VISIBILITY;
 
 inline bool valid_eclipse_flags(uint64_t flags) noexcept {
     return (flags & ~TAIYIN_ECLIPSE_KNOWN_FLAGS) == 0u;

@@ -260,17 +260,15 @@ LimitPoint compute_shadow_limit(
     return out;
 }
 
-HorizonPoint find_horizon_curve_point(
+HorizonProjection project_horizon_curve_point(
     double shadow_x,
     double shadow_y,
     double velocity_x_per_day,
     double velocity_y_per_day,
     bool second_root,
-    double shadow_radius,
     const Frame& frame,
     double projected_axis_ratio
 ) noexcept {
-    HorizonPoint out{};
     double x = shadow_x;
     double y = shadow_y;
     ProjectedIntersection intersection{};
@@ -288,7 +286,7 @@ HorizonPoint find_horizon_curve_point(
             -relative.relative_x,
             1.0,
             projected_axis_ratio);
-        if (intersection.count == 0) return out;
+        if (intersection.count == 0) return {};
         if (second_root) {
             x = intersection.ax;
             y = intersection.ay;
@@ -300,13 +298,40 @@ HorizonPoint find_horizon_curve_point(
     const double distance = second_root
         ? intersection.distance_a
         : intersection.distance_b;
-    if (distance > shadow_radius) return out;
-    const SurfacePoint point = fundamental_to_geodetic(x, y, 0.0, frame, true);
+    return {true, x, y, distance};
+}
+
+HorizonPoint horizon_point_for_radius(
+    const HorizonProjection& projection,
+    double shadow_radius,
+    const Frame& frame
+) noexcept {
+    HorizonPoint out{};
+    if (!projection.found || projection.distance > shadow_radius) return out;
+    const SurfacePoint point = fundamental_to_geodetic(
+        projection.x, projection.y, 0.0, frame, true);
     if (!point.valid) return out;
     out.found = true;
     out.longitude_rad = point.longitude_rad;
     out.latitude_rad = point.latitude_rad;
     return out;
+}
+
+HorizonPoint find_horizon_curve_point(
+    double shadow_x,
+    double shadow_y,
+    double velocity_x_per_day,
+    double velocity_y_per_day,
+    bool second_root,
+    double shadow_radius,
+    const Frame& frame,
+    double projected_axis_ratio
+) noexcept {
+    return horizon_point_for_radius(
+        project_horizon_curve_point(
+            shadow_x, shadow_y, velocity_x_per_day, velocity_y_per_day, second_root,
+            frame, projected_axis_ratio),
+        shadow_radius, frame);
 }
 
 LimitSample sample_shadow_limit(

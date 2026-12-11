@@ -508,11 +508,12 @@ Status calc_observed_resolved_scales(
         }
 
         if (want_refraction) {
+            const double humidity_fraction = refraction_atmosphere.relative_humidity / 100.0;
             out[i].refracted_horizontal = refract_horizontal_coordinates(
                 out[i].horizontal,
                 refraction_atmosphere.pressure_mbar,
                 refraction_atmosphere.temperature_celsius,
-                refraction_atmosphere.relative_humidity,
+                humidity_fraction,
                 refraction_atmosphere.wavelength_micrometer,
                 refraction_model);
             if (want_speed) {
@@ -521,7 +522,7 @@ Status calc_observed_resolved_scales(
                     out[i].horizontal_rates,
                     refraction_atmosphere.pressure_mbar,
                     refraction_atmosphere.temperature_celsius,
-                    refraction_atmosphere.relative_humidity,
+                    humidity_fraction,
                     refraction_atmosphere.wavelength_micrometer,
                     refraction_model);
             }

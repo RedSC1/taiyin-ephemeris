@@ -1514,11 +1514,12 @@ Status calc_observed_stars_ut(
         }
 
         if (want_refraction) {
+            const double humidity_fraction = refraction_atmosphere.relative_humidity / 100.0;
             out[i].refracted_horizontal = refract_horizontal_coordinates(
                 out[i].horizontal,
                 refraction_atmosphere.pressure_mbar,
                 refraction_atmosphere.temperature_celsius,
-                refraction_atmosphere.relative_humidity,
+                humidity_fraction,
                 refraction_atmosphere.wavelength_micrometer,
                 refraction_model);
             if ((flags & TAIYIN_OBSERVED_SPEED) != 0u) {
@@ -1527,7 +1528,7 @@ Status calc_observed_stars_ut(
                     out[i].horizontal_rates,
                     refraction_atmosphere.pressure_mbar,
                     refraction_atmosphere.temperature_celsius,
-                    refraction_atmosphere.relative_humidity,
+                    humidity_fraction,
                     refraction_atmosphere.wavelength_micrometer,
                     refraction_model);
             }

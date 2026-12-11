@@ -9,6 +9,8 @@
 
 #include "taiyin/angle.h"
 #include "taiyin/body_id.h"
+#include "taiyin/dispatch.h"
+#include "internal/earth_orientation.h"
 #include "taiyin/runtime/native_context.h"
 #include "runtime/core/native_context_checks.h"
 #include "taiyin/runtime/observed_position.h"
@@ -62,7 +64,37 @@ void init_local_lunar_result(LocalLunarEclipseResult* out) noexcept {
 }
 
 bool valid_local_lunar_eclipse_flags(uint64_t flags) noexcept {
-    return (flags & ~(TAIYIN_ECLIPSE_KNOWN_FLAGS | TAIYIN_LOCAL_LUNAR_ECLIPSE_REFRACTION)) == 0u;
+    return (flags & ~(TAIYIN_ECLIPSE_KNOWN_FLAGS | TAIYIN_LOCAL_LUNAR_ECLIPSE_REFRACTION
+        | TAIYIN_ECLIPSE_LOCAL_PRECISE_VISIBILITY)) == 0u;
+}
+
+uint64_t local_lunar_global_flags(uint64_t flags) noexcept {
+    return (flags & ~(TAIYIN_LOCAL_LUNAR_ECLIPSE_REFRACTION
+        | TAIYIN_ECLIPSE_LOCAL_PRECISE_VISIBILITY)) | TAIYIN_ECLIPSE_INCLUDE_CONTACTS;
+}
+
+bool can_share_lunar_horizon_samples(
+    const NativeCalcContext& context,
+    uint32_t moon_flags,
+    EphemerisEvalDiagnostic* diagnostic,
+    uint64_t* model_generation
+) noexcept {
+    const auto& models = context.model_context;
+    const auto& options = context.apparent_options;
+    if (diagnostic || context.source_tracker
+        || context.route_rule_id != TAIYIN_EPHEMERIS_ROUTE_OPM2
+        || context.topocentric_observer_model == TAIYIN_NATIVE_TOPOCENTRIC_OBSERVER_EXPLICIT_OFFSET
+        || models.tdb_model_id >= dispatch::TDB_CUSTOM_START
+        || models.frame_route_id >= dispatch::FRAME_ROUTE_CUSTOM_START
+        || models.obliquity_model_id >= dispatch::PRECESSION_CUSTOM_START
+        || context.delta_t_model_id >= dispatch::DELTA_T_CUSTOM_START
+        || context.ephemeris_family_id >= dispatch::EPHEMERIS_FAMILY_CUSTOM_START
+        || options.aberration_model_id >= dispatch::ABERRATION_CUSTOM_START
+        || options.custom_output_frame_evaluator
+        || ((moon_flags & TAIYIN_MOON_VISIBILITY_FLAG_REFRACTION)
+            && context.refraction_model_id >= dispatch::REFRACTION_CUSTOM_START)) return false;
+    return internal::builtin_earth_orientation_models(
+        models.precession_model_id, models.nutation_model_id, model_generation);
 }
 
 uint32_t contact_visibility_flag(size_t index) noexcept {
@@ -251,6 +283,7 @@ Status sample_rise_set_during_eclipse(
     const NativeCalcContext* context,
     const LunarEclipseResultUt& eclipse,
     uint32_t moon_visibility_flags,
+    bool precise,
     LocalLunarEclipseResultUt* out,
     EphemerisEvalDiagnostic* diagnostic
 ) noexcept {
@@ -260,6 +293,9 @@ Status sample_rise_set_during_eclipse(
         return TAIYIN_STATUS_OK;
     }
 
+    VisibilityAltitudeSampleCache samples;
+    auto* cache = !precise && can_share_lunar_horizon_samples(
+        *context, moon_visibility_flags, diagnostic, &samples.model_generation) ? &samples : nullptr;
     VisibilityAltitudeSearchResult rise;
     Status st = moon_visibility_search_rise_set_at_horizon_ut(
         context,
@@ -270,7 +306,9 @@ Status sample_rise_set_during_eclipse(
         0.0,
         moon_visibility_flags,
         &rise,
-        diagnostic);
+        diagnostic,
+        false,
+        cache);
     if (st != TAIYIN_STATUS_OK) return st;
     if (rise.altitude_state == TAIYIN_VISIBILITY_ALTITUDE_STATE_CROSSES
         && split_julian_date_is_finite(rise.jd_ut)) {
@@ -290,7 +328,9 @@ Status sample_rise_set_during_eclipse(
         0.0,
         moon_visibility_flags,
         &set,
-        diagnostic);
+        diagnostic,
+        false,
+        cache);
     if (st != TAIYIN_STATUS_OK) return st;
     if (set.altitude_state == TAIYIN_VISIBILITY_ALTITUDE_STATE_CROSSES
         && split_julian_date_is_finite(set.jd_ut)) {
@@ -361,6 +401,7 @@ Status compute_local_lunar_eclipse_visibility_ut(
         &local,
         *eclipse,
         moon_visibility_flags,
+        (flags & TAIYIN_ECLIPSE_LOCAL_PRECISE_VISIBILITY) != 0u,
         out,
         diagnostic);
     if (st != TAIYIN_STATUS_OK) return st;
@@ -418,9 +459,7 @@ Status search_next_local_lunar_eclipse_ut(
     }
 
     LunarEclipseResultUt global;
-    const uint64_t global_flags =
-        (flags & ~TAIYIN_LOCAL_LUNAR_ECLIPSE_REFRACTION)
-        | TAIYIN_ECLIPSE_INCLUDE_CONTACTS;
+    const uint64_t global_flags = local_lunar_global_flags(flags);
     NativeCalcContext local;
     Status st = native_context_copy_geocentric_with_observer(*context, &local);
     if (st != TAIYIN_STATUS_OK) return st;
@@ -459,9 +498,7 @@ Status search_next_local_lunar_eclipse_tt(
     }
 
     LunarEclipseResult global;
-    const uint64_t global_flags =
-        (flags & ~TAIYIN_LOCAL_LUNAR_ECLIPSE_REFRACTION)
-        | TAIYIN_ECLIPSE_INCLUDE_CONTACTS;
+    const uint64_t global_flags = local_lunar_global_flags(flags);
     NativeCalcContext local;
     Status st = native_context_copy_geocentric_with_observer(*context, &local);
     if (st != TAIYIN_STATUS_OK) return st;
@@ -505,8 +542,7 @@ static Status search_next_local_lunar_eclipse_with_visibility_impl(
     // The legacy local searches retain their geocentric light-time origin.
     Status st = native_context_copy_geocentric_with_observer(*context, &local, TAIYIN_BODY_SSB);
     if (st != TAIYIN_STATUS_OK) return st;
-    const uint64_t global_flags = (flags & ~TAIYIN_LOCAL_LUNAR_ECLIPSE_REFRACTION)
-        | TAIYIN_ECLIPSE_INCLUDE_CONTACTS;
+    const uint64_t global_flags = local_lunar_global_flags(flags);
     const bool backward = (flags & TAIYIN_ECLIPSE_BACKWARD) != 0u;
     for (int i = 0; i < 100000; ++i) {
         LunarEclipseResult global;

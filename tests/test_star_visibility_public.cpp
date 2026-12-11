@@ -1,6 +1,7 @@
 #include "taiyin/runtime/star_visibility.h"
 
 #include "taiyin/body_id.h"
+#include "taiyin/dispatch.h"
 #include "taiyin/internal/star_file.h"
 #include "taiyin/runtime/native_context.h"
 #include "taiyin/runtime/runtime.h"
@@ -181,6 +182,37 @@ void test_equator_star_visibility(int* failures) {
     expect_equal(rise.crossing_direction, TAIYIN_STAR_VISIBILITY_CROSSING_RISING, "equator star rise direction", failures);
     expect_true(taiyin::split_julian_date_is_finite(rise.jd_ut), "equator star rise jd finite", failures);
     expect_near(rise.residual_rad, 0.0, 1.0e-8, "equator star rise residual", failures);
+
+    // Fixed stars have a separate observed-position path from planets.
+    NativeCalcContext sofa_context = context;
+    taiyin::runtime::NativeAtmosphere atmosphere;
+    atmosphere.pressure_mbar = 1010.0;
+    atmosphere.temperature_celsius = 10.0;
+    atmosphere.relative_humidity = 50.0;
+    atmosphere.wavelength_micrometer = 13000.0;
+    expect_status(native_context_set_atmosphere(&sofa_context, atmosphere),
+        taiyin::TAIYIN_STATUS_OK, "set SOFA star atmosphere", failures);
+    expect_status(native_context_set_refraction_model(&sofa_context, taiyin::dispatch::REFRACTION_SOFA),
+        taiyin::TAIYIN_STATUS_OK, "select SOFA for observed star", failures);
+    ObservedPosition star;
+    const auto star_status = calc_observed_star_ut(&sofa_context, "equator_star", rise.jd_ut,
+        TAIYIN_OBSERVED_TOPOCENTRIC | TAIYIN_OBSERVED_HORIZONTAL | TAIYIN_OBSERVED_REFRACTION
+            | TAIYIN_OBSERVED_STRICT_METEOROLOGY | TAIYIN_OBSERVED_SPEED,
+        &star, nullptr);
+    expect_status(star_status, taiyin::TAIYIN_STATUS_OK, "observed SOFA star with rates", failures);
+    if (star_status == taiyin::TAIYIN_STATUS_OK) {
+        expect_status(star.status, taiyin::TAIYIN_STATUS_OK, "observed SOFA star target status", failures);
+        const double corrected = star.horizontal.altitude_rad + taiyin::atmospheric_refraction_sofa_rad(
+            star.horizontal.altitude_rad, atmosphere.pressure_mbar, atmosphere.temperature_celsius,
+            0.5, atmosphere.wavelength_micrometer);
+        expect_near(star.refracted_horizontal.altitude_rad, corrected, 1e-14,
+            "observed SOFA star uses fractional humidity", failures);
+        const auto rates = taiyin::refract_horizontal_rates(star.horizontal, star.horizontal_rates,
+            atmosphere.pressure_mbar, atmosphere.temperature_celsius, 0.5,
+            atmosphere.wavelength_micrometer, taiyin::RefractionModel::Sofa);
+        expect_near(star.refracted_horizontal_rates.altitude_rate_rad_per_day,
+            rates.altitude_rate_rad_per_day, 1e-13, "observed SOFA star altitude rate", failures);
+    }
 
     StarVisibilityEventResult default_refracted_rise;
     expect_status(
