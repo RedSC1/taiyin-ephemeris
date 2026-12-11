@@ -202,6 +202,8 @@ bool parse_grid_payload(const uint8_t* payload, size_t size, Opm2GridSection* ou
     if (grid.correction_kind != OPM2_CORRECTION_NONE
         || grid.segment_count == 0
         || grid.segment_count > static_cast<uint64_t>(std::numeric_limits<int>::max())
+        || grid.first_segment_index > std::numeric_limits<int64_t>::max()
+            - static_cast<int64_t>(grid.segment_count - 1)
         || !std::isfinite(grid.origin_jd)
         || !std::isfinite(grid.period_days)
         || grid.period_days <= 0.0) {
@@ -534,7 +536,7 @@ bool segment_bounds(const Opm2EphemerisData* data, size_t local_index, double* o
         return false;
     }
     const int64_t global_index = data->grid.first_segment_index + static_cast<int64_t>(local_index);
-    const double a = data->grid.origin_jd + static_cast<double>(global_index) * data->grid.period_days;
+    const double a = opm2_grid_boundary(data->grid.origin_jd, data->grid.period_days, global_index);
     const double b = a + data->grid.period_days;
     if (!std::isfinite(a) || !std::isfinite(b) || b <= a) {
         return false;
@@ -560,6 +562,55 @@ double days_between_canonical_split_jd(
         - static_cast<long double>(jd_a.day_fraction));
 }
 
+bool split_jd_before(const SplitJulianDate& a, const SplitJulianDate& b) noexcept {
+    return a.day_number < b.day_number
+        || (a.day_number == b.day_number && a.day_fraction < b.day_fraction);
+}
+
+template <typename StartsInRange>
+bool find_opm2_segment(
+    double offset_days,
+    double period_days,
+    int64_t first_index,
+    uint64_t count,
+    const StartsInRange& starts_in_range,
+    int64_t* out_index
+) noexcept {
+    if (count == 0 || count > static_cast<uint64_t>(std::numeric_limits<int>::max())
+        || first_index > std::numeric_limits<int64_t>::max() - static_cast<int64_t>(count - 1)) {
+        return false;
+    }
+    int64_t lo = first_index;
+    int64_t hi = first_index + static_cast<int64_t>(count - 1);
+    const double guess = std::floor(offset_days / period_days);
+    if (!std::isfinite(guess)) {
+        return false;
+    }
+    const int64_t index = guess <= static_cast<double>(lo) ? lo
+        : guess >= static_cast<double>(hi) ? hi : static_cast<int64_t>(guess);
+
+    // Division is an estimate: near a seam it can round to either side.
+    // Compare with the actual boundary without collapsing the caller's split JD.
+    if (index > lo && !starts_in_range(index)) {
+        hi = index - 1;
+    } else if (index < hi && starts_in_range(index + 1)) {
+        lo = index + 1;
+    } else {
+        *out_index = index;
+        return true;
+    }
+    while (lo < hi) {
+        const int64_t mid = hi - (hi - lo) / 2;
+        if (starts_in_range(mid)) {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    *out_index = lo;
+    return true;
+}
+
 bool select_segment(
     const Opm2EphemerisData* data,
     const SplitJulianDate& jd,
@@ -575,22 +626,18 @@ bool select_segment(
         || from_start < -1.0e-9 || from_end > 1.0e-9) {
         return false;
     }
-    const double raw_index = std::floor(
-        days_between_canonical_split_jd(data->grid_origin_jd, jd) / data->grid.period_days);
-    if (!std::isfinite(raw_index)
-        || raw_index < static_cast<double>(std::numeric_limits<int64_t>::min())
-        || raw_index > static_cast<double>(std::numeric_limits<int64_t>::max())) {
+    const int64_t first = data->grid.first_segment_index;
+    int64_t index = first;
+    if (data->grid.segment_count > 1 && !find_opm2_segment(
+            days_between_canonical_split_jd(data->grid_origin_jd, jd),
+            data->grid.period_days, first, data->grid.segment_count,
+            [&](int64_t i) {
+                return !split_jd_before(jd, data->segment_start_jds[static_cast<size_t>(i - first)]);
+            },
+            &index)) {
         return false;
     }
-    const int64_t global_index = static_cast<int64_t>(raw_index);
-    int64_t local_index = global_index - data->grid.first_segment_index;
-    if (std::fabs(from_end) <= 1.0e-9) {
-        local_index = static_cast<int64_t>(data->grid.segment_count) - 1;
-    }
-    if (local_index < 0 || local_index >= static_cast<int64_t>(data->grid.segment_count)) {
-        return false;
-    }
-    *out_segment = static_cast<size_t>(local_index);
+    *out_segment = static_cast<size_t>(index - first);
     return true;
 }
 
@@ -1192,69 +1239,6 @@ void update_data_bytes(Opm2EphemerisData* data, size_t byte_count) noexcept {
         + data->segment_start_jds.size() * sizeof(SplitJulianDate);
 }
 
-bool slice_segments_for_range(Opm2EphemerisData* data, double jd_tdb_start, double jd_tdb_end) noexcept {
-    if (!data || jd_tdb_end <= jd_tdb_start) {
-        return true;
-    }
-    if (data->grid.segment_count == 0
-        || data->grid.period_days <= 0.0
-        || data->quant_steps.empty()) {
-        return false;
-    }
-
-    const double first_double = std::floor((jd_tdb_start - data->grid.origin_jd) / data->grid.period_days);
-    const double last_exclusive_double = std::ceil((jd_tdb_end - data->grid.origin_jd) / data->grid.period_days);
-    if (!std::isfinite(first_double) || !std::isfinite(last_exclusive_double)) {
-        return false;
-    }
-
-    const int64_t available_first = data->grid.first_segment_index;
-    const int64_t available_last_exclusive =
-        data->grid.first_segment_index + static_cast<int64_t>(data->grid.segment_count);
-    int64_t first_global = static_cast<int64_t>(first_double);
-    int64_t last_exclusive_global = static_cast<int64_t>(last_exclusive_double);
-    if (first_global < available_first) {
-        first_global = available_first;
-    }
-    if (last_exclusive_global > available_last_exclusive) {
-        last_exclusive_global = available_last_exclusive;
-    }
-    if (last_exclusive_global <= first_global) {
-        return false;
-    }
-
-    const size_t first_local = static_cast<size_t>(first_global - available_first);
-    const size_t selected_count = static_cast<size_t>(last_exclusive_global - first_global);
-    const size_t coeff_count = data->quant_steps.size();
-    const size_t values_per_segment = OPM2_AXIS_COUNT * coeff_count;
-    if (first_local > static_cast<size_t>(data->grid.segment_count)
-        || selected_count > static_cast<size_t>(data->grid.segment_count)
-        || first_local + selected_count > static_cast<size_t>(data->grid.segment_count)
-        || values_per_segment == 0
-        || data->qcoeffs.size() < static_cast<size_t>(data->grid.segment_count) * values_per_segment) {
-        return false;
-    }
-
-    try {
-        std::vector<int64_t> sliced(
-            data->qcoeffs.begin() + static_cast<std::ptrdiff_t>(first_local * values_per_segment),
-            data->qcoeffs.begin() + static_cast<std::ptrdiff_t>((first_local + selected_count) * values_per_segment));
-        data->qcoeffs.swap(sliced);
-        data->grid.first_segment_index = first_global;
-        data->grid.segment_count = static_cast<uint64_t>(selected_count);
-        data->ephe.coverage_start_jd = jd_tdb_start;
-        data->ephe.coverage_end_jd = jd_tdb_end;
-        data->frame_params.clear();
-        data->lunar_params.clear();
-    } catch (...) {
-        return false;
-    }
-
-    return prepare_segment_time_cache(data)
-        && prepare_lazy_frame_params(data)
-        && prepare_lazy_lunar_params(data);
-}
-
 bool compute_segment_slice_for_range(
     const Opm2EphemerisData* data,
     double jd_tdb_start,
@@ -1278,29 +1262,24 @@ bool compute_segment_slice_for_range(
         return false;
     }
 
-    const double first_double = std::floor((jd_tdb_start - data->grid.origin_jd) / data->grid.period_days);
-    const double last_exclusive_double = std::ceil((jd_tdb_end - data->grid.origin_jd) / data->grid.period_days);
-    if (!std::isfinite(first_double) || !std::isfinite(last_exclusive_double)) {
+    const Opm2GridSection& grid = data->grid;
+    const auto boundary = [&](int64_t index) {
+        return opm2_grid_boundary(grid.origin_jd, grid.period_days, index);
+    };
+    int64_t first_global = 0;
+    int64_t last_global = 0;
+    // Slice [start, end): a segment starting at end is not needed.
+    if (!find_opm2_segment(jd_tdb_start - grid.origin_jd, grid.period_days,
+            grid.first_segment_index, grid.segment_count,
+            [&](int64_t i) { return boundary(i) <= jd_tdb_start; }, &first_global)
+        || !find_opm2_segment(jd_tdb_end - grid.origin_jd, grid.period_days,
+            grid.first_segment_index, grid.segment_count,
+            [&](int64_t i) { return boundary(i) < jd_tdb_end; }, &last_global)
+        || last_global < first_global) {
         return false;
     }
-
-    const int64_t available_first = data->grid.first_segment_index;
-    const int64_t available_last_exclusive =
-        data->grid.first_segment_index + static_cast<int64_t>(data->grid.segment_count);
-    int64_t first_global = static_cast<int64_t>(first_double);
-    int64_t last_exclusive_global = static_cast<int64_t>(last_exclusive_double);
-    if (first_global < available_first) {
-        first_global = available_first;
-    }
-    if (last_exclusive_global > available_last_exclusive) {
-        last_exclusive_global = available_last_exclusive;
-    }
-    if (last_exclusive_global <= first_global) {
-        return false;
-    }
-
     *out_first_global = first_global;
-    *out_count = static_cast<uint64_t>(last_exclusive_global - first_global);
+    *out_count = static_cast<uint64_t>(last_global - first_global) + 1;
     return true;
 }
 
@@ -1408,6 +1387,31 @@ bool parse_all(const void* bytes, size_t byte_count, Opm2EphemerisData* data) no
 }
 
 }  // namespace
+
+bool opm2_grid_segment_at(
+    const SplitJulianDate& jd,
+    double origin_jd,
+    double period_days,
+    int64_t first_index,
+    uint64_t count,
+    int64_t* out_index
+) noexcept {
+    SplitJulianDate canonical;
+    SplitJulianDate origin;
+    if (!out_index || !std::isfinite(period_days) || period_days <= 0.0
+        || !normalize_split_julian_date(jd.day_number, jd.day_fraction, &canonical)
+        || !split_julian_date_from_double(origin_jd, &origin)) {
+        return false;
+    }
+    return find_opm2_segment(
+        days_between_canonical_split_jd(origin, canonical), period_days, first_index, count,
+        [&](int64_t i) {
+            SplitJulianDate start;
+            return split_julian_date_from_double(opm2_grid_boundary(origin_jd, period_days, i), &start)
+                && !split_jd_before(canonical, start);
+        },
+        out_index);
+}
 
 Opm2SectionEntry::Opm2SectionEntry()
     : kind(0), version(0), flags(0), offset(0), length(0), crc32(0), reserved(0) {}

@@ -1,6 +1,7 @@
 #include "taiyin/internal/ephemeris_discovery.h"
 
 #include "taiyin/internal/kepler_catalog_discovery.h"
+#include "taiyin/internal/opm2.h"
 #include "taiyin/internal/opm2_catalog_discovery.h"
 #include "taiyin/internal/path_utils.h"
 #include "taiyin/internal/spk_catalog_discovery.h"
@@ -85,6 +86,18 @@ bool cache_bucket_id_for_jd(
         return true;
     }
 
+    if (source.format == EphemerisBlockFormat::Opm2 && source.cache_policy.kind == CacheNaturalSegment) {
+        const EphemerisCachePolicy& grid = source.cache_policy;
+        int64_t index = 0;
+        if (!opm2_grid_segment_at(jd_tdb, grid.origin_jd, grid.span_days, grid.first_index, grid.count, &index)
+            || index < std::numeric_limits<int>::min()
+            || index > std::numeric_limits<int>::max()) {
+            return false;
+        }
+        *out_bucket_id = static_cast<int>(index);
+        return true;
+    }
+
     const double bucket_days = source.cache_policy.span_days;
     if (!std::isfinite(source.cache_policy.origin_jd)
         || !std::isfinite(bucket_days)
@@ -132,10 +145,19 @@ bool make_cache_bucket_descriptor_for_jd(
         return true;
     }
 
-    const double bucket_days = source.cache_policy.span_days;
-    const double bucket_start = source.cache_policy.origin_jd
-        + static_cast<double>(bucket_id) * bucket_days;
-    const double bucket_end = bucket_start + bucket_days;
+    const EphemerisCachePolicy& grid = source.cache_policy;
+    const double bucket_days = grid.span_days;
+    double bucket_start = grid.origin_jd + static_cast<double>(bucket_id) * bucket_days;
+    double bucket_end = bucket_start + bucket_days;
+    if (source.format == EphemerisBlockFormat::Opm2 && source.cache_policy.kind == CacheNaturalSegment) {
+        // Both sides of each interior seam must use the same rounded GRID
+        // boundary. The first and last bucket use the file's EPHE bounds.
+        const int64_t index = bucket_id;
+        bucket_start = index == grid.first_index
+            ? source.jd_tdb_start : opm2_grid_boundary(grid.origin_jd, bucket_days, index);
+        bucket_end = static_cast<uint64_t>(index - grid.first_index) + 1 == grid.count
+            ? source.jd_tdb_end : opm2_grid_boundary(grid.origin_jd, bucket_days, index + 1);
+    }
     if (!std::isfinite(bucket_start) || !std::isfinite(bucket_end) || bucket_end <= bucket_start) {
         return false;
     }

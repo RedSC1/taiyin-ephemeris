@@ -17,6 +17,7 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -111,6 +112,34 @@ void put_f64(std::vector<uint8_t>& bytes, size_t offset, double value) {
     put_le(bytes, offset, bits, sizeof(bits));
 }
 
+std::vector<uint8_t> pack_opm2_fixture(
+    const std::vector<uint8_t>& ephe, const std::vector<uint8_t>& grid,
+    const std::vector<uint8_t>& domain, const std::vector<uint8_t>& model,
+    const std::vector<uint8_t>& quant, const std::vector<uint8_t>& residuals
+) {
+    using namespace taiyin::internal;
+    const uint32_t kinds[] = {
+        OPM2_SEC_EPHE, OPM2_SEC_GRID, OPM2_SEC_DOMN, OPM2_SEC_MODL, OPM2_SEC_QNTB, OPM2_SEC_RCOF};
+    const std::vector<uint8_t>* sections[] = {&ephe, &grid, &domain, &model, &quant, &residuals};
+    const size_t section_count = sizeof(kinds) / sizeof(kinds[0]);
+    std::vector<uint8_t> bytes(OPM2_HEADER_LEN + OPM2_SECTION_ENTRY_LEN * section_count);
+    std::memcpy(bytes.data(), "OPM2", 4);
+    put_le(bytes, 4, OPM2_HEADER_LEN, 2);
+    put_le(bytes, 6, OPM2_CONTAINER_VERSION, 2);
+    put_le(bytes, 12, OPM2_HEADER_LEN, 8);
+    put_le(bytes, 20, section_count, 4);
+    for (size_t i = 0; i < section_count; ++i) {
+        const size_t entry = OPM2_HEADER_LEN + i * OPM2_SECTION_ENTRY_LEN;
+        put_le(bytes, entry, kinds[i], 4);
+        put_le(bytes, entry + 4, 1, 2);
+        put_le(bytes, entry + 6, OPM2_SECTION_REQUIRED, 2);
+        put_le(bytes, entry + 8, bytes.size(), 8);
+        put_le(bytes, entry + 16, sections[i]->size(), 8);
+        bytes.insert(bytes.end(), sections[i]->begin(), sections[i]->end());
+    }
+    return bytes;
+}
+
 void test_opm2_degree_128(bool lunar, int* failures) {
     using namespace taiyin;
     using namespace taiyin::internal;
@@ -178,25 +207,7 @@ void test_opm2_degree_128(bool lunar, int* failures) {
         }
     }
 
-    const uint32_t kinds[] = {
-        OPM2_SEC_EPHE, OPM2_SEC_GRID, OPM2_SEC_DOMN, OPM2_SEC_MODL, OPM2_SEC_QNTB, OPM2_SEC_RCOF};
-    const std::vector<uint8_t>* sections[] = {&ephe, &grid, &domain, &model, &quant, &residuals};
-    const size_t section_count = sizeof(kinds) / sizeof(kinds[0]);
-    std::vector<uint8_t> bytes(OPM2_HEADER_LEN + OPM2_SECTION_ENTRY_LEN * section_count);
-    std::memcpy(bytes.data(), "OPM2", 4);
-    put_le(bytes, 4, OPM2_HEADER_LEN, 2);
-    put_le(bytes, 6, OPM2_CONTAINER_VERSION, 2);
-    put_le(bytes, 12, OPM2_HEADER_LEN, 8);
-    put_le(bytes, 20, section_count, 4);
-    for (size_t i = 0; i < section_count; ++i) {
-        const size_t entry = OPM2_HEADER_LEN + i * OPM2_SECTION_ENTRY_LEN;
-        put_le(bytes, entry, kinds[i], 4);
-        put_le(bytes, entry + 4, 1, 2);
-        put_le(bytes, entry + 6, OPM2_SECTION_REQUIRED, 2);
-        put_le(bytes, entry + 8, bytes.size(), 8);
-        put_le(bytes, entry + 16, sections[i]->size(), 8);
-        bytes.insert(bytes.end(), sections[i]->begin(), sections[i]->end());
-    }
+    const std::vector<uint8_t> bytes = pack_opm2_fixture(ephe, grid, domain, model, quant, residuals);
 
     Opm2EphemerisData* data = 0;
     if (!compile_opm2_ephemeris_data(bytes.data(), bytes.size(), &data)) {
@@ -234,6 +245,114 @@ void test_opm2_degree_128(bool lunar, int* failures) {
         expect_true(false, "evaluate T_128 full state", failures);
     }
     opm2_ephemeris_data_destroy(data);
+}
+
+std::vector<uint8_t> make_two_segment_opm2(const taiyin::internal::EphemerisBlockDescriptor& source, int x) {
+    using namespace taiyin;
+    using namespace taiyin::internal;
+    std::vector<uint8_t> ephe(48), grid(56), domain(24), model, quant(16), residuals(33);
+    put_le(ephe, 0, TAIYIN_BODY_VENUS_BARYCENTER, 4);
+    put_le(ephe, 4, TAIYIN_BODY_SUN, 4);
+    put_le(ephe, 8, OPM2_FRAME_ECLIPTIC_J2000, 4);
+    put_le(ephe, 12, OPM2_TIME_SCALE_TDB, 4);
+    put_le(ephe, 16, OPM2_MODEL_RAW_XYZ_CHEB_V1, 4);
+    put_le(ephe, 24, OPM2_AXIS_COUNT, 4);
+    put_f64(ephe, 32, source.jd_tdb_start);
+    put_f64(ephe, 40, source.jd_tdb_end);
+    put_le(grid, 0, OPM2_GRID_AFFINE_MEAN_PERIHELION, 4);
+    put_le(grid, 8, source.cache_policy.first_index, 8);
+    put_le(grid, 16, source.cache_policy.count, 8);
+    put_f64(grid, 24, source.cache_policy.origin_jd);
+    put_f64(grid, 32, source.cache_policy.span_days);
+    put_le(domain, 0, OPM2_DOMAIN_AFFINE_EXPANSION_DAYS, 4);
+    put_le(quant, 0, OPM2_AXIS_COUNT, 2);
+    put_le(quant, 2, 1, 2);
+    put_le(quant, 4, OPM2_QNTB_SHARED_AXIS_STEPS, 4);
+    put_f64(quant, 8, 1.0);
+    put_le(residuals, 0, OPM2_AXIS_COUNT, 2);
+    put_le(residuals, 2, 1, 2);
+    put_le(residuals, 4, 3, 4);
+    put_le(residuals, 8, 24, 8);
+    put_le(residuals, 16, 27, 8);
+    residuals[24] = residuals[25] = residuals[26] = 8;
+    // Distinct constant X on either side; the wrong segment can't pass.
+    residuals[27] = static_cast<uint8_t>(2 * x);
+    residuals[28] = static_cast<uint8_t>(2 * (x + 1));
+    return pack_opm2_fixture(ephe, grid, domain, model, quant, residuals);
+}
+
+void test_opm2_file_and_segment_boundaries(int* failures) {
+    using namespace taiyin;
+    using namespace taiyin::internal;
+    const double origin = -3099928.6126577263;
+    const double period = 224.700615924424;
+    const int cut_index = 25373;
+    // The EPHE endpoint is shared by 025/026. It need not be the same
+    // double as a platform's reconstruction from the affine GRID.
+    const double file_cut = 2601400.115192684;
+    const double right_inner_cut = opm2_grid_boundary(origin, period, cut_index + 1);
+    EphemerisBlockDescriptor files[2];
+    std::vector<uint8_t> bytes[2];
+    for (int side = 0; side < 2; ++side) {
+        EphemerisBlockDescriptor& source = files[side];
+        source.format = EphemerisBlockFormat::Opm2;
+        source.cache_policy.kind = CacheNaturalSegment;
+        source.cache_policy.origin_jd = origin;
+        source.cache_policy.span_days = period;
+        source.cache_policy.first_index = cut_index + 2 * (side - 1);
+        source.cache_policy.count = 2;
+        source.jd_tdb_start = side == 0 ? opm2_grid_boundary(origin, period, cut_index - 2) : file_cut;
+        source.jd_tdb_end = side == 0 ? file_cut : opm2_grid_boundary(origin, period, cut_index + 2);
+        bytes[side] = make_two_segment_opm2(source, 1 + 2 * side);
+    }
+    const struct Query {
+        double cut;
+        double offset_us;
+        int side;
+        int index;
+        int x;
+    } queries[] = {
+        {file_cut, -40.0, 0, cut_index - 1, 2},
+        {file_cut, -0.25, 0, cut_index - 1, 2},
+        {file_cut, 0.0, 1, cut_index, 3},
+        {file_cut, 0.25, 1, cut_index, 3},
+        {right_inner_cut, -0.25, 1, cut_index, 3},
+        {right_inner_cut, 0.0, 1, cut_index + 1, 4},
+        {right_inner_cut, 0.25, 1, cut_index + 1, 4},
+    };
+    for (const Query& query : queries) {
+        const SplitJulianDate jd = offset_jd(split_jd(query.cut), query.offset_us / 86400000000.0);
+        const auto& file = files[query.side];
+        const auto& raw = bytes[query.side];
+        int wrong_index = 0;
+        expect_true(!cache_bucket_id_for_jd(files[1 - query.side], jd, &wrong_index),
+            "adjacent OPM2 file must not claim a JD outside its EPHE range", failures);
+        EphemerisBlockDescriptor bucket;
+        if (!make_cache_bucket_descriptor_for_jd(file, jd, &bucket)) {
+            expect_true(false, "route near OPM2 seam", failures);
+            continue;
+        }
+        expect_equal_int(bucket.route_key.bucket_id, query.index, "OPM2 seam bucket index", failures);
+        expect_true(split_jd(bucket.jd_tdb_start) <= jd && jd < split_jd(bucket.jd_tdb_end),
+            "OPM2 cache range is half-open and contains the query", failures);
+
+        Opm2EphemerisData *whole = nullptr, *slice = nullptr;
+        const bool whole_ok = compile_opm2_ephemeris_data(raw.data(), raw.size(), &whole);
+        const bool slice_ok = compile_opm2_ephemeris_data_for_range(
+            raw.data(), raw.size(), bucket.jd_tdb_start, bucket.jd_tdb_end, &slice);
+        const std::unique_ptr<Opm2EphemerisData, decltype(&opm2_ephemeris_data_destroy)>
+            whole_owner(whole, opm2_ephemeris_data_destroy), slice_owner(slice, opm2_ephemeris_data_destroy);
+        expect_true(whole_ok && slice_ok, "compile OPM2 whole file and cache slice", failures);
+        if (!whole_ok || !slice_ok) continue;
+        expect_equal_size(slice->grid.segment_count, 1, "cache slice decodes only one OPM2 segment", failures);
+        CartesianState full_state, sliced_state;
+        if (calc_opm2_state(jd, whole, &full_state) && calc_opm2_state(jd, slice, &sliced_state)) {
+            expect_state_near(full_state, sliced_state, 0.0, "whole and cached OPM2 seam state agree", failures);
+            expect_near(full_state.position_au.x * TAIYIN_AU_KM, query.x, 1e-12, "correct seam polynomial", failures);
+        } else {
+            expect_true(false, "evaluate both OPM2 paths near a seam", failures);
+        }
+    }
 }
 
 double vector_norm(const taiyin::Vector3& value) {
@@ -877,6 +996,7 @@ int main() {
     int failures = 0;
     test_opm2_degree_128(false, &failures);
     test_opm2_degree_128(true, &failures);
+    test_opm2_file_and_segment_boundaries(&failures);
     test_major_body_staged_opm2(&failures);
     test_asteroid_staged_opm2(&failures);
     test_cob_staged_opm2(&failures);

@@ -144,6 +144,21 @@ bool parse_opm2_summary(
     uint32_t* source_id = 0
 ) noexcept;
 
+inline double opm2_grid_boundary(double origin_jd, double period_days, int64_t index) noexcept {
+    return origin_jd + static_cast<double>(index) * period_days;
+}
+
+// Resolve a segment inside a covered file. Outer bounds belong to EPHE;
+// internal segment boundaries belong to GRID and are owned by the right side.
+bool opm2_grid_segment_at(
+    const SplitJulianDate& jd,
+    double origin_jd,
+    double period_days,
+    int64_t first_index,
+    uint64_t count,
+    int64_t* out_index
+) noexcept;
+
 bool compile_opm2_ephemeris_data(
     const void* bytes,
     size_t byte_count,
