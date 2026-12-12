@@ -1,7 +1,7 @@
 # Ephemeris Data Packages
 
 Status: Current  
-Last reviewed: 2026-12-09
+Last reviewed: 2026-12-12
 
 Taiyin keeps large ephemeris products outside the native library and language
 bindings. Small products used by ordinary contemporary calculations remain in
@@ -29,10 +29,15 @@ products or raw SPK files explicitly.
 ## Bundled DE442 validation
 
 The updated C++ bundle has 11 [OPM2 files](../data/ephemerides/opm2/major-bodies/de442-full/README.md)
-totaling **3,587,309 bytes (3.59 MB)**, up from 3.28 MB (+9.5%, OPM2 files only).
+totaling **4,093,426 bytes (4.09 MB)** (OPM2 files only).
 The ten non-lunar files were rebuilt from the original JPL polynomial
-coefficients with per-body degrees and quantization steps. The lunar file is
-byte-for-byte unchanged, as are the source ID (`2`) and coverage grids.
+coefficients with per-body degrees and quantization steps. The Moon uses a
+degree-32 position fit and 3 cm direct quantization, without polish.
+The source ID (`2`) and coverage grids are unchanged.
+Mercury was revised to degree 28 and 1/16 of its previous quantization step.
+An earlier revision reduced the steps for Saturn, Uranus, Neptune and Pluto
+to 1/4 of their preceding values and raises Uranus from degree 18 to 22.
+These four files add **6,524 bytes (0.17%)**.
 These results apply to this C++ data revision; installed wheels may contain
 an earlier bundle.
 
@@ -41,12 +46,14 @@ heliocentric and geocentric geometric runs both cover JD
 `2289434.5–2687684.5` (TDB), with
 1,024 independent interior epochs per segment plus OPM2 and JPL boundary
 probes. The samples near boundaries and peaks are selected independently
-for each origin. The heliocentric run has 27.7 million target/epoch pairs
+for each origin. The updated heliocentric run has 27.7 million target/epoch pairs
 plus 1.8 million peak-refinement samples; the geocentric run has 32.9 million
-pairs plus 3.4 million refinement samples, including the separate SSB
+pairs plus 1.8 million refinement samples, including the separate SSB
 Earth–Moon barycenter check. The geocentric apparent run uses 302,367 TT epochs
 per body at 1.3171-day spacing, with identical light-time, aberration, solar
-deflection and true ecliptic-of-date settings for both routes.
+deflection and true ecliptic-of-date settings for both routes. Mercury and
+the four updated outer bodies were rerun with the same sampling protocol.
+After the lunar update, all three sweeps were repeated for the entire bundle.
 
 Direction errors are in **milliarcseconds (mas)**, shown as **P99 / sampled
 maximum** except for the last column. Planetary rows use the DE442 system
@@ -58,17 +65,17 @@ scored as a geocentric direction; its separate SSB-relative check is below.
 | Body | Heliocentric geometric | Geocentric geometric | Geocentric apparent | Geocentric apparent mean |
 | --- | ---: | ---: | ---: | ---: |
 | Sun | — | 0.068 / 0.102 | 0.068 / 0.100 | 0.028 |
-| Moon | 0.068 / 0.103 | 0.181 / 0.252 | 0.181 / 0.239 | 0.090 |
-| Mercury | 0.115 / 0.258 | 0.108 / 0.226 | 0.108 / 0.225 | 0.035 |
+| Moon | 0.068 / 0.102 | 0.055 / 0.102 | 0.055 / 0.102 | 0.022 |
+| Mercury | 0.013 / 0.024 | 0.092 / 0.148 | 0.092 / 0.146 | 0.030 |
 | Venus | 0.028 / 0.047 | 0.183 / 0.368 | 0.183 / 0.364 | 0.039 |
 | Earth (reconstructed) | 0.068 / 0.102 | — | — | — |
 | Earth–Moon barycenter | 0.068 / 0.102 | — | — | — |
 | Mars | 0.032 / 0.056 | 0.115 / 0.209 | 0.115 / 0.205 | 0.026 |
 | Jupiter | 0.141 / 0.201 | 0.155 / 0.239 | 0.156 / 0.239 | 0.048 |
-| Saturn | 0.061 / 0.086 | 0.062 / 0.094 | 0.062 / 0.094 | 0.023 |
-| Uranus | 0.045 / 0.075 | 0.046 / 0.074 | 0.046 / 0.074 | 0.018 |
-| Neptune | 0.043 / 0.057 | 0.044 / 0.056 | 0.043 / 0.056 | 0.018 |
-| Pluto | 0.038 / 0.058 | 0.038 / 0.059 | 0.038 / 0.059 | 0.015 |
+| Saturn | 0.017 / 0.029 | 0.020 / 0.032 | 0.020 / 0.032 | 0.007 |
+| Uranus | 0.013 / 0.022 | 0.013 / 0.023 | 0.013 / 0.023 | 0.005 |
+| Neptune | 0.012 / 0.016 | 0.012 / 0.017 | 0.012 / 0.017 | 0.005 |
+| Pluto | 0.011 / 0.018 | 0.011 / 0.020 | 0.011 / 0.020 | 0.004 |
 
 The heliocentric Moon row describes the direction from the Sun, not the
 accuracy of the Moon's position relative to Earth. The two angles are
@@ -83,17 +90,31 @@ or radial velocity.
 | Body | Heliocentric | Geocentric |
 | --- | ---: | ---: |
 | Sun | — | 0.299 / 0.595 |
-| Moon | 0.299 / 0.594 | 0.014 / 0.049 |
-| Mercury | 0.357 / 1.245 | 0.452 / 1.349 |
+| Moon | 0.299 / 0.594 | 0.004 / 0.012 |
+| Mercury | 0.082 / 0.180 | 0.308 / 0.609 |
 | Venus | 0.093 / 0.279 | 0.310 / 0.578 |
 | Earth (reconstructed) | 0.299 / 0.595 | — |
 | Earth–Moon barycenter | 0.301 / 0.595 | — |
 | Mars | 0.189 / 0.429 | 0.270 / 0.461 |
 | Jupiter | 0.289 / 0.531 | 0.401 / 0.693 |
-| Saturn | 0.193 / 0.385 | 0.273 / 0.430 |
-| Uranus | 0.200 / 0.413 | 0.279 / 0.526 |
-| Neptune | 0.208 / 0.575 | 0.282 / 0.649 |
-| Pluto | 0.199 / 0.467 | 0.276 / 0.557 |
+| Saturn | 0.184 / 0.418 | 0.256 / 0.401 |
+| Uranus | 0.183 / 0.389 | 0.253 / 0.406 |
+| Neptune | 0.184 / 0.396 | 0.254 / 0.397 |
+| Pluto | 0.184 / 0.389 | 0.253 / 0.397 |
+
+The single-file DE442 Moon has no cross-file seam. Across its 14,580 ordinary
+segment boundaries, the maximum position and velocity jumps dropped from
+0.695 m and 0.0684 mm/s to 0.239 m and 0.0170 mm/s.
+
+The four outer-body files all have smaller native SSB-relative segment
+jumps. Saturn's largest sampled heliocentric velocity error nonetheless
+increased from **0.385 to 0.418 mm/s**; its heliocentric P99 and geocentric
+maximum both decreased. The heliocentric result also depends on the
+unchanged Sun vector.
+
+Across the sampled ordinary Mercury segment boundaries, the maximum
+excess heliocentric velocity change fell from **1.607 to 0.173 mm/s** after
+subtracting the change in the original DE442 over the same intervals.
 
 On the same geocentric samples, Venus's geometric maximum fell from **2.710 to
 0.368 mas**, and its maximum velocity-vector error from **2.508 to
@@ -116,14 +137,18 @@ DE442 release recipe and accept other compatible BSP/template pairs.
 
 ## Full-range DE441 download
 
-The full-range archive is named `taiyin-opm2-de441-full-v1.zip`. It is about
-85.3 MiB and expands to 87.98 MiB of OPM2 payload plus manifests and the OPC
-catalog. It contains 51 approximately 600-year shards and 561 OPM2 files for
+Both archive revisions use 51 approximately 600-year shards and 561 OPM2 files for
 the Sun, Moon, Mercury, Venus, Earth-Moon barycenter, Mars, Jupiter, Saturn,
 Uranus, Neptune, and Pluto.
 
-Download it from the project [GitHub Releases](https://github.com/RedSC1/taiyin-ephemeris/releases)
-page. The separate `.zip.sha256` asset verifies the archive itself; the
+| Archive | ZIP | OPM2 payload | Status |
+| --- | ---: | ---: | --- |
+| `taiyin-opm2-de441-full-v1.zip` | 85.3 MiB | 87.98 MiB | Published |
+| `taiyin-opm2-de441-full-v2.zip` | 106.00 MiB | 109.55 MiB | Staged, not published |
+
+Download the published v1 archive from the project
+[GitHub Releases](https://github.com/RedSC1/taiyin-ephemeris/releases) page.
+The separate `.zip.sha256` asset verifies the archive itself; the
 `SHA256SUMS` file inside the archive verifies every extracted file.
 
 ## Archive layout
@@ -145,6 +170,9 @@ taiyin-opm2-de441-full-v1/
         │   └── *.opm2
         └── ...
 ```
+
+The v2 staging archive uses the same layout with `-v2` in the top-level
+directory name.
 
 Point `data_root` at the extracted `opm2` directory. Because its final path
 component is `opm2`, the runtime loads `index.opc` first and falls back to a
@@ -172,7 +200,49 @@ Use a single primary data root when exact route reproducibility matters.
 
 ## Full-range validation against DE441
 
-The release workflow validates each of the 51 shards independently. Every
+### Staged v2: native Cartesian states
+
+The v2 build uses direct fitting and quantization against the original DE441 SPK.
+The shard grids are unchanged from v1. The Moon uses a degree-32 position fit
+and a 3 cm coefficient quantization step, with no post-fit polish.
+Each shared cut is computed once by the generator and written to both
+adjacent file headers; the generation and packaging checks require exact
+equality, not a tolerance.
+The native reader was tested at 40,613,088 interior and near-edge epochs,
+700,802 ordinary segment boundaries, and 550 body-specific file boundaries.
+For the Moon, the comparison baseline in `VALIDATION.json` is the staged v2
+package before the lunar rebuild. For the other bodies, it is the preceding
+full direct-quantization build, not the published v1 archive.
+
+| Body | Interior position P99 (m) | Interior velocity P99 (mm/s) | Maximum velocity jump at a file boundary (mm/s) |
+| --- | ---: | ---: | ---: |
+| Mercury | 32.89 → 2.93 | 0.238 → 0.030 | 0.781 → 0.080 |
+| Saturn | 483.41 → 143.77 | 0.095 → 0.033 | 0.357 → 0.089 |
+| Uranus | 769.30 → 199.54 | 0.103 → 0.028 | 0.260 → 0.083 |
+| Neptune | 1110.52 → 296.14 | 0.100 → 0.030 | 0.597 → 0.159 |
+| Pluto | 1162.97 → 314.16 | 0.094 → 0.030 | 0.454 → 0.133 |
+
+Mercury's stored vector is heliocentric; the other four are relative to
+the solar-system barycenter. These are state-vector errors, not geocentric
+angular errors.
+
+A separate run sampled all 402,567 lunar polynomials at 24 independent
+interior epochs per segment (9,661,608 samples). The geocentric position
+error was 0.171 m at P99 and 0.416 m at the observed maximum; the maximum
+velocity-vector error was 0.0217 mm/s. The maximum lunar jumps were
+0.369 m and 0.0224 mm/s at ordinary segment boundaries, and 0.198 m and
+0.0092 mm/s across files. The largest sampled geocentric angular error
+was 0.237 mas. These are measured reconstruction errors, not bounds.
+
+In a clean extraction, the v2 ZIP and all 619 internal SHA-256 checks
+passed, and the portable index reloaded all 561 descriptors. The strict
+OPM2 route passed all 1,122 checks just inside shard edges and all 550
+exact shared cuts. The v1 headers had 30 sub-millisecond gaps; no gaps or
+overlaps remain in the regenerated v2 headers.
+
+### Published v1: geocentric direction
+
+The original release validated each of the 51 shards independently. Each
 fitted segment is sampled at 512 Chebyshev nodes, and the reconstructed
 geocentric direction is compared with NASA/JPL DE441. The table reports the
 largest per-shard p99 and the largest individual error observed anywhere in the

@@ -20,10 +20,12 @@ OPENBLAS_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1 \
 ```
 
 The reconstruction uses the bundled OPM2 files as **templates**, not as a source
-of residual coefficients. Their segment grids, reference shapes, rotations,
-quantization steps, and source IDs are retained. Ten residual tables are recomputed
-from the BSP; `moon.opm2` is copied unchanged and checked against the recipe's
-SHA-256. This does not build the grid/reference models from scratch. The
+of residual coefficients. Segment grids, frames, source IDs, and the planetary
+reference shapes are retained. All eleven residual tables are recomputed from
+the BSP. The lunar recipe fits 32nd-degree geocentric positions on the existing
+padded grid, recomputes the shared lunar reference coefficients, and directly
+quantizes the residuals at 3 cm without polish. This does not build the
+grid/frame models from scratch. The
 [release manifest](../../data/ephemerides/opm2/major-bodies/de442-full/MANIFEST.json)
 gives the expected hashes. `BUILD.json` records the result for each file.
 Floating-point libraries can affect rounding at exact half-steps, so use the
@@ -59,7 +61,9 @@ If supplied, `bodies` must list the files in the template; `--body` can still
 select a subset to rebuild. `projection_degree` controls the redundant
 projection used before truncation to the residual degree. New coefficients use
 the last template step when the residual degree increases. To refit the Moon
-at its original degree, set `"copy": false` for the lunar entry.
+at its original degree, set `"copy": false` for the lunar entry. To use the
+direct lunar position fit, also specify `"fit_method": "lunar_position_fit"`,
+`residual_degree`, and an absolute `quantization_km` step.
 `original_step_multiplier` in the DE442 recipe is historical metadata: those
 steps are already encoded in the release template and are not multiplied again.
 

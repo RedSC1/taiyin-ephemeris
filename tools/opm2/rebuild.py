@@ -12,6 +12,7 @@ import numpy as np
 
 import codec
 import fit
+import lunar
 import opm2_format as fmt
 from common import (
     BUNDLED, DE442_RECIPE, bundle_files, check_spk, digest, fresh_output, read_recipe,
@@ -19,6 +20,14 @@ from common import (
 
 
 def rebuild(source, target, kernel, recipe, rule):
+    if rule.get("fit_method") == "lunar_position_fit":
+        old = codec.read_opm2(source)
+        degree, step = rule.get("residual_degree"), rule.get("quantization_km")
+        if (old.ephe.frame_id != 1 or old.ephe.time_scale_id != 1 or old.grid.correction_kind != 0
+                or type(degree) is not int or not 1 <= degree <= 128
+                or type(step) not in (int, float) or not np.isfinite(step) or step <= 0):
+            raise ValueError(f"{source}: invalid lunar fitting grid, degree, or quantization")
+        return lunar.rebuild(source, target, kernel, old, degree, step)
     template = fit.Template(source, recipe.get("fit_grid_arithmetic", "fused"),
                             rule.get("reference_padding_degree"))
     old = template.model

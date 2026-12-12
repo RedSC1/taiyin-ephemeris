@@ -74,7 +74,7 @@ geometric placement can differ from longitude-only placement.
 | JPL BSP/SPK | Supply your own kernel. Targets and dates depend on the file. |
 | Built-in semi-analytical model | No external files required. Major-body coverage is roughly astronomical years **−6000 to +10000**, at lower accuracy than the numerical products. Satellite models have separate, narrower coverage. |
 
-The bundled DE442 major-body files total **3.59 MB**. Against the original
+The bundled DE442 major-body files total **4.09 MB**. Against the original
 DE442 kernel, the largest sampled geocentric direction errors were
 **0.368 mas** (geometric) and **0.364 mas** (apparent), both under
 0.0004 arcseconds. These are compression errors, not absolute positional
