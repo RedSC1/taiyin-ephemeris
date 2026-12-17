@@ -26,6 +26,8 @@ namespace {
 const int MAX_LONGITUDE_ITERATIONS = 48;
 const double LONGITUDE_TOLERANCE_RAD = 1.0e-10;
 const double LONGITUDE_NUMERIC_FLOOR_RAD = 1.0e-9;
+const double LONGITUDE_NUMERIC_FLOOR_BRACKET_DAYS = 0.0001 / 86400.0;
+const double LONGITUDE_NUMERIC_FLOOR_PHASE_DAYS = 0.0005 / 86400.0;
 const double MIN_LONGITUDE_RATE_RAD_PER_DAY = 1.0e-8;
 const double STATION_SPEED_TOLERANCE_RAD_PER_DAY = 1.0e-12;
 const double MIN_STATION_ACCELERATION_RAD_PER_DAY2 = 1.0e-12;
@@ -94,6 +96,10 @@ struct SignedAngleRootContext {
     void* user_data;
     double target_rad;
     double residual_sign;
+    double lower_x;
+    double lower_residual;
+    double upper_x;
+    double upper_residual;
     AngleCrossingSample sample;
     Status last_status;
 
@@ -102,6 +108,10 @@ struct SignedAngleRootContext {
           user_data(0),
           target_rad(0.0),
           residual_sign(1.0),
+          lower_x(0.0),
+          lower_residual(0.0),
+          upper_x(0.0),
+          upper_residual(0.0),
           sample(),
           last_status(TAIYIN_STATUS_OK) {}
 };
@@ -357,6 +367,13 @@ bool eval_signed_angle_crossing_root(double x, void* user_data, BracketedRootEva
     out->value = data->residual_sign
         * angular_difference_radians(data->sample.value_rad, data->target_rad);
     out->derivative = data->residual_sign * data->sample.speed_rad_per_day;
+    if (out->value < 0.0) {
+        data->lower_x = x;
+        data->lower_residual = out->value;
+    } else {
+        data->upper_x = x;
+        data->upper_residual = out->value;
+    }
     return true;
 }
 
@@ -741,6 +758,10 @@ Status refine_bounded_angle_crossing(
     root_context.user_data = user_data;
     root_context.target_rad = normalize_radians(target_rad);
     root_context.residual_sign = residual_sign;
+    root_context.lower_x = lower_x;
+    root_context.lower_residual = signed_lower;
+    root_context.upper_x = upper_x;
+    root_context.upper_residual = signed_upper;
 
     const double initial_x = 0.5 * (lower_x + upper_x);
     double root_x = 0.0;
@@ -770,13 +791,25 @@ Status refine_bounded_angle_crossing(
         &iteration_count,
         &evaluation_count);
 
-    if (!solved
-        && !(root_context.last_status == TAIYIN_STATUS_OK
-            && angle_root_reached_numeric_floor(residual, last_evaluated_x, next_x))) {
+    if (!solved) {
         if (root_context.last_status != TAIYIN_STATUS_OK) {
             return normalize_event_status(root_context.last_status);
         }
-        return iteration_count > 0 ? TAIYIN_EVENT_ERROR_NOT_FOUND : TAIYIN_EPHEMERIS_ERROR_EVAL_FAILED;
+        // At the floating-point floor the last sampled endpoint need not be
+        // the better one. Require a tight sign bracket and a residual small
+        // enough to represent at most half a millisecond at the local rate.
+        // Keep the existing absolute allowance for very slow crossings.
+        const bool use_lower = -root_context.lower_residual < root_context.upper_residual;
+        const double best_residual = use_lower
+            ? -root_context.lower_residual : root_context.upper_residual;
+        const double residual_cap = std::max(
+            LONGITUDE_NUMERIC_FLOOR_RAD,
+            std::fabs(residual_speed) * LONGITUDE_NUMERIC_FLOOR_PHASE_DAYS);
+        if (!(root_context.upper_x - root_context.lower_x <= LONGITUDE_NUMERIC_FLOOR_BRACKET_DAYS)
+            || !(best_residual <= residual_cap)) {
+            return iteration_count > 0 ? TAIYIN_EVENT_ERROR_NOT_FOUND : TAIYIN_EPHEMERIS_ERROR_EVAL_FAILED;
+        }
+        last_evaluated_x = use_lower ? root_context.lower_x : root_context.upper_x;
     }
 
     *out_x = last_evaluated_x;
@@ -1183,32 +1216,17 @@ Status eval_angular_separation_sample(
         SplitJulianDate jd_tt;
         if (data->use_ut) {
             jd_ut = jd;
-            const double delta_t = dispatch::eval_delta_t_with_ephemeris_correction(
-                data->context->delta_t_model_id,
-                data->context->ephemeris_family_id,
-                jd_ut,
-                0,
-                0);
+            const double delta_t = native_context_delta_t_seconds(*data->context, jd_ut);
             if (!ut1_to_tt_split_jd(jd_ut, delta_t, &jd_tt)) {
                 return TAIYIN_ERROR_UNSUPPORTED;
             }
         } else {
             jd_tt = jd;
-            double delta_t = dispatch::eval_delta_t_with_ephemeris_correction(
-                data->context->delta_t_model_id,
-                data->context->ephemeris_family_id,
-                jd_tt,
-                0,
-                0);
+            double delta_t = native_context_delta_t_seconds(*data->context, jd_tt);
             if (!tt_to_ut1_split_jd(jd_tt, delta_t, &jd_ut)) {
                 return TAIYIN_ERROR_UNSUPPORTED;
             }
-            delta_t = dispatch::eval_delta_t_with_ephemeris_correction(
-                data->context->delta_t_model_id,
-                data->context->ephemeris_family_id,
-                jd_ut,
-                0,
-                0);
+            delta_t = native_context_delta_t_seconds(*data->context, jd_ut);
             if (!tt_to_ut1_split_jd(jd_tt, delta_t, &jd_ut)) {
                 return TAIYIN_ERROR_UNSUPPORTED;
             }
@@ -2271,12 +2289,7 @@ Status local_transit_context_at_ut(
     if (!context || !out || !split_julian_date_is_finite(jd_ut)) {
         return TAIYIN_ERROR_INVALID_ARGUMENT;
     }
-    const double delta_t = dispatch::eval_delta_t_with_ephemeris_correction(
-        context->delta_t_model_id,
-        context->ephemeris_family_id,
-        jd_ut,
-        0,
-        0);
+    const double delta_t = native_context_delta_t_seconds(*context, jd_ut);
     SplitJulianDate jd_tt;
     if (!ut1_to_tt_split_jd(jd_ut, delta_t, &jd_tt)) {
         set_basic_diagnostic(diagnostic, TAIYIN_ERROR_UNSUPPORTED, TAIYIN_BODY_EARTH, jd_ut);

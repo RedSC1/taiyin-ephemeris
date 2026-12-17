@@ -2,6 +2,7 @@
 #include "internal/earth_orientation.h"
 
 #include "runtime/apparent/major_body_apparent_internal.h"
+#include "runtime/apparent/observed_position_internal.h"
 #include "runtime/core/native_context_checks.h"
 #include "runtime/core/runtime_state_block_adapter.h"
 #include "runtime/core/time_scale_diagnostic.h"
@@ -176,6 +177,51 @@ bool eval_model_sidereal(
             out_sidereal_rate));
 }
 
+}  // namespace
+
+Status compute_true_equator_model_observer_offset(
+    const NativeCalcContext& context,
+    const NativeObserverLocation& location,
+    const SplitJulianDate& jd_ut1,
+    const SplitJulianDate& jd_tt,
+    bool with_acceleration,
+    CartesianState* out
+) noexcept {
+    if (!out || !native_observer_location_is_finite(location)) {
+        return TAIYIN_ERROR_INVALID_ARGUMENT;
+    }
+    const double step_days = context.apparent_options.matrix_derivative_step_days;
+    const ModelTopocentricMatrixData eval_data = {
+        context.model_context.precession_model_id,
+        context.model_context.nutation_model_id,
+        jd_ut1,
+        jd_tt,
+    };
+    Matrix3x3 to_icrf;
+    Matrix3x3 to_icrf_dot;
+    if (!eval_true_equator_topocentric_to_icrf_matrix(jd_tt, &eval_data, &to_icrf)
+        || !matrix_derivative_central(&eval_true_equator_topocentric_to_icrf_matrix, &eval_data, jd_tt, step_days, &to_icrf_dot)) {
+        return TAIYIN_ERROR_UNSUPPORTED;
+    }
+    const Vector3 ecef_au = vector3_scale(
+        geodetic_to_ecef_m(location.longitude_rad, location.latitude_rad, location.height_m),
+        1.0 / TAIYIN_AU_M);
+    *out = CartesianState();
+    out->position_au = matrix3x3_multiply_vector(to_icrf, ecef_au);
+    out->velocity_au_per_day = matrix3x3_multiply_vector(to_icrf_dot, ecef_au);
+    if (with_acceleration) {
+        Matrix3x3 to_icrf_ddot;
+        if (!matrix_second_derivative_central(
+                &eval_true_equator_topocentric_to_icrf_matrix, &eval_data, jd_tt, step_days, &to_icrf_ddot)) {
+            return TAIYIN_ERROR_UNSUPPORTED;
+        }
+        out->acceleration_au_per_day2 = matrix3x3_multiply_vector(to_icrf_ddot, ecef_au);
+    }
+    return TAIYIN_STATUS_OK;
+}
+
+namespace {
+
 Status set_true_equator_model_topocentric_observer(
     NativeCalcContext* context,
     const NativeObserverLocation& location,
@@ -185,29 +231,10 @@ Status set_true_equator_model_topocentric_observer(
     if (!context) {
         return TAIYIN_ERROR_INVALID_ARGUMENT;
     }
-    const double step_days = context->apparent_options.matrix_derivative_step_days;
-    const ModelTopocentricMatrixData eval_data = {
-        context->model_context.precession_model_id,
-        context->model_context.nutation_model_id,
-        jd_ut1,
-        jd_tt,
-    };
-    Matrix3x3 to_icrf;
-    Matrix3x3 to_icrf_dot;
-    Matrix3x3 to_icrf_ddot;
-    if (!eval_true_equator_topocentric_to_icrf_matrix(jd_tt, &eval_data, &to_icrf)
-        || !matrix_derivative_central(&eval_true_equator_topocentric_to_icrf_matrix, &eval_data, jd_tt, step_days, &to_icrf_dot)
-        || !matrix_second_derivative_central(&eval_true_equator_topocentric_to_icrf_matrix, &eval_data, jd_tt, step_days, &to_icrf_ddot)) {
-        return TAIYIN_ERROR_UNSUPPORTED;
-    }
-
-    const Vector3 ecef_au = vector3_scale(
-        geodetic_to_ecef_m(location.longitude_rad, location.latitude_rad, location.height_m),
-        1.0 / TAIYIN_AU_M);
     CartesianState offset;
-    offset.position_au = matrix3x3_multiply_vector(to_icrf, ecef_au);
-    offset.velocity_au_per_day = matrix3x3_multiply_vector(to_icrf_dot, ecef_au);
-    offset.acceleration_au_per_day2 = matrix3x3_multiply_vector(to_icrf_ddot, ecef_au);
+    const Status offset_status = compute_true_equator_model_observer_offset(
+        *context, location, jd_ut1, jd_tt, true, &offset);
+    if (offset_status != TAIYIN_STATUS_OK) return offset_status;
 
     const Status status = native_context_set_topocentric_observer_offset(context, offset);
     if (status == TAIYIN_STATUS_OK) {
@@ -233,18 +260,14 @@ Status resolve_ut_scales(
         && cache.ut1_dispatch_generation == dispatch_generation
         && cache.jd_ut1 == jd_ut
         && cache.delta_t_model_id == context.delta_t_model_id
-        && cache.ephemeris_family_id == context.ephemeris_family_id
+        && cache.ephemeris_family_id == native_context_delta_t_family_id(context)
+        && cache.lunar_tidal_acceleration == context.lunar_tidal_acceleration
         && cache.tdb_model_id == context.model_context.tdb_model_id) {
         *out_jd_tt = cache.ut1_jd_tt;
         *out_jd_tdb = cache.ut1_jd_tdb;
         return TAIYIN_STATUS_OK;
     }
-    const double delta_t_seconds = dispatch::eval_delta_t_with_ephemeris_correction(
-        context.delta_t_model_id,
-        context.ephemeris_family_id,
-        jd_ut,
-        0,
-        0);
+    const double delta_t_seconds = native_context_delta_t_seconds(context, jd_ut);
     SplitJulianDate jd_tt;
     if (!ut1_to_tt_split_jd(jd_ut, delta_t_seconds, &jd_tt)) {
         return TAIYIN_ERROR_UNSUPPORTED;
@@ -263,7 +286,8 @@ Status resolve_ut_scales(
     cache.ut1_dispatch_generation = dispatch_generation;
     cache.jd_ut1 = jd_ut;
     cache.delta_t_model_id = context.delta_t_model_id;
-    cache.ephemeris_family_id = context.ephemeris_family_id;
+    cache.ephemeris_family_id = native_context_delta_t_family_id(context);
+    cache.lunar_tidal_acceleration = context.lunar_tidal_acceleration;
     cache.delta_t_seconds = delta_t_seconds;
     cache.ut1_jd_tt = jd_tt;
     cache.ut1_jd_tdb = jd_tdb;
@@ -621,7 +645,8 @@ Status calc_observed_utc(
             == context->allow_utc_out_of_range_estimate
         && cache.utc_tdb_model_id == context->model_context.tdb_model_id
         && cache.utc_delta_t_model_id == context->delta_t_model_id
-        && cache.utc_ephemeris_family_id == context->ephemeris_family_id
+        && cache.utc_ephemeris_family_id == native_context_delta_t_family_id(*context)
+        && cache.utc_lunar_tidal_acceleration == context->lunar_tidal_acceleration
         && cache.eop_table == eop_table;
     Status cpo_status = TAIYIN_STATUS_OK;
     if (time_cache_hit) {
@@ -636,13 +661,7 @@ Status calc_observed_utc(
                 cache.celestial_pole_offset_dy_rate_rad_per_day);
         }
     } else {
-        TimeScaleOptions options;
-        options.allow_utc_out_of_range_estimate =
-            context->allow_utc_out_of_range_estimate;
-        options.tdb_model_id = context->model_context.tdb_model_id;
-        options.delta_t_model_id = context->delta_t_model_id;
-        options.ephemeris_family_id = context->ephemeris_family_id;
-        options.leap_second_table = builtin_leap_second_table();
+        const TimeScaleOptions options = native_context_time_scale_options(*context);
         if (!make_time_scales_from_utc(
                 datetime_utc,
                 eop_table,
@@ -673,7 +692,8 @@ Status calc_observed_utc(
                 context->allow_utc_out_of_range_estimate;
             cache.utc_tdb_model_id = context->model_context.tdb_model_id;
             cache.utc_delta_t_model_id = context->delta_t_model_id;
-            cache.utc_ephemeris_family_id = context->ephemeris_family_id;
+            cache.utc_ephemeris_family_id = options.ephemeris_family_id;
+            cache.utc_lunar_tidal_acceleration = context->lunar_tidal_acceleration;
             cache.eop_table = eop_table;
             cache.utc_scales = scales;
             cache.utc_diagnostic = time_diagnostic;

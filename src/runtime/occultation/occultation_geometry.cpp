@@ -14,6 +14,8 @@ namespace {
 // existing result contract and keep stored route fixtures reproducible.
 constexpr double kEarthEquatorialRadiusKm = 6378.1366;
 constexpr double kEarthAxisRatio = 0.99664719;
+constexpr double kEarthEquatorialRadiusKm2 =
+    kEarthEquatorialRadiusKm * kEarthEquatorialRadiusKm;
 
 double clamp_unit(double value) noexcept {
     if (value < -1.0) return -1.0;
@@ -82,16 +84,58 @@ double local_q(
 
 GeodeticPoint geodetic_point_from_inertial_xyz(const Vector3& xyz, double gast_rad) noexcept {
     GeodeticPoint out;
-    if (!finite_vec(xyz)) return out;
+    if (!finite_vec(xyz) || !std::isfinite(gast_rad)) return out;
     const double fixed_x = xyz.x * std::cos(gast_rad) + xyz.y * std::sin(gast_rad);
     const double fixed_y = -xyz.x * std::sin(gast_rad) + xyz.y * std::cos(gast_rad);
     const double p = std::hypot(fixed_x, fixed_y);
-    if (!(p > 0.0) || !std::isfinite(p)) return out;
+    if (!std::isfinite(p) || (p == 0.0 && xyz.z == 0.0)) return out;
     out.valid = true;
-    out.longitude_rad = std::atan2(fixed_y, fixed_x);
-    out.latitude_rad = std::atan(
-        xyz.z / (kEarthAxisRatio * kEarthAxisRatio) / p);
+    out.longitude_rad = p == 0.0 ? 0.0 : std::atan2(fixed_y, fixed_x);
+    out.latitude_rad = std::atan2(xyz.z / (kEarthAxisRatio * kEarthAxisRatio), p);
     return out;
+}
+
+struct AxisSphereApproach {
+    Vector3 foot;
+    Vector3 unit_direction;
+    double origin_projection;
+};
+
+bool axis_sphere_approach(
+    const Vector3& moon_llr,
+    const Vector3& target_llr,
+    AxisSphereApproach* out
+) noexcept {
+    if (!finite_vec(moon_llr) || !finite_vec(target_llr)) return false;
+    Vector3 origin = spherical_to_cartesian(moon_llr.x, moon_llr.y, moon_llr.z);
+    const Vector3 target = spherical_to_cartesian(target_llr.x, target_llr.y, target_llr.z);
+    Vector3 direction = vector3_subtract(target, origin);
+    // Scale the ellipsoid to a sphere. In coordinates centered on the
+    // perpendicular foot, the quadratic is s^2 + |foot|^2 = R^2:
+    // no subtraction of two large b^2 and 4ac terms near the limb.
+    origin.z /= kEarthAxisRatio;
+    direction.z /= kEarthAxisRatio;
+    const double length = vector3_norm(direction);
+    if (!(length > 0.0) || !std::isfinite(length)) return false;
+    const Vector3 u = vector3_scale(direction, 1.0 / length);
+    const double projection = vector3_dot(origin, u);
+    const Vector3 foot = {
+        std::fma(-projection, u.x, origin.x),
+        std::fma(-projection, u.y, origin.y),
+        std::fma(-projection, u.z, origin.z),
+    };
+    if (!finite_vec(foot)) return false;
+    *out = {foot, u, projection};
+    return true;
+}
+
+double limb_clearance_km2(const AxisSphereApproach& approach) noexcept {
+    return kEarthEquatorialRadiusKm2 - vector3_dot(approach.foot, approach.foot);
+}
+
+GeodeticPoint geodetic_point_from_scaled_sphere(Vector3 xyz, double gast_rad) noexcept {
+    xyz.z *= kEarthAxisRatio;
+    return geodetic_point_from_inertial_xyz(xyz, gast_rad);
 }
 
 GeodeticPoint nearest_observer_to_axis(
@@ -208,42 +252,40 @@ GeodeticPoint intersect_axis_with_earth(
     const Vector3& target_llr,
     double gast_rad
 ) noexcept {
-    GeodeticPoint out;
-    if (!finite_vec(moon_llr) || !finite_vec(target_llr)
-        || !std::isfinite(gast_rad)) {
-        return out;
-    }
-    const Vector3 origin = spherical_to_cartesian(
-        moon_llr.x, moon_llr.y, moon_llr.z);
-    const Vector3 target = spherical_to_cartesian(
-        target_llr.x, target_llr.y, target_llr.z);
-    const Vector3 direction = vector3_subtract(target, origin);
-    const double inverse_axis_ratio2 = 1.0 / (kEarthAxisRatio * kEarthAxisRatio);
-    const double a = direction.x * direction.x + direction.y * direction.y
-        + direction.z * direction.z * inverse_axis_ratio2;
-    const double b = 2.0 * (origin.x * direction.x + origin.y * direction.y
-        + origin.z * direction.z * inverse_axis_ratio2);
-    const double c = origin.x * origin.x + origin.y * origin.y
-        + origin.z * origin.z * inverse_axis_ratio2
-        - kEarthEquatorialRadiusKm * kEarthEquatorialRadiusKm;
-    if (!(a > 0.0) || !std::isfinite(a) || !std::isfinite(b)
-        || !std::isfinite(c)) {
-        return out;
-    }
-    const double discriminant = b * b - 4.0 * a * c;
-    if (!(discriminant >= 0.0) || !std::isfinite(discriminant)) return out;
-    const double root = std::sqrt(discriminant);
-    const double t0 = (-b - root) / (2.0 * a);
-    const double t1 = (-b + root) / (2.0 * a);
-    const double parameter = std::fabs(t0) <= std::fabs(t1) ? t0 : t1;
-    return geodetic_point_from_inertial_xyz(
-        vector3_add(origin, vector3_scale(direction, parameter)), gast_rad);
+    AxisSphereApproach approach;
+    if (!axis_sphere_approach(moon_llr, target_llr, &approach)) return GeodeticPoint();
+    const double clearance = limb_clearance_km2(approach);
+    if (!(clearance >= 0.0)) return GeodeticPoint();
+    // The intersection on the same side of the foot as the Moon is nearer.
+    const double s = (approach.origin_projection > 0.0 ? 1.0 : -1.0) * std::sqrt(clearance);
+    return geodetic_point_from_scaled_sphere(
+        vector3_add(approach.foot, vector3_scale(approach.unit_direction, s)), gast_rad);
 }
 
 GeodeticPoint intersect_axis_with_earth(const AxisState& state) noexcept {
     if (!std::isfinite(state.gast_rad)) return GeodeticPoint();
     return intersect_axis_with_earth(
         state.moon_llr, state.target_llr, state.gast_rad);
+}
+
+double axis_earth_clearance_km2(
+    const Vector3& moon_llr,
+    const Vector3& target_llr
+) noexcept {
+    AxisSphereApproach approach;
+    if (!axis_sphere_approach(moon_llr, target_llr, &approach)) return NAN;
+    return limb_clearance_km2(approach);
+}
+
+GeodeticPoint axis_earth_tangent_point(const AxisState& state) noexcept {
+    AxisSphereApproach approach;
+    if (!axis_sphere_approach(state.moon_llr, state.target_llr, &approach)) {
+        return GeodeticPoint();
+    }
+    // At tangency the perpendicular foot is the double root. Geodetic
+    // latitude/longitude here depend only on its direction, so the tiny
+    // residual radial error from the time bracket does not affect them.
+    return geodetic_point_from_scaled_sphere(approach.foot, state.gast_rad);
 }
 
 GeodeticPoint find_nearest_observer(const AxisState& state) noexcept {

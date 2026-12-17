@@ -152,6 +152,12 @@ bool ephemeris_descriptor_may_cover(
     const EphemerisBlockQuery& query
 ) noexcept;
 
+bool ephemeris_coverage_is_valid(EphemerisBlockFormat format, double start, double end) noexcept;
+bool ephemeris_descriptor_covers_jd(
+    const EphemerisBlockDescriptor& descriptor,
+    const SplitJulianDate& jd
+) noexcept;
+
 bool ephemeris_descriptor_matches_method(
     const EphemerisBlockDescriptor& descriptor,
     const EphemerisBlockQuery& query,

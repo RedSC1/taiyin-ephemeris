@@ -972,6 +972,15 @@ double extrapolate_delta_t_rate_seconds_per_year(double year_decimal) noexcept {
     return 64.0 * (year_decimal - 1820.0) / 10000.0;
 }
 
+double delta_t_hermite(double t, double p0, double p1, double m0, double m1) noexcept {
+    const double t2 = t * t;
+    const double t3 = t2 * t;
+    return (2.0 * t3 - 3.0 * t2 + 1.0) * p0
+        + (t3 - 2.0 * t2 + t) * m0
+        + (-2.0 * t3 + 3.0 * t2) * p1
+        + (t3 - t2) * m1;
+}
+
 double early_join_delta_t_seconds(double year_decimal) noexcept {
     // The long-term parabola and the first S15 segment differ by 253.272 s at
     // -720.  Confine the continuity repair to the preceding century and match
@@ -980,16 +989,31 @@ double early_join_delta_t_seconds(double year_decimal) noexcept {
     const double x1 = -720.0;
     const double span = x1 - x0;
     const double t = (year_decimal - x0) / span;
-    const double t2 = t * t;
-    const double t3 = t2 * t;
     const double p0 = extrapolate_delta_t_seconds(x0);
     const double p1 = eval_s15_delta_t_seconds(x1);
     const double m0 = extrapolate_delta_t_rate_seconds_per_year(x0) * span;
     const double m1 = eval_s15_delta_t_rate_seconds_per_year(x1) * span;
-    return (2.0 * t3 - 3.0 * t2 + 1.0) * p0
-        + (t3 - 2.0 * t2 + t) * m0
-        + (-2.0 * t3 + 3.0 * t2) * p1
-        + (t3 - t2) * m1;
+    return delta_t_hermite(t, p0, p1, m0, m1);
+}
+
+// Source conventions: Morrison & Stephenson 2004 long-term extrapolation and
+// Morrison et al. Addendum 2020, table S5 (the existing kDeltaTS15Spline).
+constexpr double kParabolaTidalAcceleration = -26.0;
+constexpr double kHistoricalSplineTidalAcceleration = -25.82;
+constexpr double kTidalReferenceYear = 1955.5;
+
+double lunar_tidal_coefficient(double acceleration, double baseline_acceleration) noexcept {
+    return -0.91072 * (acceleration - baseline_acceleration);
+}
+
+double lunar_tidal_delta_t_correction(double year, double acceleration, double baseline_acceleration) noexcept {
+    const double u = (year - kTidalReferenceYear) / 100.0;
+    return lunar_tidal_coefficient(acceleration, baseline_acceleration) * u * u;
+}
+
+double lunar_tidal_delta_t_correction_rate(double year, double acceleration, double baseline_acceleration) noexcept {
+    const double u = (year - kTidalReferenceYear) / 100.0;
+    return lunar_tidal_coefficient(acceleration, baseline_acceleration) * 2.0 * u / 100.0;
 }
 
 double full_tdb_minus_tt_seconds_from_millennia(
@@ -1582,6 +1606,63 @@ double estimated_delta_t_seconds_for_decimal_year(double year_decimal) noexcept 
     return v - dv;
 }
 
+double estimated_delta_t_de441_seconds_for_decimal_year(double year) noexcept {
+    return estimated_delta_t_seconds_for_tidal_acceleration(year, internal::kDe441LunarTidalAcceleration);
+}
+
+double estimated_delta_t_seconds_for_tidal_acceleration(double year, double acceleration) noexcept {
+    if (!std::isfinite(acceleration)) {
+        return std::numeric_limits<double>::quiet_NaN();
+    }
+    const internal::AnnualDeltaT& first_annual = internal::kAnnualDeltaT[0];
+    if (!std::isfinite(year) || year >= first_annual.year) {
+        return estimated_delta_t_seconds_for_decimal_year(year);
+    }
+
+    constexpr double kEarlyJoinStart = -820.0;
+    const double early_join_end = internal::kDeltaTS15Spline[0].x0;
+    if (year < kEarlyJoinStart) {
+        return extrapolate_delta_t_seconds(year)
+            + lunar_tidal_delta_t_correction(year, acceleration, kParabolaTidalAcceleration);
+    }
+    if (year < early_join_end) {
+        const double span = early_join_end - kEarlyJoinStart;
+        return delta_t_hermite((year - kEarlyJoinStart) / span,
+            extrapolate_delta_t_seconds(kEarlyJoinStart)
+                + lunar_tidal_delta_t_correction(kEarlyJoinStart, acceleration, kParabolaTidalAcceleration),
+            eval_s15_delta_t_seconds(early_join_end)
+                + lunar_tidal_delta_t_correction(early_join_end, acceleration, kHistoricalSplineTidalAcceleration),
+            (extrapolate_delta_t_rate_seconds_per_year(kEarlyJoinStart)
+                + lunar_tidal_delta_t_correction_rate(kEarlyJoinStart, acceleration, kParabolaTidalAcceleration)) * span,
+            (eval_s15_delta_t_rate_seconds_per_year(early_join_end)
+                + lunar_tidal_delta_t_correction_rate(early_join_end, acceleration, kHistoricalSplineTidalAcceleration)) * span);
+    }
+
+    const auto& penultimate = internal::kDeltaTS15Spline[internal::kDeltaTS15SplineCount - 2];
+    const double last_knot = penultimate.x1;
+    if (year < last_knot) {
+        return eval_s15_delta_t_seconds(year)
+            + lunar_tidal_delta_t_correction(year, acceleration, kHistoricalSplineTidalAcceleration);
+    }
+
+    // Use the left limits at 1950 so rounding of the published coefficients
+    // does not introduce a step where the bridge starts. Keep the existing
+    // annual value and right tangent at 1953.
+    const internal::AnnualDeltaT& second_annual = internal::kAnnualDeltaT[1];
+    const double span = first_annual.year - last_knot;
+    const double annual_rate = (second_annual.delta_t_seconds - first_annual.delta_t_seconds)
+        / (second_annual.year - first_annual.year);
+    return delta_t_hermite((year - last_knot) / span,
+        cubic_polynomial_interpolate(penultimate.a0, penultimate.a1,
+            penultimate.a2, penultimate.a3, 1.0)
+            + lunar_tidal_delta_t_correction(last_knot, acceleration, kHistoricalSplineTidalAcceleration),
+        first_annual.delta_t_seconds,
+        ((3.0 * penultimate.a3 + 2.0 * penultimate.a2 + penultimate.a1)
+                / (penultimate.x1 - penultimate.x0)
+            + lunar_tidal_delta_t_correction_rate(last_knot, acceleration, kHistoricalSplineTidalAcceleration)) * span,
+        annual_rate * span);
+}
+
 double estimated_delta_t_seconds_from_ut1_jd(double jd_ut1) noexcept {
     return estimated_delta_t_seconds_for_decimal_year(decimal_year_from_jd(jd_ut1));
 }
@@ -2022,6 +2103,7 @@ TimeScaleOptions default_time_scale_options() noexcept {
         dispatch::DELTA_T_ESTIMATED_DEFAULT,
         dispatch::EPHEMERIS_FAMILY_UNKNOWN,
         builtin_leap_second_table(),
+        LunarTidalAcceleration(),
     };
     return options;
 }
@@ -2129,7 +2211,8 @@ bool make_time_scales_from_utc(
         active_options.ephemeris_family_id,
         jd_ut1,
         0,
-        0);
+        0,
+        active_options.lunar_tidal_acceleration);
     SplitJulianDate jd_tt = {};
     SplitJulianDate jd_tdb = {};
     if (!ut1_to_tt_split_jd(jd_ut1, delta_t_seconds, &jd_tt)

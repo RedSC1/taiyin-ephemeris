@@ -323,6 +323,7 @@ NativeTimeScaleCache::NativeTimeScaleCache() noexcept
       jd_ut1(),
       delta_t_model_id(0),
       ephemeris_family_id(0),
+      lunar_tidal_acceleration(),
       delta_t_seconds(0.0),
       ut1_jd_tt(),
       ut1_jd_tdb(),
@@ -333,6 +334,7 @@ NativeTimeScaleCache::NativeTimeScaleCache() noexcept
       utc_tdb_model_id(0),
       utc_delta_t_model_id(0),
       utc_ephemeris_family_id(0),
+      utc_lunar_tidal_acceleration(),
       eop_table(0),
       utc_scales(),
       utc_diagnostic(),
@@ -365,6 +367,7 @@ NativeTimeScaleCache& NativeTimeScaleCache::operator=(
     jd_ut1 = other.jd_ut1;
     delta_t_model_id = other.delta_t_model_id;
     ephemeris_family_id = other.ephemeris_family_id;
+    lunar_tidal_acceleration = other.lunar_tidal_acceleration;
     delta_t_seconds = other.delta_t_seconds;
     ut1_jd_tt = other.ut1_jd_tt;
     ut1_jd_tdb = other.ut1_jd_tdb;
@@ -375,6 +378,7 @@ NativeTimeScaleCache& NativeTimeScaleCache::operator=(
     utc_tdb_model_id = other.utc_tdb_model_id;
     utc_delta_t_model_id = other.utc_delta_t_model_id;
     utc_ephemeris_family_id = other.utc_ephemeris_family_id;
+    utc_lunar_tidal_acceleration = other.utc_lunar_tidal_acceleration;
     eop_table = other.eop_table;
     utc_scales = other.utc_scales;
     utc_diagnostic = other.utc_diagnostic;
@@ -440,6 +444,7 @@ NativeCalcContext::NativeCalcContext() noexcept
       allow_utc_out_of_range_estimate(false),
       delta_t_model_id(dispatch::DELTA_T_ESTIMATED_DEFAULT),
       ephemeris_family_id(dispatch::EPHEMERIS_FAMILY_UNKNOWN),
+      lunar_tidal_acceleration(),
       observer_id(TAIYIN_BODY_EARTH),
       center_id(TAIYIN_BODY_SUN),
       topocentric_observer_model(TAIYIN_NATIVE_TOPOCENTRIC_OBSERVER_NONE),
@@ -783,6 +788,58 @@ Status native_context_set_delta_t_model(
     context->delta_t_model_id = delta_t_model_id;
     context->ephemeris_family_id = ephemeris_family_id;
     return TAIYIN_STATUS_OK;
+}
+
+Status native_context_set_lunar_tidal_acceleration(
+    NativeCalcContext* context,
+    const LunarTidalAcceleration& acceleration
+) noexcept {
+    if (!context) return TAIYIN_ERROR_INVALID_ARGUMENT;
+    switch (acceleration.mode) {
+    case LunarTidalAccelerationMode::FromEphemerisFamily:
+    case LunarTidalAccelerationMode::Unadjusted:
+        context->lunar_tidal_acceleration = LunarTidalAcceleration(acceleration.mode);
+        return TAIYIN_STATUS_OK;
+    case LunarTidalAccelerationMode::Explicit:
+        if (std::isfinite(acceleration.arcsec_per_century2)) {
+            context->lunar_tidal_acceleration = acceleration;
+            return TAIYIN_STATUS_OK;
+        }
+        break;
+    }
+    return TAIYIN_ERROR_INVALID_ARGUMENT;
+}
+
+Status native_context_set_lunar_tidal_acceleration_model(
+    NativeCalcContext* context,
+    int model_id
+) noexcept {
+    double value = 0.0;
+    if (!context || !dispatch::find_lunar_tidal_acceleration(model_id, &value)) {
+        return TAIYIN_ERROR_INVALID_ARGUMENT;
+    }
+    return native_context_set_lunar_tidal_acceleration(
+        context, LunarTidalAcceleration(LunarTidalAccelerationMode::Explicit, value));
+}
+
+double native_context_delta_t_seconds(
+    const NativeCalcContext& context,
+    const SplitJulianDate& jd_ut1
+) noexcept {
+    return dispatch::eval_delta_t_with_ephemeris_correction(
+        context.delta_t_model_id, native_context_delta_t_family_id(context), jd_ut1,
+        nullptr, nullptr, context.lunar_tidal_acceleration);
+}
+
+TimeScaleOptions native_context_time_scale_options(const NativeCalcContext& context) noexcept {
+    return {
+        context.allow_utc_out_of_range_estimate,
+        context.model_context.tdb_model_id,
+        context.delta_t_model_id,
+        native_context_delta_t_family_id(context),
+        builtin_leap_second_table(),
+        context.lunar_tidal_acceleration,
+    };
 }
 
 Status native_context_set_tdb_model(NativeCalcContext* context, int tdb_model_id) noexcept {

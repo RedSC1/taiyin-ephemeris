@@ -1,25 +1,32 @@
 #include "taiyin/runtime/eclipse_search.h"
 
 #include "runtime/eclipse/eclipse_time.h"
+#include "runtime/eclipse/eclipse_track_eligibility.h"
 #include "runtime/eclipse/eclipse_radius_model.h"
+#include "runtime/eclipse/local_solar_contact_windows.h"
+#include "runtime/eclipse/local_solar_peak_trial.h"
 #include "runtime/eclipse/solar_apparent_snapshot.h"
 #include "runtime/eclipse/solar_route_geometry.h"
 #include "runtime/apparent/fast_apparent.h"
+#include "runtime/apparent/observed_position_internal.h"
 
 #include "taiyin/angle.h"
 #include "taiyin/body_id.h"
 #include "taiyin/dispatch.h"
 #include "taiyin/earth_rotation.h"
 #include "taiyin/geodetic_constants.h"
+#include "taiyin/lunar_limb_tll1.h"
 #include "taiyin/observer.h"
 #include "runtime/core/native_context_checks.h"
 #include "taiyin/runtime/native_position.h"
 #include "taiyin/runtime/lunar_limb.h"
 #include "taiyin/runtime/runtime.h"
 #include "taiyin/runtime/solar_visibility.h"
+#include "taiyin/runtime/source_switch_tracker.h"
 #include "taiyin/time.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -27,6 +34,21 @@
 
 namespace taiyin {
 namespace runtime {
+
+bool LocalSolarPeakTrack::at_fraction(double x, double moon[3], double sun[3]) const noexcept {
+    if (!ready || !(std::fabs(x) <= 1.0)) return false;
+    for (std::size_t axis = 0; axis < coefficients.size(); ++axis) {
+        const auto& c = coefficients[axis];
+        double b1 = 0.0, b2 = 0.0;
+        for (std::size_t j = nodes - 1; j > 0; --j) {
+            const double b = 2.0 * x * b1 - b2 + c[j];
+            b2 = b1;
+            b1 = b;
+        }
+        (axis < 3 ? moon : sun)[axis % 3] = x * b1 - b2 + c[0];
+    }
+    return true;
+}
 
 Status compute_solar_besselian_polynomial_tt_with_corrections(
     const NativeCalcContext* context,
@@ -324,8 +346,19 @@ bool context_observer_true_equator_km(
 // Public API
 // ===========================================================================
 double angular_separation_rad(const double a[3], const double b[3]) noexcept {
-    const double cos_sep = clamp_unit(dot3(a, b) / (norm3(a) * norm3(b)));
-    return std::acos(cos_sep);
+    // acos loses resolution when the two rays nearly coincide. The cross
+    // product retains the small transverse component at interior contacts.
+    const double cross[3] = {
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    };
+    const double sin_scaled = norm3(cross);
+    const double cos_scaled = dot3(a, b);
+    if (sin_scaled == 0.0 && cos_scaled == 0.0) {
+        return std::numeric_limits<double>::quiet_NaN(); // Undefined for a zero ray.
+    }
+    return std::atan2(sin_scaled, cos_scaled);
 }
 
 Status eval_local_topocentric_geometry_from_vectors(
@@ -432,11 +465,134 @@ Status eval_local_topocentric_geometry(
         out_sun_altitude_deg, out_sun_azimuth_deg, diagnostic);
 }
 
+Status eval_local_station_vectors_km(
+    const NativeCalcContext* context,
+    SplitJulianDate jd_tt,
+    uint64_t flags,
+    double longitude_rad,
+    double latitude_rad,
+    double height_m,
+    double moon_km[3],
+    double sun_km[3],
+    double* out_gast,
+    EphemerisEvalDiagnostic* diagnostic
+) noexcept {
+    SplitJulianDate jd_ut;
+    const Status time_status = eclipse_tt_to_ut(*context, jd_tt, &jd_ut, nullptr, diagnostic);
+    if (time_status != TAIYIN_STATUS_OK) return time_status;
+    NativeObserverLocation location;
+    location.longitude_rad = longitude_rad;
+    location.latitude_rad = latitude_rad;
+    location.height_m = height_m;
+    CartesianState offset;
+    const Status offset_status = compute_true_equator_model_observer_offset(
+        *context, location, jd_ut, jd_tt, false, &offset);
+    if (offset_status != TAIYIN_STATUS_OK) return offset_status;
+    if (out_gast && !context_gast_rad(context, jd_ut, jd_tt, out_gast)) {
+        return TAIYIN_ERROR_UNSUPPORTED;
+    }
+
+    SplitJulianDate jd_tdb;
+    const double tdb_minus_tt = dispatch::eval_tdb(context->model_context.tdb_model_id, jd_tt, nullptr);
+    if (!add_seconds_to_split_jd(jd_tt, tdb_minus_tt, &jd_tdb)) {
+        return TAIYIN_ERROR_INVALID_ARGUMENT;
+    }
+    FastApparentOptions options;
+    options.true_position = (flags & TAIYIN_ECLIPSE_TRUEPOS) != 0;
+    options.observer_offset = &offset;
+    FastApparentBody2State pair;
+    const Status status = eval_fast_apparent_body_2_tdb(
+        context, jd_tdb, jd_tt, TAIYIN_BODY_MOON, TAIYIN_BODY_SUN,
+        options, &pair, diagnostic);
+    if (status != TAIYIN_STATUS_OK) return status;
+    const Vector3 moon = vector3_scale(pair.body_0.position_au, kAuKm);
+    const Vector3 sun = vector3_scale(pair.body_1.position_au, kAuKm);
+    moon_km[0] = moon.x;
+    moon_km[1] = moon.y;
+    moon_km[2] = moon.z;
+    sun_km[0] = sun.x;
+    sun_km[1] = sun.y;
+    sun_km[2] = sun.z;
+    return TAIYIN_STATUS_OK;
+}
+
+Status eval_local_station_geometry(
+    const NativeCalcContext* context,
+    SplitJulianDate jd_tt,
+    uint64_t flags,
+    double longitude_rad,
+    double latitude_rad,
+    double height_m,
+    double* out_separation_deg,
+    double* out_sun_radius_deg,
+    double* out_moon_radius_deg,
+    double* out_sun_altitude_deg,
+    double* out_sun_azimuth_deg,
+    EphemerisEvalDiagnostic* diagnostic
+) noexcept {
+    double moon_km[3] = {};
+    double sun_km[3] = {};
+    double gast = 0.0;
+    const Status status = eval_local_station_vectors_km(
+        context, jd_tt, flags, longitude_rad, latitude_rad, height_m, moon_km, sun_km, &gast, diagnostic);
+    if (status != TAIYIN_STATUS_OK) return status;
+
+    *out_separation_deg = angular_separation_rad(sun_km, moon_km) * 180.0 / TAIYIN_PI;
+    *out_sun_radius_deg = std::atan2(kSunRadiusKm, norm3(sun_km)) * 180.0 / TAIYIN_PI;
+    *out_moon_radius_deg = std::atan2(
+        eclipse_moon_radius_km(context->eclipse_moon_radius_model_id), norm3(moon_km)) * 180.0 / TAIYIN_PI;
+    const Vector3 sun_au = {sun_km[0] / kAuKm, sun_km[1] / kAuKm, sun_km[2] / kAuKm};
+    const HorizontalCoordinates horizontal = topocentric_position_to_horizontal(
+        sun_au, gast + longitude_rad, latitude_rad);
+    *out_sun_altitude_deg = horizontal.altitude_rad * 180.0 / TAIYIN_PI;
+    *out_sun_azimuth_deg = horizontal.azimuth_rad * 180.0 / TAIYIN_PI;
+    return TAIYIN_STATUS_OK;
+}
+
+bool fit_local_solar_peak_track(
+    const NativeCalcContext* context, SplitJulianDate center, uint64_t flags,
+    double longitude_rad, double latitude_rad, double height_m, LocalSolarPeakTrack* out
+) noexcept {
+    out->ready = false;
+    constexpr auto nodes = LocalSolarPeakTrack::nodes;
+    struct Basis {
+        double times[nodes];
+        double weights[nodes][nodes];
+        Basis() noexcept {
+            const double theta = TAIYIN_PI / nodes;
+            for (std::size_t k = 0; k < nodes; ++k) {
+                times[k] = std::cos(theta * (k + 0.5));
+                for (std::size_t j = 0; j < nodes; ++j) {
+                    weights[j][k] = std::cos(theta * j * (k + 0.5));
+                }
+            }
+        }
+    };
+    static const Basis basis;
+    double samples[nodes][6];
+    for (std::size_t k = 0; k < nodes; ++k) {
+        const auto tt = center + LocalSolarPeakTrack::half_days * basis.times[k];
+        if (eval_local_station_vectors_km(context, tt, flags, longitude_rad, latitude_rad,
+                height_m, samples[k], samples[k] + 3, nullptr, nullptr) != TAIYIN_STATUS_OK) {
+            return false;
+        }
+    }
+    out->center = center;
+    for (std::size_t axis = 0; axis < out->coefficients.size(); ++axis) {
+        for (std::size_t j = 0; j < nodes; ++j) {
+            double sum = 0.0;
+            for (std::size_t k = 0; k < nodes; ++k) sum += samples[k][axis] * basis.weights[j][k];
+            out->coefficients[axis][j] = sum * (j == 0 ? 1.0 : 2.0) / nodes;
+        }
+    }
+    out->ready = true;
+    return true;
+}
+
 Status eval_local_topocentric_separation_radii(
     const NativeCalcContext* context,
     SplitJulianDate jd_tt,
     uint64_t flags,
-    FastApparentCorrectionSeries* corrections,
     double longitude_rad,
     double latitude_rad,
     double height_m,
@@ -444,51 +600,22 @@ Status eval_local_topocentric_separation_radii(
     double* out_separation_deg,
     double* out_sun_radius_deg,
     double* out_moon_radius_deg,
-    EphemerisEvalDiagnostic* diagnostic
+    EphemerisEvalDiagnostic* diagnostic,
+    const LocalSolarPeakTrack* peak_track = nullptr
 ) noexcept {
     if (!context || !out_separation_deg || !out_sun_radius_deg || !out_moon_radius_deg) {
         return TAIYIN_ERROR_INVALID_ARGUMENT;
     }
 
-    double moon_km[3] = {};
-    double sun_km[3] = {};
+    double topo_moon[3] = {};
+    double topo_sun[3] = {};
     const bool use_lunar_limb = (flags & TAIYIN_ECLIPSE_LUNAR_LIMB_CORRECTION) != 0u;
-    Status st = eval_solar_equatorial_vectors_km(
-        context,
-        jd_tt,
-        flags,
-        corrections,
-        moon_km,
-        sun_km,
-        diagnostic);
-    if (st != TAIYIN_STATUS_OK) return st;
-
-    SplitJulianDate jd_ut;
-    Status time_status = eclipse_tt_to_ut(*context, jd_tt, &jd_ut, nullptr, diagnostic);
-    if (time_status != TAIYIN_STATUS_OK) return time_status;
-    double observer_km[3] = {};
-    if (!context_observer_true_equator_km(
-            context,
-            jd_ut,
-            jd_tt,
-            longitude_rad,
-            latitude_rad,
-            height_m,
-            observer_km,
-            nullptr)) {
-        return TAIYIN_ERROR_UNSUPPORTED;
+    if (!peak_track || !peak_track->at(jd_tt, topo_moon, topo_sun)) {
+        const Status st = eval_local_station_vectors_km(
+            context, jd_tt, flags, longitude_rad, latitude_rad, height_m,
+            topo_moon, topo_sun, nullptr, diagnostic);
+        if (st != TAIYIN_STATUS_OK) return st;
     }
-
-    double topo_sun[3] = {
-        sun_km[0] - observer_km[0],
-        sun_km[1] - observer_km[1],
-        sun_km[2] - observer_km[2]
-    };
-    double topo_moon[3] = {
-        moon_km[0] - observer_km[0],
-        moon_km[1] - observer_km[1],
-        moon_km[2] - observer_km[2]
-    };
     const double sun_dist_km = norm3(topo_sun);
     const double moon_dist_km = norm3(topo_moon);
     double moon_radius = eclipse_moon_radius_km(context->eclipse_moon_radius_model_id);
@@ -496,7 +623,7 @@ Status eval_local_topocentric_separation_radii(
     const double sun_radius_deg = std::atan2(kSunRadiusKm, sun_dist_km) * 180.0 / TAIYIN_PI;
     if (use_lunar_limb) {
         const bool away_from_sun = inner_contact && smooth_moon_radius_deg < sun_radius_deg;
-        st = eval_directional_moon_radius_km(
+        const Status st = eval_directional_moon_radius_km(
             context,
             jd_tt,
             (flags & TAIYIN_ECLIPSE_TRUEPOS) != 0u,
@@ -641,35 +768,35 @@ Status eval_local_topocentric_xy(
     double* out_sun_dec_rad,
     double* out_moon_ra_rad,
     double* out_moon_dec_rad,
-    EphemerisEvalDiagnostic* diagnostic
+    EphemerisEvalDiagnostic* diagnostic,
+    bool exact_station = false
 ) noexcept {
-    double moon_km[3] = {};
-    double sun_km[3] = {};
-    Status st = eval_solar_equatorial_vectors_km(
-        context, jd_tt, flags, corrections, moon_km, sun_km, diagnostic);
-    if (st != TAIYIN_STATUS_OK) return st;
-
-    SplitJulianDate jd_ut;
-    Status time_status = eclipse_tt_to_ut(*context, jd_tt, &jd_ut, nullptr, diagnostic);
-    if (time_status != TAIYIN_STATUS_OK) return time_status;
+    double topo_sun[3] = {};
+    double topo_moon[3] = {};
     double sidereal_rad = 0.0;
-    double observer_km[3] = {};
-    if (!context_observer_true_equator_km(
-            context, jd_ut, jd_tt, longitude_rad, latitude_rad, height_m,
-            observer_km, &sidereal_rad)) {
-        return TAIYIN_ERROR_UNSUPPORTED;
+    if (exact_station) {
+        const Status status = eval_local_station_vectors_km(
+            context, jd_tt, flags, longitude_rad, latitude_rad, height_m,
+            topo_moon, topo_sun, &sidereal_rad, diagnostic);
+        if (status != TAIYIN_STATUS_OK) return status;
+    } else {
+        const Status status = eval_solar_equatorial_vectors_km(
+            context, jd_tt, flags, corrections, topo_moon, topo_sun, diagnostic);
+        if (status != TAIYIN_STATUS_OK) return status;
+        SplitJulianDate jd_ut;
+        const Status time_status = eclipse_tt_to_ut(*context, jd_tt, &jd_ut, nullptr, diagnostic);
+        if (time_status != TAIYIN_STATUS_OK) return time_status;
+        double observer_km[3] = {};
+        if (!context_observer_true_equator_km(
+                context, jd_ut, jd_tt, longitude_rad, latitude_rad, height_m,
+                observer_km, &sidereal_rad)) {
+            return TAIYIN_ERROR_UNSUPPORTED;
+        }
+        for (int i = 0; i < 3; ++i) {
+            topo_sun[i] -= observer_km[i];
+            topo_moon[i] -= observer_km[i];
+        }
     }
-
-    double topo_sun[3] = {
-        sun_km[0] - observer_km[0],
-        sun_km[1] - observer_km[1],
-        sun_km[2] - observer_km[2]
-    };
-    double topo_moon[3] = {
-        moon_km[0] - observer_km[0],
-        moon_km[1] - observer_km[1],
-        moon_km[2] - observer_km[2]
-    };
     const double sun_dist_km = norm3(topo_sun);
     const double moon_dist_km = norm3(topo_moon);
     const double moon_radius = eclipse_moon_radius_km(context->eclipse_moon_radius_model_id);
@@ -726,21 +853,21 @@ Status eval_local_xy_state(
         &alt, &az, &sra, &sdec, &mra, &mdec, diagnostic);
 }
 
-Status eval_local_magnitude_from_xy(
+Status eval_local_station_magnitude(
     const NativeCalcContext* context,
     SplitJulianDate jd_tt,
     uint64_t flags,
     double longitude_rad,
     double latitude_rad,
     double height_m,
-    FastApparentCorrectionSeries* corrections,
     double* out_magnitude,
-    EphemerisEvalDiagnostic* diagnostic
+    EphemerisEvalDiagnostic* diagnostic,
+    const LocalSolarPeakTrack* peak_track
 ) noexcept {
     double separation, sr, mr;
     const Status st = eval_local_topocentric_separation_radii(
-        context, jd_tt, flags, corrections, longitude_rad, latitude_rad, height_m,
-        false, &separation, &sr, &mr, diagnostic);
+        context, jd_tt, flags, longitude_rad, latitude_rad, height_m,
+        false, &separation, &sr, &mr, diagnostic, peak_track);
     if (st != TAIYIN_STATUS_OK) return st;
     *out_magnitude = local_disc_overlap_magnitude(separation, sr, mr);
     return TAIYIN_STATUS_OK;
@@ -753,10 +880,10 @@ Status refine_local_magnitude_maximum(
     double longitude_rad,
     double latitude_rad,
     double height_m,
-    FastApparentCorrectionSeries* corrections,
     double initial_step_days,
     int iterations,
-    EphemerisEvalDiagnostic* diagnostic
+    EphemerisEvalDiagnostic* diagnostic,
+    const LocalSolarPeakTrack* peak_track
 ) noexcept {
     if (!jd_tt || !split_julian_date_is_finite(*jd_tt)) return TAIYIN_ERROR_INVALID_ARGUMENT;
     SplitJulianDate t = *jd_tt;
@@ -765,14 +892,14 @@ Status refine_local_magnitude_maximum(
     if (iterations <= 0) iterations = 8;
     for (int i = 0; i < iterations; ++i) {
         double fm, f0, fp;
-        Status st = eval_local_magnitude_from_xy(
-            context, t - step, flags, longitude_rad, latitude_rad, height_m, corrections, &fm, diagnostic);
+        Status st = eval_local_station_magnitude(
+            context, t - step, flags, longitude_rad, latitude_rad, height_m, &fm, diagnostic, peak_track);
         if (st != TAIYIN_STATUS_OK) return st;
-        st = eval_local_magnitude_from_xy(
-            context, t, flags, longitude_rad, latitude_rad, height_m, corrections, &f0, diagnostic);
+        st = eval_local_station_magnitude(
+            context, t, flags, longitude_rad, latitude_rad, height_m, &f0, diagnostic, peak_track);
         if (st != TAIYIN_STATUS_OK) return st;
-        st = eval_local_magnitude_from_xy(
-            context, t + step, flags, longitude_rad, latitude_rad, height_m, corrections, &fp, diagnostic);
+        st = eval_local_station_magnitude(
+            context, t + step, flags, longitude_rad, latitude_rad, height_m, &fp, diagnostic, peak_track);
         if (st != TAIYIN_STATUS_OK) return st;
 
         const double curvature = fp + fm - 2.0 * f0;
@@ -1161,7 +1288,6 @@ double local_contact_exact_scalar(
     const NativeCalcContext* context,
     SplitJulianDate jd_tt,
     uint64_t flags,
-    FastApparentCorrectionSeries* corrections,
     double longitude_rad,
     double latitude_rad,
     double height_m,
@@ -1170,23 +1296,17 @@ double local_contact_exact_scalar(
 ) noexcept {
     double separation, sr, mr;
     const Status st = eval_local_topocentric_separation_radii(
-        context, jd_tt, flags, corrections, longitude_rad, latitude_rad, height_m,
+        context, jd_tt, flags, longitude_rad, latitude_rad, height_m,
         inner_contact, &separation, &sr, &mr, diagnostic);
     if (st != TAIYIN_STATUS_OK) return std::nan("");
     return separation - local_contact_radius(sr, mr, inner_contact);
 }
 
-Status correct_local_contact_exact(
-    const NativeCalcContext* context,
+template<class Scalar>
+Status correct_local_contact_scalar(
     SplitJulianDate seed_jd_tt,
-    uint64_t flags,
-    FastApparentCorrectionSeries* corrections,
-    double longitude_rad,
-    double latitude_rad,
-    double height_m,
-    bool inner_contact,
-    SplitJulianDate* out_jd_tt,
-    EphemerisEvalDiagnostic* diagnostic
+    Scalar scalar,
+    SplitJulianDate* out_jd_tt
 ) noexcept {
     if (!out_jd_tt || !split_julian_date_is_finite(seed_jd_tt)) return TAIYIN_ERROR_INVALID_ARGUMENT;
 
@@ -1194,14 +1314,9 @@ Status correct_local_contact_exact(
     constexpr double kDerivativeStepDays = 0.5 / 86400.0;
     constexpr double kMaxCorrectionDays = 30.0 / 86400.0;
     for (int i = 0; i < 2; ++i) {
-        const double f0 = local_contact_exact_scalar(
-            context, t, flags, corrections, longitude_rad, latitude_rad, height_m, inner_contact, diagnostic);
-        const double fm = local_contact_exact_scalar(
-            context, t - kDerivativeStepDays, flags, corrections, longitude_rad, latitude_rad, height_m,
-            inner_contact, diagnostic);
-        const double fp = local_contact_exact_scalar(
-            context, t + kDerivativeStepDays, flags, corrections, longitude_rad, latitude_rad, height_m,
-            inner_contact, diagnostic);
+        const double f0 = scalar(t);
+        const double fm = scalar(t - kDerivativeStepDays);
+        const double fp = scalar(t + kDerivativeStepDays);
         if (!std::isfinite(f0) || !std::isfinite(fm) || !std::isfinite(fp)) {
             return TAIYIN_EPHEMERIS_ERROR_EVAL_FAILED;
         }
@@ -1220,11 +1335,225 @@ Status correct_local_contact_exact(
     return TAIYIN_STATUS_OK;
 }
 
+Status correct_local_contact_exact(
+    const NativeCalcContext* context, SplitJulianDate seed_jd_tt, uint64_t flags,
+    double longitude_rad, double latitude_rad, double height_m, bool inner_contact,
+    SplitJulianDate* out_jd_tt, EphemerisEvalDiagnostic* diagnostic
+) noexcept {
+    return correct_local_contact_scalar(seed_jd_tt, [&](SplitJulianDate tt) {
+        return local_contact_exact_scalar(context, tt, flags, longitude_rad, latitude_rad,
+            height_m, inner_contact, diagnostic);
+    }, out_jd_tt);
+}
+
+Status directional_solar_sample(SplitJulianDate tt, const Tll1Header& h,
+    const double moon[3], const double sun[3], double near_m, double far_m, double pa,
+    local_solar_profile::Sample* sample) noexcept {
+    if (!(near_m > 0.0 && far_m > 0.0) || !std::isfinite(near_m) || !std::isfinite(far_m)) {
+        return TAIYIN_EPHEMERIS_ERROR_EVAL_FAILED;
+    }
+    const double moon_dist = norm3(moon);
+    const double upper_m = h.reference_radius_m + std::numeric_limits<int16_t>::max() * h.offset_scale_m;
+    const double near = std::atan2(near_m / 1000.0, moon_dist) * 180.0 / TAIYIN_PI;
+    const double far = std::atan2(far_m / 1000.0, moon_dist) * 180.0 / TAIYIN_PI;
+    const double sr = std::atan2(kSunRadiusKm, norm3(sun)) * 180.0 / TAIYIN_PI;
+    const double sep = angular_separation_rad(sun, moon) * 180.0 / TAIYIN_PI;
+    sample->time = tt;
+    sample->value[0] = local_disc_overlap_magnitude(sep, sr, near);
+    sample->value[1] = near - sr - sep;
+    sample->value[2] = sr - far - sep;
+    sample->upper = std::atan2(upper_m / 1000.0, moon_dist) * 180.0 / TAIYIN_PI + sr - sep;
+    sample->pa = pa;
+    sample->pa_step = h.position_angle_step_deg;
+    return TAIYIN_STATUS_OK;
+}
+
+bool can_scout_solar_profile(const NativeCalcContext& context) noexcept {
+    switch (context.route_rule_id) {
+    case TAIYIN_EPHEMERIS_ROUTE_AUTO:
+    case TAIYIN_EPHEMERIS_ROUTE_OPM2:
+        break;
+    default:
+        return false;
+    }
+    const auto& m = context.model_context;
+    return m.precession_model_id < dispatch::PRECESSION_CUSTOM_START
+        && m.nutation_model_id < dispatch::NUTATION_CUSTOM_START
+        && m.frame_route_id < dispatch::FRAME_ROUTE_CUSTOM_START
+        && m.tdb_model_id < dispatch::TDB_CUSTOM_START
+        && context.delta_t_model_id < dispatch::DELTA_T_CUSTOM_START
+        && context.apparent_options.aberration_model_id < dispatch::ABERRATION_CUSTOM_START
+        && !context.apparent_options.custom_output_frame_evaluator;
+}
+
+Status solve_profiled_local_eclipse(
+    const NativeCalcContext* context, SplitJulianDate seed, uint64_t flags,
+    double lon, double lat, double height, local_solar_profile::Result* out,
+    EphemerisEvalDiagnostic* diagnostic
+) noexcept {
+    const auto* model = global_lunar_limb_model();
+    if (!model) return TAIYIN_ERROR_UNSUPPORTED;
+    const auto at = [&](SplitJulianDate tt, local_solar_profile::Sample* sample) -> Status {
+        double moon[3], sun[3];
+        Status st = eval_local_station_vectors_km(context, tt, flags, lon, lat, height,
+            moon, sun, nullptr, diagnostic);
+        if (st != TAIYIN_STATUS_OK) return st;
+        PreparedLunarLimbQuery query;
+        st = prepare_lunar_limb_query(context, tt, (flags & TAIYIN_ECLIPSE_TRUEPOS) != 0u,
+            TAIYIN_APPARENT_FRAME_TRUE_EQUATOR_OF_DATE, &query);
+        if (st != TAIYIN_STATUS_OK) return st;
+        // Do not combine a different limb model with bounds from this solve.
+        if (query.model != model) return TAIYIN_ERROR_UNSUPPORTED;
+        Vector3 direction;
+        st = apparent_limb_direction_toward_target(
+            Vector3{moon[0], moon[1], moon[2]}, Vector3{sun[0], sun[1], sun[2]}, false, &direction);
+        if (st != TAIYIN_STATUS_OK) return st;
+        const Vector3 observer = {-moon[0], -moon[1], -moon[2]};
+        double near_m, far_m;
+        LunarLimbViewCoordinates view;
+        st = eval_prepared_lunar_limb_radius_m(&query, observer, direction, &near_m, &view);
+        if (st != TAIYIN_STATUS_OK) return st;
+        st = eval_prepared_lunar_limb_radius_m(&query, observer,
+            Vector3{-direction.x, -direction.y, -direction.z}, &far_m);
+        if (st != TAIYIN_STATUS_OK) return st;
+        return directional_solar_sample(tt, *query.model->header, moon, sun,
+            near_m, far_m, view.position_angle_deg, sample);
+    };
+    const auto correct = [&](SplitJulianDate seed, int k, SplitJulianDate* result) -> Status {
+        Status evaluation_status = TAIYIN_STATUS_OK;
+        const Status corrected = correct_local_contact_scalar(seed, [&](SplitJulianDate tt) {
+            local_solar_profile::Sample sample;
+            const Status st = at(tt, &sample);
+            if (st == TAIYIN_STATUS_OK) return -sample.value[k];
+            if (evaluation_status == TAIYIN_STATUS_OK) evaluation_status = st;
+            return std::nan("");
+        }, result);
+        return evaluation_status == TAIYIN_STATUS_OK ? corrected : evaluation_status;
+    };
+    using namespace local_solar_profile;
+    std::fill_n(out->contacts, TAIYIN_LOCAL_SOLAR_CONTACT_COUNT, invalid_jd());
+    const auto use_spherical_maximum = [&](Result* r) {
+        if (r->kind != TAIYIN_ECLIPSE_NONE
+            && r->contacts[TAIYIN_LOCAL_SOLAR_CONTACT_C1] < seed
+            && seed < r->contacts[TAIYIN_LOCAL_SOLAR_CONTACT_C4]) {
+            r->maximum = seed;
+            r->contacts[TAIYIN_LOCAL_SOLAR_CONTACT_GREATEST] = seed;
+        }
+    };
+    if (can_scout_solar_profile(*context)) {
+        // Speculative nodes may lie outside coverage or on the other side of a
+        // route switch. Do not leak their diagnostics into the exact solution.
+        NativeCalcContext scout_context = *context;
+        uint32_t scout_flags = 0;
+        SourceSwitchTracker tracker(&scout_flags);
+        scout_context.source_tracker = &tracker;
+        ScoutGrid grid(seed);
+        const auto load = [&](SplitJulianDate tt, ScoutRays* rays) -> Status {
+            Status st = eval_local_station_vectors_km(&scout_context, tt, flags, lon, lat, height,
+                rays->equatorial[0], rays->equatorial[1], nullptr, nullptr);
+            if (st != TAIYIN_STATUS_OK) return st;
+            if ((scout_flags & kResultFlagFallbackOccurred) != 0u) return TAIYIN_ERROR_UNSUPPORTED;
+            PreparedLunarLimbQuery query;
+            st = prepare_lunar_limb_query(&scout_context, tt, (flags & TAIYIN_ECLIPSE_TRUEPOS) != 0u,
+                TAIYIN_APPARENT_FRAME_TRUE_EQUATOR_OF_DATE, &query);
+            if (st != TAIYIN_STATUS_OK) return st;
+            if (query.model != model) return TAIYIN_ERROR_UNSUPPORTED;
+            for (int i = 0; i < 2; ++i) {
+                const auto* v = rays->equatorial[i];
+                const auto r = matrix3x3_multiply_vector(query.apparent_to_lunar_body,
+                    Vector3{v[0], v[1], v[2]});
+                rays->body[i][0] = r.x;
+                rays->body[i][1] = r.y;
+                rays->body[i][2] = r.z;
+            }
+            return TAIYIN_STATUS_OK;
+        };
+        const auto scout = [&](SplitJulianDate tt, Sample* sample) -> Status {
+            ScoutRays rays;
+            Status st = grid.at(tt, load, &rays);
+            if (st != TAIYIN_STATUS_OK) return st;
+            const Vector3 moon = {rays.body[0][0], rays.body[0][1], rays.body[0][2]};
+            const Vector3 sun = {rays.body[1][0], rays.body[1][1], rays.body[1][2]};
+            Vector3 direction;
+            st = apparent_limb_direction_toward_target(moon, sun, false, &direction);
+            if (st != TAIYIN_STATUS_OK) return st;
+            LunarLimbViewCoordinates view;
+            st = lunar_limb_view_coordinates_body_fixed(vector3_negate(moon), direction, &view);
+            if (st != TAIYIN_STATUS_OK) return st;
+            double near, far;
+            st = tll1_lunar_limb_radius_m(model, view.libration_longitude_deg,
+                view.libration_latitude_deg, view.position_angle_deg, &near);
+            if (st != TAIYIN_STATUS_OK) return st;
+            st = tll1_lunar_limb_radius_m(model, view.libration_longitude_deg,
+                view.libration_latitude_deg, view.position_angle_deg + 180.0, &far);
+            if (st != TAIYIN_STATUS_OK) return st;
+            return directional_solar_sample(tt, *model->header, rays.equatorial[0], rays.equatorial[1],
+                near, far, view.position_angle_deg, sample);
+        };
+        const auto no_correction = [](SplitJulianDate, int, SplitJulianDate*) -> Status {
+            return TAIYIN_ERROR_UNSUPPORTED;
+        };
+        Result proposal;
+        std::fill_n(proposal.contacts, TAIYIN_LOCAL_SOLAR_CONTACT_COUNT, invalid_jd());
+        const auto radius_km = [&](int16_t offset) {
+            return (model->header->reference_radius_m + offset * model->header->offset_scale_m) / 1000.0;
+        };
+        const double min_radius = radius_km(model->min_offset);
+        const double max_radius = radius_km(model->max_offset);
+        if (min_radius > 0.0 && std::isfinite(max_radius)) {
+            ShellGrid coarse(seed, 2e-8);
+            auto enclosure = [&](SplitJulianDate tt, double half, ShellMargins* m) {
+                ScoutRays rays;
+                double speed[2] = {};
+                const auto st = half == 0.0 ? coarse.at(tt, load, &rays)
+                    : coarse.equatorial_speed_bound(tt, load, &rays, speed);
+                if (st != TAIYIN_STATUS_OK) return false;
+                const auto& moon = rays.equatorial[0];
+                const auto& sun = rays.equatorial[1];
+                const double dm = norm3(moon), ds = norm3(sun);
+                const double em = speed[0] * half, es = speed[1] * half;
+                if (!(dm > em && ds > es)) return false;
+                const double sep = angular_separation_rad(sun, moon) * 180.0 / TAIYIN_PI;
+                // The derivative bound is for the cubic only. The padding
+                // allows for the checked predictor, not just radius variation.
+                const double pad = (em / (dm - em) + es / (ds - es)) * 180.0 / TAIYIN_PI + 2e-5;
+                const double sep_lo = std::max(0.0, sep - pad), sep_hi = sep + pad;
+                const double sun_lo = std::atan2(kSunRadiusKm, ds + es) * 180.0 / TAIYIN_PI;
+                const double sun_hi = std::atan2(kSunRadiusKm, ds - es) * 180.0 / TAIYIN_PI;
+                const double moon_lo = std::atan2(min_radius, dm + em) * 180.0 / TAIYIN_PI;
+                const double moon_hi = std::atan2(max_radius, dm - em) * 180.0 / TAIYIN_PI;
+                *m = {
+                    {sun_lo + moon_lo - sep_hi, moon_lo - sun_hi - sep_hi, sun_lo - moon_hi - sep_hi},
+                    {sun_hi + moon_hi - sep_lo, moon_hi - sun_lo - sep_lo, sun_hi - moon_lo - sep_lo},
+                };
+                return true;
+            };
+            int lane;
+            if (propose_contact_windows(seed, enclosure, scout, no_correction, &proposal, &lane)
+                && verify_contacts(lane, at, correct, &proposal)) {
+                *out = proposal;
+                return TAIYIN_STATUS_OK;
+            }
+            proposal.kind = TAIYIN_ECLIPSE_NONE;
+            std::fill_n(proposal.contacts, TAIYIN_LOCAL_SOLAR_CONTACT_COUNT, invalid_jd());
+        }
+        ScoutPeaks peaks;
+        if (local_solar_profile::solve(seed, scout, no_correction, &proposal, &peaks) == TAIYIN_STATUS_OK
+            && proposal.kind != TAIYIN_ECLIPSE_NONE && verify(peaks, at, correct, &proposal)) {
+            use_spherical_maximum(&proposal);
+            *out = proposal;
+            return TAIYIN_STATUS_OK;
+        }
+    }
+    const auto st = local_solar_profile::solve(seed, at, correct, out);
+    if (st == TAIYIN_STATUS_OK) use_spherical_maximum(out);
+    return st;
+}
+
 Status refine_local_contact_exact(
     const NativeCalcContext* context,
     SplitJulianDate seed_jd_tt,
     uint64_t flags,
-    FastApparentCorrectionSeries* corrections,
     double longitude_rad,
     double latitude_rad,
     double height_m,
@@ -1236,7 +1565,7 @@ Status refine_local_contact_exact(
     *out_jd_tt = invalid_jd();
 
     const Status direct_correction_status = correct_local_contact_exact(
-        context, seed_jd_tt, flags, corrections, longitude_rad, latitude_rad, height_m,
+        context, seed_jd_tt, flags, longitude_rad, latitude_rad, height_m,
         inner_contact, out_jd_tt, diagnostic);
     if (direct_correction_status == TAIYIN_STATUS_OK) return TAIYIN_STATUS_OK;
 
@@ -1248,14 +1577,14 @@ Status refine_local_contact_exact(
     const double step = inner_contact ? (2.0 / 86400.0) : (5.0 / 86400.0);
     SplitJulianDate prev_t = seed_jd_tt - scan_radius;
     double prev_v = local_contact_exact_scalar(
-        context, prev_t, flags, corrections, longitude_rad, latitude_rad, height_m,
+        context, prev_t, flags, longitude_rad, latitude_rad, height_m,
         inner_contact, diagnostic);
     for (double offset = -scan_radius + step;
          offset <= scan_radius + step * 0.5;
          offset += step) {
         const SplitJulianDate t = seed_jd_tt + offset;
         const double v = local_contact_exact_scalar(
-            context, t, flags, corrections, longitude_rad, latitude_rad, height_m,
+            context, t, flags, longitude_rad, latitude_rad, height_m,
             inner_contact, diagnostic);
         if (std::isfinite(prev_v) && std::isfinite(v) && prev_v * v <= 0.0) {
             lo = prev_t;
@@ -1273,7 +1602,7 @@ Status refine_local_contact_exact(
     for (int i = 0; i < 24 && (hi - lo) * 86400.0 > 0.02; ++i) {
         const SplitJulianDate mid = lo + 0.5 * (hi - lo);
         const double fm = local_contact_exact_scalar(
-            context, mid, flags, corrections, longitude_rad, latitude_rad, height_m,
+            context, mid, flags, longitude_rad, latitude_rad, height_m,
             inner_contact, diagnostic);
         if (!std::isfinite(fm)) return TAIYIN_EPHEMERIS_ERROR_EVAL_FAILED;
         if (flo * fm <= 0.0) {
@@ -1287,11 +1616,74 @@ Status refine_local_contact_exact(
     (void)fhi;
     const SplitJulianDate root = lo + 0.5 * (hi - lo);
     const Status correction_status = correct_local_contact_exact(
-        context, root, flags, corrections, longitude_rad, latitude_rad, height_m,
+        context, root, flags, longitude_rad, latitude_rad, height_m,
         inner_contact, out_jd_tt, diagnostic);
     if (correction_status == TAIYIN_STATUS_OK) return TAIYIN_STATUS_OK;
     *out_jd_tt = root;
     return TAIYIN_STATUS_OK;
+}
+
+bool try_local_solar_station_track_contacts(
+    const NativeCalcContext* context, double longitude_deg, double latitude_deg, double height_m,
+    uint64_t flags, const LocalSolarPeakTrack& track, LocalSolarEclipseResult* out
+) noexcept {
+    if (!track.ready) return false;
+    const auto peak = out->maximum_jd_tt;
+    const double x_max = (peak - track.center) / LocalSolarPeakTrack::half_days;
+    const double moon_radius = eclipse_moon_radius_km(context->eclipse_moon_radius_model_id);
+    const auto seeds = [&](bool inner, SplitJulianDate& before, SplitJulianDate& after) {
+        const auto scalar = [&](double x) {
+            double moon[3], sun[3];
+            if (!track.at_fraction(x, moon, sun)) return std::nan("");
+            const double sr = std::atan2(kSunRadiusKm, norm3(sun)) * 180.0 / TAIYIN_PI;
+            const double mr = std::atan2(moon_radius, norm3(moon)) * 180.0 / TAIYIN_PI;
+            const double sep = angular_separation_rad(sun, moon) * 180.0 / TAIYIN_PI;
+            return sep - local_contact_radius(sr, mr, inner);
+        };
+        if (!(scalar(x_max) < 0.0) || !(scalar(-1.0) > 0.0) || !(scalar(1.0) > 0.0)) {
+            return false;
+        }
+        const auto find = [&](double outside) {
+            double inside = x_max;
+            // A sub-millisecond seed bracket in the fitted coordinates.
+            for (int i = 0; i < 25; ++i) {
+                const double x = 0.5 * (inside + outside);
+                const double f = scalar(x);
+                if (!std::isfinite(f)) return invalid_jd();
+                if (f > 0.0) {
+                    outside = x;
+                } else {
+                    inside = x;
+                }
+            }
+            return track.center + 0.5 * (inside + outside) * LocalSolarPeakTrack::half_days;
+        };
+        before = find(-1.0);
+        after = find(1.0);
+        return split_julian_date_is_finite(before) && split_julian_date_is_finite(after);
+    };
+
+    const bool has_inner = local_eclipse_has_inner_contacts(out->kind);
+    SplitJulianDate c1, c2, c3, c4;
+    if (!seeds(false, c1, c4) || (has_inner && !seeds(true, c2, c3))) return false;
+    const double lon = longitude_deg * TAIYIN_PI / 180.0;
+    const double lat = latitude_deg * TAIYIN_PI / 180.0;
+    const auto refine = [&](SplitJulianDate& contact, bool inner) {
+        return refine_local_contact_exact(
+            context, contact, flags, lon, lat, height_m, inner, &contact, nullptr) == TAIYIN_STATUS_OK;
+    };
+    // Only publish a complete, ordered set after ordinary exact refinement.
+    if (!refine(c1, false) || !refine(c4, false) || !(c1 < peak && peak < c4)) return false;
+    if (has_inner && (!refine(c2, true) || !refine(c3, true)
+        || !(c1 < c2 && c2 <= peak && peak <= c3 && c3 < c4))) return false;
+    out->contact_jd_tt[TAIYIN_LOCAL_SOLAR_CONTACT_C1] = c1;
+    out->contact_jd_tt[TAIYIN_LOCAL_SOLAR_CONTACT_C4] = c4;
+    out->contact_jd_tt[TAIYIN_LOCAL_SOLAR_CONTACT_GREATEST] = peak;
+    if (has_inner) {
+        out->contact_jd_tt[TAIYIN_LOCAL_SOLAR_CONTACT_C2] = c2;
+        out->contact_jd_tt[TAIYIN_LOCAL_SOLAR_CONTACT_C3] = c3;
+    }
+    return true;
 }
 
 Status refine_local_solar_inner_contact_duration_tt(
@@ -1316,35 +1708,15 @@ Status refine_local_solar_inner_contact_duration_tt(
         return TAIYIN_ERROR_INVALID_ARGUMENT;
     }
 
-    FastApparentOptions window_options;
-    window_options.frame = FAST_APPARENT_TRUE_EQUATOR_OF_DATE;
-    window_options.with_velocity = false;
-    window_options.true_position = (flags & TAIYIN_ECLIPSE_TRUEPOS) != 0;
-    FastApparentCorrectionConfig correction_config;
-    correction_config.initial_half_days = 3.0 / 24.0;
-    correction_config.sample_step_days = 3.0 / 24.0;
-    FastApparentCorrectionSeries corrections;
-    Status status = init_fast_correction_series(
-        context,
-        TAIYIN_BODY_MOON,
-        TAIYIN_BODY_SUN,
-        window_options,
-        correction_config,
-        center_jd_tt,
-        &corrections,
-        diagnostic);
-    if (status != TAIYIN_STATUS_OK) return status;
-
     const double longitude_rad = longitude_deg * TAIYIN_PI / 180.0;
     const double latitude_rad = latitude_deg * TAIYIN_PI / 180.0;
     const double seed_half_days = 0.5 * seed_duration_seconds / 86400.0;
     SplitJulianDate c2_jd_tt = invalid_jd();
     SplitJulianDate c3_jd_tt = invalid_jd();
-    status = refine_local_contact_exact(
+    Status status = refine_local_contact_exact(
         context,
         center_jd_tt - seed_half_days,
         flags,
-        &corrections,
         longitude_rad,
         latitude_rad,
         height_m,
@@ -1356,7 +1728,6 @@ Status refine_local_solar_inner_contact_duration_tt(
         context,
         center_jd_tt + seed_half_days,
         flags,
-        &corrections,
         longitude_rad,
         latitude_rad,
         height_m,
@@ -1431,7 +1802,8 @@ Status complete_local_solar_eclipse_contacts_from_max(
     LocalSolarEclipseResult* out,
     EphemerisEvalDiagnostic* diagnostic,
     LocalSolarEclipseResult* geometric = nullptr,
-    SplitJulianDate* visible_maximum = nullptr
+    SplitJulianDate* visible_maximum = nullptr,
+    bool station_contacts_ready = false
 ) noexcept {
     if (!context || !out || !split_julian_date_is_finite(out->maximum_jd_tt)) {
         return TAIYIN_ERROR_INVALID_ARGUMENT;
@@ -1459,73 +1831,41 @@ Status complete_local_solar_eclipse_contacts_from_max(
     const double lat_rad = latitude_deg * TAIYIN_PI / 180.0;
     const SplitJulianDate best_jd = out->maximum_jd_tt;
     const bool write_contacts = include_contacts(flags) || flags == 0;
-    constexpr double kContactWindowHalfDays = 6.0 / 24.0;
 
-    FastApparentOptions window_options;
-    window_options.frame = FAST_APPARENT_TRUE_EQUATOR_OF_DATE;
-    window_options.with_velocity = false;
-    window_options.true_position = (flags & TAIYIN_ECLIPSE_TRUEPOS) != 0;
-    FastApparentCorrectionConfig correction_config;
-    correction_config.initial_half_days = kContactWindowHalfDays;
-    correction_config.sample_step_days = 3.0 / 24.0;
-    FastApparentCorrectionSeries window_series;
-    FastApparentCorrectionSeries* active_corrections = corrections ? corrections : &window_series;
-    FastApparentCorrectionEpochSample init_sample;
-    Status correction_status = TAIYIN_STATUS_OK;
-    if (corrections) {
-        correction_status = get_fast_correction(
-            context,
-            TAIYIN_BODY_MOON,
-            TAIYIN_BODY_SUN,
-            window_options,
-            correction_config,
-            best_jd,
-            active_corrections,
-            diagnostic,
-            &init_sample);
-    } else {
-        correction_status = init_fast_correction_series(
-            context,
-            TAIYIN_BODY_MOON,
-            TAIYIN_BODY_SUN,
-            window_options,
-            correction_config,
-            best_jd,
-            active_corrections,
-            diagnostic);
-    }
-    if (correction_status != TAIYIN_STATUS_OK) return correction_status;
-    const SolarBesselianPolynomial* contact_besselian_seed = besselian_seed;
-
-    if (write_contacts) {
+    const bool profiled_contacts = (flags & TAIYIN_ECLIPSE_LUNAR_LIMB_CORRECTION) != 0u
+        && split_julian_date_is_finite(out->contact_jd_tt[TAIYIN_LOCAL_SOLAR_CONTACT_C1])
+        && split_julian_date_is_finite(out->contact_jd_tt[TAIYIN_LOCAL_SOLAR_CONTACT_C4]);
+    if (write_contacts && !profiled_contacts && !station_contacts_ready) {
+        FastApparentCorrectionSeries window_series;
+        FastApparentCorrectionSeries* active_corrections = corrections ? corrections : &window_series;
         SplitJulianDate p1_seed = invalid_jd();
         SplitJulianDate p4_seed = invalid_jd();
         Status contact_status = solve_local_contact_pair_besselian_seed(
-            context, best_jd, flags, lon_rad, lat_rad, height_m, active_corrections, contact_besselian_seed, false,
+            context, best_jd, flags, lon_rad, lat_rad, height_m, active_corrections, besselian_seed, false,
             &p1_seed, &p4_seed, diagnostic);
         if (contact_status != TAIYIN_STATUS_OK) return contact_status;
         out->contact_jd_tt[TAIYIN_LOCAL_SOLAR_CONTACT_GREATEST] = best_jd;
         contact_status = refine_local_contact_exact(
-            context, p1_seed, flags, active_corrections, lon_rad, lat_rad, height_m, false,
+            context, p1_seed, flags, lon_rad, lat_rad, height_m, false,
             &out->contact_jd_tt[TAIYIN_LOCAL_SOLAR_CONTACT_C1], diagnostic);
         if (contact_status != TAIYIN_STATUS_OK) return contact_status;
         contact_status = refine_local_contact_exact(
-            context, p4_seed, flags, active_corrections, lon_rad, lat_rad, height_m, false,
+            context, p4_seed, flags, lon_rad, lat_rad, height_m, false,
             &out->contact_jd_tt[TAIYIN_LOCAL_SOLAR_CONTACT_C4], diagnostic);
         if (contact_status != TAIYIN_STATUS_OK) return contact_status;
         if (local_eclipse_has_inner_contacts(out->kind)) {
             SplitJulianDate c2_seed = invalid_jd();
             SplitJulianDate c3_seed = invalid_jd();
             contact_status = solve_local_contact_pair_besselian_seed(
-                context, best_jd, flags, lon_rad, lat_rad, height_m, active_corrections, contact_besselian_seed, true,
+                context, best_jd, flags, lon_rad, lat_rad, height_m, active_corrections, besselian_seed, true,
                 &c2_seed, &c3_seed, diagnostic);
             if (contact_status != TAIYIN_STATUS_OK) return contact_status;
             contact_status = refine_local_contact_exact(
-                context, c2_seed, flags, active_corrections, lon_rad, lat_rad, height_m, true,
+                context, c2_seed, flags, lon_rad, lat_rad, height_m, true,
                 &out->contact_jd_tt[TAIYIN_LOCAL_SOLAR_CONTACT_C2], diagnostic);
             if (contact_status != TAIYIN_STATUS_OK) return contact_status;
             contact_status = refine_local_contact_exact(
-                context, c3_seed, flags, active_corrections, lon_rad, lat_rad, height_m, true,
+                context, c3_seed, flags, lon_rad, lat_rad, height_m, true,
                 &out->contact_jd_tt[TAIYIN_LOCAL_SOLAR_CONTACT_C3], diagnostic);
             if (contact_status != TAIYIN_STATUS_OK) return contact_status;
         }
@@ -1536,8 +1876,8 @@ Status complete_local_solar_eclipse_contacts_from_max(
     auto eval_pa = [&](SplitJulianDate contact_jd, double* pa_deg, double* va_deg, double* altitude_deg) {
         double cx, cy, csr, cmr, calt, caz, csra, csdec, cmra, cmdec;
         Status s2 = eval_local_topocentric_xy(
-            context, contact_jd, flags, active_corrections, lon_rad, lat_rad, height_m,
-            &cx, &cy, &csr, &cmr, &calt, &caz, &csra, &csdec, &cmra, &cmdec, diagnostic);
+            context, contact_jd, flags, nullptr, lon_rad, lat_rad, height_m,
+            &cx, &cy, &csr, &cmr, &calt, &caz, &csra, &csdec, &cmra, &cmdec, diagnostic, true);
         if (s2 != TAIYIN_STATUS_OK) return;
         if (altitude_deg) *altitude_deg = calt;
         const double pa = std::atan2(cx, cy);
@@ -1630,35 +1970,10 @@ Status complete_local_solar_eclipse_contacts_from_max(
         }
     }
 
-    const bool needs_visibility_geometry = split_julian_date_is_finite(sun_s_jd) || split_julian_date_is_finite(sun_j_jd);
-    double visibility_half_days = kContactWindowHalfDays;
-    if (split_julian_date_is_finite(sun_s_jd)) {
-        visibility_half_days = std::max(visibility_half_days, std::fabs(sun_s_jd - best_jd) + 5.0 / 1440.0);
-    }
-    if (split_julian_date_is_finite(sun_j_jd)) {
-        visibility_half_days = std::max(visibility_half_days, std::fabs(sun_j_jd - best_jd) + 5.0 / 1440.0);
-    }
-    if (needs_visibility_geometry) {
-        FastApparentCorrectionConfig visibility_config = correction_config;
-        visibility_config.initial_half_days = visibility_half_days;
-        FastApparentCorrectionEpochSample sample;
-        correction_status = get_fast_correction(
-            context,
-            TAIYIN_BODY_MOON,
-            TAIYIN_BODY_SUN,
-            window_options,
-            visibility_config,
-            best_jd,
-            active_corrections,
-            diagnostic,
-            &sample);
-        if (correction_status != TAIYIN_STATUS_OK) return correction_status;
-    }
-
     if (split_julian_date_is_finite(sun_s_jd)) {
         double s2, sr2, mr2, alt2, az2;
-        Status s3 = eval_local_topocentric_geometry(
-            context, sun_s_jd, flags, active_corrections, lon_rad, lat_rad, height_m,
+        Status s3 = eval_local_station_geometry(
+            context, sun_s_jd, flags, lon_rad, lat_rad, height_m,
             &s2, &sr2, &mr2, &alt2, &az2, diagnostic);
         if (s3 == TAIYIN_STATUS_OK) {
             out->sunrise_magnitude = solar_magnitude(s2, sr2, mr2);
@@ -1667,8 +1982,8 @@ Status complete_local_solar_eclipse_contacts_from_max(
     }
     if (split_julian_date_is_finite(sun_j_jd)) {
         double s2, sr2, mr2, alt2, az2;
-        Status s3 = eval_local_topocentric_geometry(
-            context, sun_j_jd, flags, active_corrections, lon_rad, lat_rad, height_m,
+        Status s3 = eval_local_station_geometry(
+            context, sun_j_jd, flags, lon_rad, lat_rad, height_m,
             &s2, &sr2, &mr2, &alt2, &az2, diagnostic);
         if (s3 == TAIYIN_STATUS_OK) {
             out->sunset_magnitude = solar_magnitude(s2, sr2, mr2);
@@ -1741,7 +2056,9 @@ Status solve_local_solar_eclipse_at_tt_with_besselian_seed(
     FastApparentCorrectionSeries* besselian_seed_corrections,
     bool complete_visibility,
     LocalSolarEclipseResult* out,
-    EphemerisEvalDiagnostic* diagnostic
+    EphemerisEvalDiagnostic* diagnostic,
+    LocalSolarTrackMode track_mode,
+    LocalSolarPeakTrack* shared_track
 ) noexcept {
     if (!context || !out || !split_julian_date_is_finite(jd_tt)
         || !valid_local_solar_eclipse_flags(flags)) {
@@ -1771,61 +2088,31 @@ Status solve_local_solar_eclipse_at_tt_with_besselian_seed(
         }
     }
 
-    FastApparentOptions window_options;
-    window_options.frame = FAST_APPARENT_TRUE_EQUATOR_OF_DATE;
-    window_options.with_velocity = false;
-    window_options.true_position = (flags & TAIYIN_ECLIPSE_TRUEPOS) != 0;
-    FastApparentCorrectionConfig correction_config;
-    correction_config.initial_half_days = 3.0 / 24.0;
-    correction_config.sample_step_days = 3.0 / 24.0;
-    FastApparentCorrectionSeries window_series;
-    FastApparentCorrectionSeries* active_corrections =
-        besselian_seed_corrections ? besselian_seed_corrections : &window_series;
-    FastApparentCorrectionEpochSample correction_sample;
-    Status correction_status = TAIYIN_STATUS_OK;
-    if (besselian_seed_corrections) {
-        correction_status = get_fast_correction(
-            context,
-            TAIYIN_BODY_MOON,
-            TAIYIN_BODY_SUN,
-            window_options,
-            correction_config,
-            best_jd,
-            active_corrections,
-            diagnostic,
-            &correction_sample);
-    } else {
-        correction_status = init_fast_correction_series(
-            context,
-            TAIYIN_BODY_MOON,
-            TAIYIN_BODY_SUN,
-            window_options,
-            correction_config,
-            best_jd,
-            active_corrections,
-            diagnostic);
-    }
-    if (correction_status != TAIYIN_STATUS_OK) return correction_status;
-
+    const bool profiled = (flags & TAIYIN_ECLIPSE_LUNAR_LIMB_CORRECTION) != 0u;
+    LocalSolarPeakTrack local_fit;
+    LocalSolarPeakTrack& fit = shared_track ? *shared_track : local_fit;
+    const LocalSolarPeakTrack* peak_track = track_mode != LocalSolarTrackMode::Exact
+        && !profiled && !diagnostic
+        && !context->source_tracker && eclipse_track_has_builtin_inputs(*context)
+        && (context->delta_t_model_id == dispatch::DELTA_T_ESTIMATED_DEFAULT
+            || context->delta_t_model_id == dispatch::DELTA_T_ESTIMATED_DE441)
+        && fit_local_solar_peak_track(context, best_jd, flags, lon_rad, lat_rad, height_m, &fit)
+        ? &fit : nullptr;
     Status refine_status = refine_local_magnitude_maximum(
-        context, &best_jd, flags, lon_rad, lat_rad, height_m,
-        active_corrections, 1.0 / 96.0, 10, diagnostic);
+        context, &best_jd, flags & ~TAIYIN_ECLIPSE_LUNAR_LIMB_CORRECTION, lon_rad, lat_rad, height_m,
+        1.0 / 96.0, 10, diagnostic, peak_track);
     if (refine_status != TAIYIN_STATUS_OK) return refine_status;
-    correction_status = get_fast_correction(
-        context,
-        TAIYIN_BODY_MOON,
-        TAIYIN_BODY_SUN,
-        window_options,
-        correction_config,
-        best_jd,
-        active_corrections,
-        diagnostic,
-        &correction_sample);
-    if (correction_status != TAIYIN_STATUS_OK) return correction_status;
+    local_solar_profile::Result shape;
+    if (profiled) {
+        refine_status = solve_profiled_local_eclipse(context, best_jd, flags,
+            lon_rad, lat_rad, height_m, &shape, diagnostic);
+        if (refine_status != TAIYIN_STATUS_OK) return refine_status;
+        if (shape.kind != TAIYIN_ECLIPSE_NONE) best_jd = shape.maximum;
+    }
 
     double separation, sun_radius, moon_radius, sun_alt, sun_az;
-    const Status st = eval_local_topocentric_geometry(
-        context, best_jd, flags, active_corrections, lon_rad, lat_rad, height_m,
+    const Status st = eval_local_station_geometry(
+        context, best_jd, flags, lon_rad, lat_rad, height_m,
         &separation, &sun_radius, &moon_radius, &sun_alt, &sun_az, diagnostic);
     if (st != TAIYIN_STATUS_OK) return st;
 
@@ -1842,7 +2129,15 @@ Status solve_local_solar_eclipse_at_tt_with_besselian_seed(
     out->sunrise_magnitude = 0.0;
     out->sunset_magnitude = 0.0;
     out->duration_seconds = 0.0;
-    if (out->magnitude > 0.0) {
+    if (profiled) {
+        out->kind = shape.kind;
+        if (shape.kind == TAIYIN_ECLIPSE_NONE) return TAIYIN_STATUS_OK;
+        out->magnitude = std::max(0.0, out->magnitude);
+        if (sun_alt > 0.0) out->kind |= TAIYIN_ECLIPSE_VISIBLE_AT_OBSERVER;
+        if (include_contacts(flags)) {
+            std::copy_n(shape.contacts, TAIYIN_LOCAL_SOLAR_CONTACT_COUNT, out->contact_jd_tt);
+        }
+    } else if (out->magnitude > 0.0) {
         out->kind = TAIYIN_ECLIPSE_PARTIAL;
         if (separation <= std::fabs(moon_radius - sun_radius)) {
             bool saw_total = moon_radius >= sun_radius;
@@ -1853,8 +2148,8 @@ Status solve_local_solar_eclipse_at_tt_with_besselian_seed(
             };
             for (size_t i = 0; i < sizeof(type_samples) / sizeof(type_samples[0]); ++i) {
                 double sample_separation, sample_sr, sample_mr, sample_alt, sample_az;
-                const Status sample_status = eval_local_topocentric_geometry(
-                    context, type_samples[i], flags, active_corrections, lon_rad, lat_rad, height_m,
+                const Status sample_status = eval_local_station_geometry(
+                    context, type_samples[i], flags, lon_rad, lat_rad, height_m,
                     &sample_separation, &sample_sr, &sample_mr, &sample_alt, &sample_az, diagnostic);
                 if (sample_status != TAIYIN_STATUS_OK) return sample_status;
                 if (sample_separation <= std::fabs(sample_mr - sample_sr)) {
@@ -1872,6 +2167,10 @@ Status solve_local_solar_eclipse_at_tt_with_besselian_seed(
         }
         if (sun_alt > 0.0) out->kind |= TAIYIN_ECLIPSE_VISIBLE_AT_OBSERVER;
     }
+    const bool station_contacts_ready = track_mode == LocalSolarTrackMode::PeakAndContacts
+        && peak_track && out->kind != TAIYIN_ECLIPSE_NONE && (include_contacts(flags) || flags == 0)
+        && try_local_solar_station_track_contacts(
+            context, longitude_deg, latitude_deg, height_m, flags, *peak_track, out);
     return complete_local_solar_eclipse_contacts_from_max(
         context,
         longitude_deg,
@@ -1879,10 +2178,13 @@ Status solve_local_solar_eclipse_at_tt_with_besselian_seed(
         height_m,
         flags,
         complete_visibility,
-        active_corrections,
+        besselian_seed_corrections,
         besselian_seed,
         out,
-        diagnostic);
+        diagnostic,
+        nullptr,
+        nullptr,
+        station_contacts_ready);
 }
 
 Status solve_local_solar_eclipse_at_tt(
@@ -1891,6 +2193,18 @@ Status solve_local_solar_eclipse_at_tt(
     uint64_t flags,
     LocalSolarEclipseResult* out,
     EphemerisEvalDiagnostic* diagnostic
+) noexcept {
+    return solve_local_solar_eclipse_at_tt_using_track(
+        context, jd_tt, flags, out, diagnostic, LocalSolarTrackMode::PeakAndContacts);
+}
+
+Status solve_local_solar_eclipse_at_tt_using_track(
+    const NativeCalcContext* context,
+    SplitJulianDate jd_tt,
+    uint64_t flags,
+    LocalSolarEclipseResult* out,
+    EphemerisEvalDiagnostic* diagnostic,
+    LocalSolarTrackMode track_mode
 ) noexcept {
     double longitude_deg = 0.0;
     double latitude_deg = 0.0;
@@ -1906,7 +2220,7 @@ Status solve_local_solar_eclipse_at_tt(
     if (status != TAIYIN_STATUS_OK) return status;
     return solve_local_solar_eclipse_at_tt_with_besselian_seed(
         &local, jd_tt, longitude_deg, latitude_deg, height_m,
-        flags, invalid_jd(), nullptr, nullptr, true, out, diagnostic);
+        flags, invalid_jd(), nullptr, nullptr, true, out, diagnostic, track_mode, nullptr);
 }
 
 Status solve_local_solar_eclipse_at_ut(
@@ -1958,6 +2272,46 @@ Status solve_local_solar_eclipse_at_ut(
     return TAIYIN_STATUS_OK;
 }
 
+static Status compute_local_solar_circumstances_impl(
+    const NativeCalcContext* context,
+    SplitJulianDate jd_tt,
+    double longitude_deg,
+    double latitude_deg,
+    double height_m,
+    uint64_t flags,
+    FastApparentCorrectionSeries* corrections,
+    bool exact_station,
+    LocalSolarEclipseCircumstances* out,
+    EphemerisEvalDiagnostic* diagnostic
+) noexcept {
+    if (!context || !out || !split_julian_date_is_finite(jd_tt)) {
+        return TAIYIN_ERROR_INVALID_ARGUMENT;
+    }
+    std::memset(out, 0, sizeof(*out));
+    out->jd_tt = jd_tt;
+
+    double separation, sun_radius, moon_radius, sun_alt, sun_az;
+    const double longitude_rad = longitude_deg * TAIYIN_PI / 180.0;
+    const double latitude_rad = latitude_deg * TAIYIN_PI / 180.0;
+    const Status st = exact_station
+        ? eval_local_station_geometry(
+            context, jd_tt, flags, longitude_rad, latitude_rad, height_m,
+            &separation, &sun_radius, &moon_radius, &sun_alt, &sun_az, diagnostic)
+        : eval_local_topocentric_geometry(
+            context, jd_tt, flags, corrections, longitude_rad, latitude_rad, height_m,
+            &separation, &sun_radius, &moon_radius, &sun_alt, &sun_az, diagnostic);
+    if (st != TAIYIN_STATUS_OK) return st;
+
+    out->center_separation_deg = separation;
+    out->sun_angular_radius_deg = sun_radius;
+    out->moon_angular_radius_deg = moon_radius;
+    out->magnitude = solar_magnitude(separation, sun_radius, moon_radius);
+    out->obscuration = solar_obscuration(separation, sun_radius, moon_radius);
+    out->sun_altitude_deg = sun_alt;
+    out->sun_azimuth_deg = sun_az;
+    return TAIYIN_STATUS_OK;
+}
+
 Status compute_local_solar_circumstances_tt_with_options(
     const NativeCalcContext* context,
     SplitJulianDate jd_tt,
@@ -1969,32 +2323,9 @@ Status compute_local_solar_circumstances_tt_with_options(
     LocalSolarEclipseCircumstances* out,
     EphemerisEvalDiagnostic* diagnostic
 ) noexcept {
-    if (!context || !out || !split_julian_date_is_finite(jd_tt)) {
-        return TAIYIN_ERROR_INVALID_ARGUMENT;
-    }
-    std::memset(out, 0, sizeof(*out));
-    out->jd_tt = jd_tt;
-
-    double separation, sun_radius, moon_radius, sun_alt, sun_az;
-    Status st = eval_local_topocentric_geometry(
-        context, jd_tt,
-        flags,
-        corrections,
-        longitude_deg * TAIYIN_PI / 180.0,
-        latitude_deg * TAIYIN_PI / 180.0,
-        height_m,
-        &separation, &sun_radius, &moon_radius,
-        &sun_alt, &sun_az, diagnostic);
-    if (st != TAIYIN_STATUS_OK) return st;
-
-    out->center_separation_deg = separation;
-    out->sun_angular_radius_deg = sun_radius;
-    out->moon_angular_radius_deg = moon_radius;
-    out->magnitude = solar_magnitude(separation, sun_radius, moon_radius);
-    out->obscuration = solar_obscuration(separation, sun_radius, moon_radius);
-    out->sun_altitude_deg = sun_alt;
-    out->sun_azimuth_deg = sun_az;
-    return TAIYIN_STATUS_OK;
+    // The legacy route-map optimizer keeps its Besselian geometry.
+    return compute_local_solar_circumstances_impl(
+        context, jd_tt, longitude_deg, latitude_deg, height_m, flags, corrections, false, out, diagnostic);
 }
 
 Status compute_local_solar_circumstances_tt(
@@ -2013,8 +2344,8 @@ Status compute_local_solar_circumstances_tt(
     NativeCalcContext local;
     Status status = native_context_copy_geocentric_with_observer(*context, &local, TAIYIN_BODY_SSB);
     if (status != TAIYIN_STATUS_OK) return status;
-    return compute_local_solar_circumstances_tt_with_options(
-        &local, jd_tt, longitude_deg, latitude_deg, height_m, 0, nullptr, out, diagnostic);
+    return compute_local_solar_circumstances_impl(
+        &local, jd_tt, longitude_deg, latitude_deg, height_m, 0, nullptr, true, out, diagnostic);
 }
 
 Status compute_local_solar_circumstances_ut(
@@ -2193,7 +2524,6 @@ Status probe_local_solar_eclipse_for_search(
         context,
         best_jd,
         flags,
-        nullptr,
         lon_rad,
         lat_rad,
         height_m,
@@ -2317,7 +2647,8 @@ Status compute_local_solar_eclipse_boundary_tt(
     if (st != TAIYIN_STATUS_OK) return st;
 
     if (std::isfinite(out->umbra_north_latitude_deg) && std::isfinite(out->umbra_south_latitude_deg)) {
-        const double dlon = (out->umbra_north_longitude_deg - out->umbra_south_longitude_deg) * TAIYIN_PI / 180.0;
+        const double dlon = angular_difference_degrees(
+            out->umbra_north_longitude_deg, out->umbra_south_longitude_deg) * TAIYIN_PI / 180.0;
         const double dlat = (out->umbra_north_latitude_deg - out->umbra_south_latitude_deg) * TAIYIN_PI / 180.0;
         const double avg_lat = (out->umbra_north_latitude_deg + out->umbra_south_latitude_deg) / 2.0 * TAIYIN_PI / 180.0;
         out->umbra_width_km = TAIYIN_WGS84_A_KM * std::sqrt(

@@ -181,11 +181,12 @@ this NOTICE as `ephemeris_provenance.md`).
 
 The upstream coefficients retain their original attribution and any applicable
 copyrights. Redistribution terms for the legacy ELP/MPP02 release and the
-derived tables have not been confirmed. Apache-2.0 applies to Taiyin's own
-conversion, fitting, and evaluation code and its original contributions; it
-does not relicense the upstream coefficient material. The ELP/MPP02-derived
-lunar tables are kept in separate includes, and a replacement lunar series
-is planned.
+derived tables have not been confirmed. For this fallback, Taiyin's Apache-2.0
+grant covers only its original implementation, including the conversion,
+fitting, and evaluation code. It does not grant redistribution rights to
+the coefficient tables, including the DE441-calibrated tables, whether in
+source or compiled form. The tables are kept in separate includes, and a
+replacement lunar series is planned.
 
 The residual was fitted against the NASA/JPL DE441 planetary and lunar
 ephemeris. The DE441 BSP is a regeneration/validation input and is not bundled

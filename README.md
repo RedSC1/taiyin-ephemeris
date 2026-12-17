@@ -123,8 +123,9 @@ packaged data retain their own terms; see [NOTICE](NOTICE), the adjacent
 provenance files, and the [third-party overview](docs/third_party.md).
 
 The built-in lunar fallback uses [ELP/MPP02-derived coefficient tables](docs/ephemeris_provenance.md)
-kept separately from the implementation. The upstream attribution and any
-applicable copyrights are retained. Redistribution terms for those tables
-remain unconfirmed, and a replacement lunar series is planned. Taiyin's code
-license does not cover those upstream coefficients. The JPL-derived OPM2
+kept separately from the implementation. For this fallback, Taiyin's Apache-2.0
+grant covers only its original implementation, not the coefficient tables,
+including the tables calibrated against DE441. Upstream attribution and any
+applicable copyrights are retained. The tables' redistribution terms remain
+unconfirmed, and a replacement lunar series is planned. The JPL-derived OPM2
 Moon file is a separate data product.

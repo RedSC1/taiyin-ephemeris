@@ -1,5 +1,7 @@
 #include "taiyin/internal/ephemeris_catalog.h"
 
+#include <cmath>
+
 namespace taiyin {
 namespace internal {
 namespace {
@@ -103,6 +105,29 @@ size_t EphemerisBlockKeyHash::operator()(const EphemerisBlockKey& key) const noe
     return static_cast<size_t>(h);
 }
 
+bool ephemeris_coverage_is_valid(EphemerisBlockFormat format, double start, double end) noexcept {
+    // Ordering rejects NaN and either infinity on the wrong side.
+    return start < end
+        && (format == EphemerisBlockFormat::Tkc1 || (std::isfinite(start) && std::isfinite(end)));
+}
+
+bool ephemeris_descriptor_covers_jd(
+    const EphemerisBlockDescriptor& descriptor,
+    const SplitJulianDate& jd
+) noexcept {
+    if (!(descriptor.jd_tdb_start < descriptor.jd_tdb_end)) {
+        return false;
+    }
+    if (descriptor.format == EphemerisBlockFormat::Tkc1
+        && (std::isinf(descriptor.jd_tdb_start) || std::isinf(descriptor.jd_tdb_end))) {
+        return split_julian_date_is_finite(jd)
+            && (std::isinf(descriptor.jd_tdb_start) || descriptor.jd_tdb_start_split <= jd)
+            && (std::isinf(descriptor.jd_tdb_end) || jd < descriptor.jd_tdb_end_split);
+    }
+    return days_between_split_jd(descriptor.jd_tdb_start_split, jd) >= 0.0
+        && days_between_split_jd(descriptor.jd_tdb_end_split, jd) < 0.0;
+}
+
 bool ephemeris_descriptor_may_cover(
     const EphemerisBlockDescriptor& descriptor,
     const EphemerisBlockQuery& query
@@ -113,11 +138,7 @@ bool ephemeris_descriptor_may_cover(
     if (descriptor.center_id != query.center_id || descriptor.frame != query.frame) {
         return false;
     }
-    if (descriptor.jd_tdb_end <= descriptor.jd_tdb_start) {
-        return false;
-    }
-    return days_between_split_jd(descriptor.jd_tdb_start_split, query.jd_tdb) >= 0.0
-        && days_between_split_jd(descriptor.jd_tdb_end_split, query.jd_tdb) < 0.0;
+    return ephemeris_descriptor_covers_jd(descriptor, query.jd_tdb);
 }
 
 bool ephemeris_descriptor_matches_method(
@@ -131,12 +152,16 @@ bool ephemeris_descriptor_matches_method(
 
 bool EphemerisBlockCatalog::add(const EphemerisBlockDescriptor& descriptor) {
     EphemerisBlockDescriptor normalized_descriptor = descriptor;
-    if (!split_julian_date_from_double(
+    if ((!std::isfinite(descriptor.jd_tdb_start) || !std::isfinite(descriptor.jd_tdb_end))
+            && !ephemeris_coverage_is_valid(descriptor.format, descriptor.jd_tdb_start, descriptor.jd_tdb_end)) {
+        return false;
+    }
+    if ((std::isfinite(descriptor.jd_tdb_start) && !split_julian_date_from_double(
             normalized_descriptor.jd_tdb_start,
-            &normalized_descriptor.jd_tdb_start_split)
-        || !split_julian_date_from_double(
+            &normalized_descriptor.jd_tdb_start_split))
+        || (std::isfinite(descriptor.jd_tdb_end) && !split_julian_date_from_double(
             normalized_descriptor.jd_tdb_end,
-            &normalized_descriptor.jd_tdb_end_split)) {
+            &normalized_descriptor.jd_tdb_end_split))) {
         return false;
     }
 

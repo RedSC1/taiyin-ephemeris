@@ -42,13 +42,46 @@ enum taiyin_frame_route_id {
 };
 
 enum taiyin_delta_t_model_id {
-    TAIYIN_DELTA_T_ESTIMATED_DEFAULT = 0
+    TAIYIN_DELTA_T_ESTIMATED_DEFAULT = 0,
+    TAIYIN_DELTA_T_ESTIMATED_DE441 = 1
 };
 
 enum taiyin_ephemeris_family_id {
     TAIYIN_EPHEMERIS_FAMILY_UNKNOWN = 0,
+    TAIYIN_EPHEMERIS_FAMILY_DE200 = 200,
+    TAIYIN_EPHEMERIS_FAMILY_DE245 = 245,
+    TAIYIN_EPHEMERIS_FAMILY_DE403 = 403,
+    TAIYIN_EPHEMERIS_FAMILY_DE404 = 404,
+    TAIYIN_EPHEMERIS_FAMILY_DE405 = 405,
+    TAIYIN_EPHEMERIS_FAMILY_DE406 = 406,
+    TAIYIN_EPHEMERIS_FAMILY_DE421 = 421,
+    TAIYIN_EPHEMERIS_FAMILY_DE422 = 422,
+    TAIYIN_EPHEMERIS_FAMILY_DE430 = 430,
     TAIYIN_EPHEMERIS_FAMILY_DE431 = 431,
-    TAIYIN_EPHEMERIS_FAMILY_DE441 = 441
+    TAIYIN_EPHEMERIS_FAMILY_DE440 = 440,
+    TAIYIN_EPHEMERIS_FAMILY_DE441 = 441,
+    TAIYIN_EPHEMERIS_FAMILY_DE442 = 442
+};
+
+enum taiyin_lunar_tidal_acceleration_mode {
+    TAIYIN_LUNAR_TIDAL_FROM_EPHEMERIS_FAMILY = 0,
+    TAIYIN_LUNAR_TIDAL_UNADJUSTED = 1,
+    TAIYIN_LUNAR_TIDAL_EXPLICIT = 2
+};
+
+enum taiyin_lunar_tidal_acceleration_model_id {
+    TAIYIN_LUNAR_TIDAL_MODEL_DE200 = TAIYIN_EPHEMERIS_FAMILY_DE200,
+    TAIYIN_LUNAR_TIDAL_MODEL_DE245 = TAIYIN_EPHEMERIS_FAMILY_DE245,
+    TAIYIN_LUNAR_TIDAL_MODEL_DE403 = TAIYIN_EPHEMERIS_FAMILY_DE403,
+    TAIYIN_LUNAR_TIDAL_MODEL_DE404 = TAIYIN_EPHEMERIS_FAMILY_DE404,
+    TAIYIN_LUNAR_TIDAL_MODEL_DE405 = TAIYIN_EPHEMERIS_FAMILY_DE405,
+    TAIYIN_LUNAR_TIDAL_MODEL_DE406 = TAIYIN_EPHEMERIS_FAMILY_DE406,
+    TAIYIN_LUNAR_TIDAL_MODEL_DE421 = TAIYIN_EPHEMERIS_FAMILY_DE421,
+    TAIYIN_LUNAR_TIDAL_MODEL_DE422 = TAIYIN_EPHEMERIS_FAMILY_DE422,
+    TAIYIN_LUNAR_TIDAL_MODEL_DE430 = TAIYIN_EPHEMERIS_FAMILY_DE430,
+    TAIYIN_LUNAR_TIDAL_MODEL_DE431 = TAIYIN_EPHEMERIS_FAMILY_DE431,
+    TAIYIN_LUNAR_TIDAL_MODEL_DE441 = TAIYIN_EPHEMERIS_FAMILY_DE441,
+    TAIYIN_LUNAR_TIDAL_MODEL_CUSTOM_START = 1000
 };
 
 enum taiyin_refraction_model_id {
@@ -242,6 +275,24 @@ TAIYIN_C_API taiyin_call_result TAIYIN_C_CALL taiyin_context_set_delta_t_model(
     taiyin_context* context,
     int32_t delta_t_model_id,
     int32_t ephemeris_family_id
+);
+/* Sets the pre-1953 tidal convention for the built-in Delta-T model.
+ * The value is used only in EXPLICIT mode and must be finite. */
+TAIYIN_C_API taiyin_call_result TAIYIN_C_CALL taiyin_context_set_lunar_tidal_acceleration(
+    taiyin_context* context,
+    int32_t mode,
+    double arcsec_per_century2
+);
+/* Registers a finite, immutable value under a previously unused custom ID. */
+TAIYIN_C_API taiyin_call_result TAIYIN_C_CALL taiyin_register_lunar_tidal_acceleration(
+    int32_t model_id,
+    double arcsec_per_century2
+);
+/* Selects a built-in or registered preset without changing the context's
+ * ephemeris family or route. Only this context receives the preset value. */
+TAIYIN_C_API taiyin_call_result TAIYIN_C_CALL taiyin_context_set_lunar_tidal_acceleration_model(
+    taiyin_context* context,
+    int32_t model_id
 );
 TAIYIN_C_API taiyin_call_result TAIYIN_C_CALL taiyin_context_set_tdb_model(
     taiyin_context* context,

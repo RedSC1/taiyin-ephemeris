@@ -79,6 +79,7 @@ void test_memory_load_and_interpolation() {
         taiyin::tll1_lunar_limb_load_from_memory(&model, &bytes[0], bytes.size())
             == taiyin::TAIYIN_STATUS_OK,
         "load synthetic model");
+    expect_true(model.min_offset == 0 && model.max_offset == 1130, "cache payload extrema");
 
     double offset_m = 0.0;
     expect_true(
@@ -113,6 +114,7 @@ void test_memory_load_and_interpolation() {
         "reject longitude outside coverage");
     expect_true(std::isnan(offset_m), "coverage failure clears output");
     taiyin::tll1_lunar_limb_destroy(&model);
+    expect_true(model.min_offset == 0 && model.max_offset == 0, "destroy clears payload extrema");
 }
 
 void test_extreme_finite_position_angles() {

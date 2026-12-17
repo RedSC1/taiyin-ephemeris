@@ -159,6 +159,68 @@ legacy aggregate 使用 `taiyin-<ABI>` 输出名；模块化 DLL 保留模块名
 
 未知的视位置 flag、Delta-T 模型或星历族 ID 会返回非法参数，不会静默选择回退。
 
+### 月球潮汐加速度
+
+默认 ΔT 模型会按 context **明确选定**的星历族修正 1953 年前的历史估算。
+未指定星历族时，显式选内置半解析路由（ID `3`）也会采用 DE441 口径。
+只挂载文件，或 AUTO 中单个星体回退到半解析，都不会改变时间口径。
+
+```c
+taiyin_context_set_delta_t_model(context,
+    TAIYIN_DELTA_T_ESTIMATED_DEFAULT, TAIYIN_EPHEMERIS_FAMILY_DE441);
+
+/* 可选：关掉修正、手动指定，或恢复按星历族选择。 */
+taiyin_context_set_lunar_tidal_acceleration(context, TAIYIN_LUNAR_TIDAL_UNADJUSTED, 0.0);
+taiyin_context_set_lunar_tidal_acceleration(context, TAIYIN_LUNAR_TIDAL_EXPLICIT, -25.936);
+taiyin_context_set_lunar_tidal_acceleration(context, TAIYIN_LUNAR_TIDAL_FROM_EPHEMERIS_FAMILY, 0.0);
+```
+
+也可以按预设 ID 选择，不用改星历族或路由：
+
+```c
+/* 只选 DE441 的潮汐参数，不切换星历。 */
+taiyin_context_set_lunar_tidal_acceleration_model(context, TAIYIN_LUNAR_TIDAL_MODEL_DE441);
+
+/* 或者注册一个自定义预设，再在需要的 context 上选。 */
+const int32_t my_tide = TAIYIN_LUNAR_TIDAL_MODEL_CUSTOM_START + 12;
+if (taiyin_register_lunar_tidal_acceleration(my_tide, -25.88) >= 0) {
+    taiyin_context_set_lunar_tidal_acceleration_model(context, my_tide);
+}
+```
+
+C++ 对应 `dispatch::register_lunar_tidal_acceleration` 和
+`runtime::native_context_set_lunar_tidal_acceleration_model`。自定义 ID 从
+1000 起，值必须有限，已注册的 ID 不能覆盖。选择时把值复制进 context，
+后续求值不再查表；选不存在的 ID 会报错并保留原设置。选预设等同于显式覆盖，
+切回 `TAIYIN_LUNAR_TIDAL_FROM_EPHEMERIS_FAMILY` 才会重新随星历族选择。
+
+单位是角秒／儒略世纪²。这些是修正历史 ΔT 的参考值，不是月球动力学求值的输入。
+
+| 明确选定的星历族 | 自动采用的参考值 |
+| --- | ---: |
+| DE200 | −23.8946 |
+| DE245 | −25.625 |
+| DE403、DE404 | −25.580 |
+| DE405、DE406 | −25.826 |
+| DE421、DE422 | −25.85 |
+| DE430 | −25.82 |
+| DE431 | −25.80 |
+| DE441；或显式选内置半解析且未另设星历族 | −25.936 |
+| DE440、DE442、其他未指明的情况 | 不加修正 |
+
+参考 [Swiss Ephemeris 3](https://github.com/aloistr/swisseph3/blob/main/swephexp.h#L421-L439)
+（DE422 沿用 DE421 的值）、[IERS 技术报告 34 的表 5](https://www.iers.org/SharedDocs/Publikationen/EN/IERS/Publications/tn/TechnNote34/tn34_097.pdf#page=16)
+（DE245）及 [JPL 的 DE430/DE431 报告](https://ilrs.cddis.eosdis.nasa.gov/docs/2014/196C.pdf#page=15)。
+DE440/DE442 这里不假定单独的参考值。内置行星和月球级数都按 DE441 校准，
+因此从 UT1 转 TT 时默认采用和 DE441 一样的口径。月球级数的基底仍是 ELP/MPP02
+的 DE405 变体；这里选的是时间换算口径，不是对混合模型固有潮汐加速度的测定。
+参见[系数来源](../docs/ephemeris_provenance.md)。
+
+1953 年起的年度表、精密 EOP 转换，以及固定 TT/TDB 下的星历位置不变。
+`TAIYIN_DELTA_T_ESTIMATED_DE441` 保留为兼容预设：自动模式下固定选 DE441，
+关闭和手动模式仍能覆盖它。内置选项不叠加到 C++ 自定义 ΔT 模型上；调用方显式
+绑定的 C++ 校正函数仍优先于自动选择。
+
 UTC 和 UT1 入口的语义是固定的。`*_ut` 将 split JD 解释为 UT1，使用
 context 的 Delta-T 模型得到 TT/TDB，不查 EOP。`*_utc` 将民用日历值解释为
 UTC，默认要求闰秒和 EOP 覆盖该日期。EOP 缺失或超出范围返回

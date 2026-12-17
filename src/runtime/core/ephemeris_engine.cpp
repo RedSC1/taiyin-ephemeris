@@ -4,12 +4,15 @@
 #include "taiyin/internal/descriptor_loader.h"
 #include "taiyin/internal/ephemeris_discovery.h"
 #include "taiyin/internal/ephemeris_source_identity.h"
+#include "taiyin/internal/kepler_catalog_tkc1.h"
+#include "taiyin/internal/kepler_file.h"
 #include "taiyin/internal/opm2.h"
 #include "taiyin/internal/semi_analytic.h"
 #include "taiyin/internal/spk_catalog_discovery.h"
 #include "taiyin/physical_constants.h"
 #include "taiyin/runtime/native_context.h"
 #include <algorithm>
+#include <cmath>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
@@ -512,27 +515,22 @@ bool descriptor_same_route(
         && descriptor.frame == query.frame;
 }
 
-bool descriptor_covers_jd(
-    const internal::EphemerisBlockDescriptor& descriptor,
-    const SplitJulianDate& jd_tdb
-) noexcept {
-    return descriptor.jd_tdb_end > descriptor.jd_tdb_start
-        && days_between_split_jd(descriptor.jd_tdb_start_split, jd_tdb) >= 0.0
-        && days_between_split_jd(descriptor.jd_tdb_end_split, jd_tdb) < 0.0;
-}
-
 double coverage_distance(
     const internal::EphemerisBlockDescriptor& descriptor,
     const SplitJulianDate& jd_tdb
 ) noexcept {
-    if (descriptor_covers_jd(descriptor, jd_tdb)) {
+    if (internal::ephemeris_descriptor_covers_jd(descriptor, jd_tdb)) {
         return 0.0;
     }
-    const double before_start = days_between_split_jd(jd_tdb, descriptor.jd_tdb_start_split);
-    if (before_start > 0.0) {
-        return before_start;
+    if (std::isfinite(descriptor.jd_tdb_start)) {
+        const double before_start = days_between_split_jd(jd_tdb, descriptor.jd_tdb_start_split);
+        if (before_start > 0.0) {
+            return before_start;
+        }
     }
-    return days_between_split_jd(descriptor.jd_tdb_end_split, jd_tdb);
+    return std::isfinite(descriptor.jd_tdb_end)
+        ? days_between_split_jd(descriptor.jd_tdb_end_split, jd_tdb)
+        : std::numeric_limits<double>::infinity();
 }
 
 Status diagnose_route_availability(
@@ -1631,6 +1629,33 @@ Status EphemerisEngine::eval_state_for_rule(
         &target_sun,
         &target_sun_usage,
         diagnostic);
+    // A loaded heliocentric TKC1 or TKE1 orbit is an extra target, not
+    // another planetary ephemeris. Use it only for the target/Sun leg of a
+    // barycentric composition anchored to this exact named JPL DE product.
+    // The standalone SPK-only rule does not opt into Kepler auxiliaries.
+    const bool compose_loaded_kepler = status == TAIYIN_EPHEMERIS_ERROR_NO_ROUTE
+        && request.center_id == TAIYIN_BODY_SSB
+        && rule.allow_heliocentric_kepler_auxiliary
+        && rule.method_id == internal::SPK_METHOD_ID
+        && internal::is_jpl_de_spk_source_id(rule.source_id);
+    if (compose_loaded_kepler) {
+        const EphemerisRequest kepler_request = make_component_request(
+            request.target_id, TAIYIN_BODY_SUN, request.frame, request.jd_tdb,
+            request.components, request.route_rule_id, 0, request.include_descriptor);
+        internal::EphemerisRouteRule kepler_rule;
+        kepler_rule.source_id = internal::TKC1_SOURCE_ID;
+        kepler_rule.method_id = internal::TKC1_KEPLER_METHOD_ID;
+        status = eval_direct_body_state_for_rule(
+            kepler_request, kepler_rule, &target_sun, &target_sun_usage, diagnostic);
+        if (status == TAIYIN_EPHEMERIS_ERROR_NO_ROUTE) {
+            kepler_rule.source_id = internal::TAIYIN_KEPLER_FILE_SOURCE_ID;
+            kepler_rule.method_id = internal::TAIYIN_KEPLER_FILE_METHOD_ID;
+            status = eval_direct_body_state_for_rule(
+                kepler_request, kepler_rule, &target_sun, &target_sun_usage, diagnostic);
+        }
+        target_sun_usage.used_exact_source = false;
+        target_sun_usage.used_auxiliary_source = status == TAIYIN_STATUS_OK;
+    }
     if (status != TAIYIN_STATUS_OK) {
         return set_diagnostic_status(diagnostic, status);
     }
@@ -1658,7 +1683,7 @@ Status EphemerisEngine::eval_state_for_rule(
         request.jd_tdb,
         request.components,
         request.route_rule_id,
-        rule,
+        compose_loaded_kepler ? exact_direct_rule : rule,
         request.include_descriptor,
         &center_sun,
         &center_sun_usage,
@@ -1687,6 +1712,14 @@ Status EphemerisEngine::eval_state_for_rule(
         out->descriptor.jd_tdb_end = std::min(
             target_sun.descriptor.jd_tdb_end,
             center_sun.descriptor.jd_tdb_end);
+        if (compose_loaded_kepler) {
+            out->descriptor.jd_tdb_start_split =
+                target_sun.descriptor.jd_tdb_start >= center_sun.descriptor.jd_tdb_start
+                    ? target_sun.descriptor.jd_tdb_start_split : center_sun.descriptor.jd_tdb_start_split;
+            out->descriptor.jd_tdb_end_split =
+                target_sun.descriptor.jd_tdb_end <= center_sun.descriptor.jd_tdb_end
+                    ? target_sun.descriptor.jd_tdb_end_split : center_sun.descriptor.jd_tdb_end_split;
+        }
     }
     out->cache_hit = target_sun.cache_hit && center_sun.cache_hit;
     return set_diagnostic_status(diagnostic, TAIYIN_STATUS_OK);

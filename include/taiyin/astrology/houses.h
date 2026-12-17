@@ -197,6 +197,30 @@ Status calc_sidereal_houses_tt(
     HouseResult* out
 ) noexcept;
 
+// No fallback to another house system. Takes explicit reference-plane flags from
+// sidereal.h. ECL_T0 and SSY_PLANE require a finite reference epoch; pass the
+// invalid split-date sentinel (0, NAN) for the other modes. Fixed planes report
+// the auxiliary ARMC of the house calculation, not the unshifted local GAST.
+Status calc_sidereal_houses_ut_ex(
+    const runtime::NativeCalcContext* context,
+    SplitJulianDate jd_ut,
+    int house_system_id,
+    int ayanamsha_id,
+    uint64_t sidereal_flags,
+    SplitJulianDate reference_epoch_jd,
+    HouseResult* out
+) noexcept;
+
+Status calc_sidereal_houses_tt_ex(
+    const runtime::NativeCalcContext* context,
+    SplitJulianDate jd_tt,
+    int house_system_id,
+    int ayanamsha_id,
+    uint64_t sidereal_flags,
+    SplitJulianDate reference_epoch_jd,
+    HouseResult* out
+) noexcept;
+
 // Locates an ecliptic longitude in an already computed cusp partition.
 // The longitude and the cusps must be in the same zodiac. This is a
 // longitude-only helper, separate from latitude-sensitive placement.

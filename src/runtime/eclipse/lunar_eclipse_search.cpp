@@ -1,6 +1,8 @@
 #include "taiyin/runtime/eclipse_search.h"
 
 #include "runtime/eclipse/eclipse_time.h"
+#include "runtime/eclipse/eclipse_track_eligibility.h"
+#include "runtime/eclipse/lunar_eclipse_trial.h"
 #include "runtime/eclipse/lunar_shadow_geometry.h"
 
 #include "taiyin/angle.h"
@@ -265,7 +267,8 @@ Status refine_lunar_greatest(
     uint64_t flags,
     SplitJulianDate* out_jd_tt,
     LunarShadowGeometry* out_geometry,
-    EphemerisEvalDiagnostic* diagnostic
+    EphemerisEvalDiagnostic* diagnostic,
+    const LunarApparentTrack* track
 ) noexcept {
     if (!context || !out_jd_tt || !out_geometry) {
         return TAIYIN_ERROR_INVALID_ARGUMENT;
@@ -279,13 +282,13 @@ Status refine_lunar_greatest(
         LunarShadowGeometry current;
         LunarShadowGeometry plus;
         Status status = evaluate_lunar_shadow_geometry(
-            context, center - kStepDays, flags, &minus, diagnostic);
+            context, center - kStepDays, flags, &minus, diagnostic, track);
         if (status != TAIYIN_STATUS_OK) return status;
         status = evaluate_lunar_shadow_geometry(
-            context, center, flags, &current, diagnostic);
+            context, center, flags, &current, diagnostic, track);
         if (status != TAIYIN_STATUS_OK) return status;
         status = evaluate_lunar_shadow_geometry(
-            context, center + kStepDays, flags, &plus, diagnostic);
+            context, center + kStepDays, flags, &plus, diagnostic, track);
         if (status != TAIYIN_STATUS_OK) return status;
 
         const double fm = transverse_distance_squared(minus);
@@ -312,7 +315,7 @@ Status refine_lunar_greatest(
     }
 
     const Status status = evaluate_lunar_shadow_geometry(
-        context, center, flags, out_geometry, diagnostic);
+        context, center, flags, out_geometry, diagnostic, track);
     if (status != TAIYIN_STATUS_OK) return status;
     *out_jd_tt = center;
     return TAIYIN_STATUS_OK;
@@ -329,20 +332,21 @@ Status evaluate_lunar_shadow_local_motion(
     SplitJulianDate jd_max,
     uint64_t flags,
     LunarShadowLocalMotion* out,
-    EphemerisEvalDiagnostic* diagnostic
+    EphemerisEvalDiagnostic* diagnostic,
+    const LunarApparentTrack* track
 ) noexcept {
     if (!context || !out) return TAIYIN_ERROR_INVALID_ARGUMENT;
     constexpr double kStepDays = 60.0 / 86400.0;
     LunarShadowGeometry minus;
     LunarShadowGeometry plus;
     Status status = evaluate_lunar_shadow_geometry(
-        context, jd_max - kStepDays, flags, &minus, diagnostic);
+        context, jd_max - kStepDays, flags, &minus, diagnostic, track);
     if (status != TAIYIN_STATUS_OK) return status;
     status = evaluate_lunar_shadow_geometry(
-        context, jd_max, flags, &out->center, diagnostic);
+        context, jd_max, flags, &out->center, diagnostic, track);
     if (status != TAIYIN_STATUS_OK) return status;
     status = evaluate_lunar_shadow_geometry(
-        context, jd_max + kStepDays, flags, &plus, diagnostic);
+        context, jd_max + kStepDays, flags, &plus, diagnostic, track);
     if (status != TAIYIN_STATUS_OK) return status;
 
     out->transverse_velocity_km_per_day = vector3_scale(
@@ -492,7 +496,8 @@ Status fit_lunar_shadow_elements(
     SplitJulianDate jd_max,
     uint64_t flags,
     LunarShadowElements* out,
-    EphemerisEvalDiagnostic* diagnostic
+    EphemerisEvalDiagnostic* diagnostic,
+    const LunarApparentTrack* track
 ) noexcept {
     if (!context || !out) return TAIYIN_ERROR_INVALID_ARGUMENT;
     const double spacing = 2.0 * kLunarElementHalfSpanDays
@@ -506,7 +511,8 @@ Status fit_lunar_shadow_elements(
             jd_max + offset,
             flags,
             &out->geometries[index],
-            diagnostic);
+            diagnostic,
+            track);
         if (status != TAIYIN_STATUS_OK) return status;
     }
     std::array<double, kLunarElementSampleCount> values;
@@ -690,7 +696,8 @@ Status solve_lunar_eclipse_for_meeus_k(
     int k,
     uint64_t flags,
     LunarEclipseResult* out,
-    EphemerisEvalDiagnostic* diagnostic
+    EphemerisEvalDiagnostic* diagnostic,
+    bool use_track = false
 ) noexcept {
     init_result(out);
 
@@ -698,12 +705,19 @@ Status solve_lunar_eclipse_for_meeus_k(
         return TAIYIN_STATUS_OK;
     }
     const SplitJulianDate jd_seed = meeus_max_jd(k);
+    LunarApparentTrack fit;
+    // The fit replaces only the original pair evaluator. If a node is
+    // unavailable, keep evaluating this lunation with the original code.
+    const LunarApparentTrack* track = use_track && include_contacts(flags)
+        && (flags & TAIYIN_ECLIPSE_LUNAR_LIMB_CORRECTION) == 0u
+        && !diagnostic && !context->source_tracker && eclipse_track_has_builtin_inputs(*context)
+        && fit_lunar_apparent_track(context, jd_seed, flags, &fit) ? &fit : nullptr;
 
     SplitJulianDate jd_max;
     LunarShadowGeometry geo_max;
     {
         const Status st = refine_lunar_greatest(
-            context, jd_seed, flags, &jd_max, &geo_max, diagnostic);
+            context, jd_seed, flags, &jd_max, &geo_max, diagnostic, track);
         if (st != TAIYIN_STATUS_OK) return st;
     }
 
@@ -717,7 +731,7 @@ Status solve_lunar_eclipse_for_meeus_k(
     if (include_contacts(flags)) {
         LunarShadowElements elements;
         const Status elements_status = fit_lunar_shadow_elements(
-            context, jd_max, flags, &elements, diagnostic);
+            context, jd_max, flags, &elements, diagnostic, track);
         if (elements_status != TAIYIN_STATUS_OK) return elements_status;
         LunarShadowLocalMotion fallback_motion;
         bool fallback_attempted = false;
@@ -732,7 +746,7 @@ Status solve_lunar_eclipse_for_meeus_k(
                 if (!fallback_attempted) {
                     fallback_attempted = true;
                     fallback_status = evaluate_lunar_shadow_local_motion(
-                        context, jd_max, flags, &fallback_motion, diagnostic);
+                        context, jd_max, flags, &fallback_motion, diagnostic, track);
                 }
                 solved = fallback_status == TAIYIN_STATUS_OK
                     && solve_moving_shadow_boundary(
@@ -807,7 +821,7 @@ Status solve_lunar_eclipse_at(
     }
 
     return solve_lunar_eclipse_for_meeus_k(
-        context, meeus_k_for_jd(jd_tt), flags, out, diagnostic);
+        context, meeus_k_for_jd(jd_tt), flags, out, diagnostic, true);
 }
 
 Status solve_lunar_eclipse_at_ut(
@@ -843,6 +857,14 @@ Status search_next_lunar_eclipse_tt(
     LunarEclipseResult* out,
     EphemerisEvalDiagnostic* diagnostic
 ) noexcept {
+    return search_next_lunar_eclipse_using_tt(
+        context, jd_start_tt, kind_filter, flags, out, diagnostic, true);
+}
+
+Status search_next_lunar_eclipse_using_tt(
+    const NativeCalcContext* context, SplitJulianDate jd_start_tt, uint32_t kind_filter,
+    uint64_t flags, LunarEclipseResult* out, EphemerisEvalDiagnostic* diagnostic, bool use_track
+) noexcept {
     if (context == nullptr || out == nullptr || !split_julian_date_is_finite(jd_start_tt)
         || !valid_eclipse_flags(flags)) {
         return TAIYIN_ERROR_INVALID_ARGUMENT;
@@ -874,7 +896,7 @@ Status search_next_lunar_eclipse_tt(
 
         // Candidate: solve at this lunation.
         const Status st = solve_lunar_eclipse_for_meeus_k(
-            context, ki, flags, out, diagnostic);
+            context, ki, flags, out, diagnostic, use_track);
         if (st != TAIYIN_STATUS_OK) {
             return st;
         }
@@ -909,6 +931,14 @@ Status search_next_lunar_eclipse_ut(
     LunarEclipseResultUt* out,
     EphemerisEvalDiagnostic* diagnostic
 ) noexcept {
+    return search_next_lunar_eclipse_using_ut(
+        context, jd_start_ut, kind_filter, flags, out, diagnostic, true);
+}
+
+Status search_next_lunar_eclipse_using_ut(
+    const NativeCalcContext* context, SplitJulianDate jd_start_ut, uint32_t kind_filter,
+    uint64_t flags, LunarEclipseResultUt* out, EphemerisEvalDiagnostic* diagnostic, bool use_track
+) noexcept {
     if (context == nullptr || out == nullptr || !split_julian_date_is_finite(jd_start_ut)
         || !valid_eclipse_flags(flags)) {
         return TAIYIN_ERROR_INVALID_ARGUMENT;
@@ -920,13 +950,14 @@ Status search_next_lunar_eclipse_ut(
     SplitJulianDate jd_start_tt;
     Status st = eclipse_ut_to_tt(*context, jd_start_ut, &jd_start_tt, nullptr, diagnostic);
     if (st != TAIYIN_STATUS_OK) return st;
-    st = search_next_lunar_eclipse_tt(
+    st = search_next_lunar_eclipse_using_tt(
         context,
         jd_start_tt,
         kind_filter,
         flags,
         &tt_result,
-        diagnostic);
+        diagnostic,
+        use_track);
     if (st != TAIYIN_STATUS_OK) {
         return st;
     }
@@ -943,6 +974,23 @@ Status search_lunar_eclipses_tt(
     size_t max_result_count,
     size_t* out_result_count,
     EphemerisEvalDiagnostic* diagnostic
+) noexcept {
+    return search_lunar_eclipses_trial_tt(
+        context, start_jd_tt, end_jd_tt, kind_filter, flags,
+        out_results, max_result_count, out_result_count, diagnostic, true);
+}
+
+Status search_lunar_eclipses_trial_tt(
+    const NativeCalcContext* context,
+    SplitJulianDate start_jd_tt,
+    SplitJulianDate end_jd_tt,
+    uint32_t kind_filter,
+    uint64_t flags,
+    LunarEclipseResult* out_results,
+    size_t max_result_count,
+    size_t* out_result_count,
+    EphemerisEvalDiagnostic* diagnostic,
+    bool use_track
 ) noexcept {
     if (context == nullptr || out_results == nullptr || out_result_count == nullptr
         || !split_julian_date_is_finite(start_jd_tt) || !split_julian_date_is_finite(end_jd_tt)
@@ -979,7 +1027,7 @@ Status search_lunar_eclipses_tt(
 
         LunarEclipseResult result;
         const Status st = solve_lunar_eclipse_for_meeus_k(
-            context, k, flags, &result, diagnostic);
+            context, k, flags, &result, diagnostic, use_track);
         if (st != TAIYIN_STATUS_OK) {
             return st;
         }

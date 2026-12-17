@@ -32,18 +32,9 @@ struct MatrixEvalData {
     const void* custom_output_frame_data;
 };
 
-struct RelativeToDeflectorEvalData {
-    const internal::CompiledEphemerisBlock* target_block;
-    const internal::CompiledEphemerisBlock* deflector_block;
-};
-
-struct MultiDeflectorRelativeEvalData {
-    const internal::CompiledEphemerisBlock* primary_block;
+struct ShapiroDeflectorEvalData {
     const internal::CompiledEphemerisBlock* const* deflector_blocks;
     int deflector_count;
-    int primary_deflector_index;
-    int target_id;
-    const int* deflector_ids;
 };
 
 bool need_velocity(uint32_t flags) noexcept {
@@ -415,118 +406,37 @@ bool eval_output_matrix(const SplitJulianDate& jd_tt, const void* data, Matrix3x
         0);
 }
 
-bool eval_relative_position(const SplitJulianDate& jd_tdb, const void* data, Vector3* out) noexcept {
-    const RelativeToDeflectorEvalData* eval_data = static_cast<const RelativeToDeflectorEvalData*>(data);
-    if (!eval_data || !out) {
-        return false;
-    }
-    Vector3 target;
-    Vector3 deflector;
-    if (!internal::eval_compiled_ephemeris_block_position(jd_tdb, eval_data->target_block, &target)
-        || !internal::eval_compiled_ephemeris_block_position(jd_tdb, eval_data->deflector_block, &deflector)) {
-        return false;
-    }
-    *out = vector3_subtract(target, deflector);
-    return finite_vector(*out);
+const internal::CompiledEphemerisBlock* shapiro_deflector_block(const void* data, int index) noexcept {
+    const auto* eval_data = static_cast<const ShapiroDeflectorEvalData*>(data);
+    return eval_data && index >= 0 && index < eval_data->deflector_count
+        ? eval_data->deflector_blocks[index] : nullptr;
 }
 
-bool eval_relative_velocity(const SplitJulianDate& jd_tdb, const void* data, Vector3* out) noexcept {
-    const RelativeToDeflectorEvalData* eval_data = static_cast<const RelativeToDeflectorEvalData*>(data);
-    if (!eval_data || !out) {
-        return false;
-    }
-    Vector3 target;
-    Vector3 deflector;
-    if (!internal::eval_compiled_ephemeris_block_velocity(jd_tdb, eval_data->target_block, &target)
-        || !internal::eval_compiled_ephemeris_block_velocity(jd_tdb, eval_data->deflector_block, &deflector)) {
-        return false;
-    }
-    *out = vector3_subtract(target, deflector);
-    return finite_vector(*out);
+bool eval_shapiro_target_position(const SplitJulianDate& jd_tdb, const void* data, Vector3* out) noexcept {
+    return internal::eval_compiled_ephemeris_block_position(
+        jd_tdb, static_cast<const internal::CompiledEphemerisBlock*>(data), out);
 }
 
-bool eval_relative_acceleration(const SplitJulianDate& jd_tdb, const void* data, Vector3* out) noexcept {
-    const RelativeToDeflectorEvalData* eval_data = static_cast<const RelativeToDeflectorEvalData*>(data);
-    if (!eval_data || !out) {
-        return false;
-    }
-    Vector3 target;
-    Vector3 deflector;
-    if (!internal::eval_compiled_ephemeris_block_acceleration(jd_tdb, eval_data->target_block, &target)
-        || !internal::eval_compiled_ephemeris_block_acceleration(jd_tdb, eval_data->deflector_block, &deflector)) {
-        return false;
-    }
-    *out = vector3_subtract(target, deflector);
-    return finite_vector(*out);
+bool eval_shapiro_target_velocity(const SplitJulianDate& jd_tdb, const void* data, Vector3* out) noexcept {
+    return internal::eval_compiled_ephemeris_block_velocity(
+        jd_tdb, static_cast<const internal::CompiledEphemerisBlock*>(data), out);
 }
 
-bool eval_deflector_relative_position(const SplitJulianDate& jd_tdb, const void* data, int deflector_index, Vector3* out) noexcept {
-    const MultiDeflectorRelativeEvalData* eval_data = static_cast<const MultiDeflectorRelativeEvalData*>(data);
-    if (!eval_data || !out || deflector_index < 0 || deflector_index >= eval_data->deflector_count) {
-        return false;
-    }
-    if (deflector_index == eval_data->primary_deflector_index) {
-        *out = zero_vector();
-        return true;
-    }
-    if (eval_data->deflector_ids && eval_data->deflector_ids[deflector_index] == eval_data->target_id) {
-        *out = zero_vector();
-        return true;
-    }
-    Vector3 deflector;
-    Vector3 primary;
-    if (!internal::eval_compiled_ephemeris_block_position(jd_tdb, eval_data->deflector_blocks[deflector_index], &deflector)
-        || !internal::eval_compiled_ephemeris_block_position(jd_tdb, eval_data->primary_block, &primary)) {
-        return false;
-    }
-    *out = vector3_subtract(deflector, primary);
-    return finite_vector(*out);
+bool eval_shapiro_target_acceleration(const SplitJulianDate& jd_tdb, const void* data, Vector3* out) noexcept {
+    return internal::eval_compiled_ephemeris_block_acceleration(
+        jd_tdb, static_cast<const internal::CompiledEphemerisBlock*>(data), out);
 }
 
-bool eval_deflector_relative_velocity(const SplitJulianDate& jd_tdb, const void* data, int deflector_index, Vector3* out) noexcept {
-    const MultiDeflectorRelativeEvalData* eval_data = static_cast<const MultiDeflectorRelativeEvalData*>(data);
-    if (!eval_data || !out || deflector_index < 0 || deflector_index >= eval_data->deflector_count) {
-        return false;
-    }
-    if (deflector_index == eval_data->primary_deflector_index) {
-        *out = zero_vector();
-        return true;
-    }
-    if (eval_data->deflector_ids && eval_data->deflector_ids[deflector_index] == eval_data->target_id) {
-        *out = zero_vector();
-        return true;
-    }
-    Vector3 deflector;
-    Vector3 primary;
-    if (!internal::eval_compiled_ephemeris_block_velocity(jd_tdb, eval_data->deflector_blocks[deflector_index], &deflector)
-        || !internal::eval_compiled_ephemeris_block_velocity(jd_tdb, eval_data->primary_block, &primary)) {
-        return false;
-    }
-    *out = vector3_subtract(deflector, primary);
-    return finite_vector(*out);
+bool eval_shapiro_deflector_position(const SplitJulianDate& jd_tdb, const void* data, int index, Vector3* out) noexcept {
+    return internal::eval_compiled_ephemeris_block_position(jd_tdb, shapiro_deflector_block(data, index), out);
 }
 
-bool eval_deflector_relative_acceleration(const SplitJulianDate& jd_tdb, const void* data, int deflector_index, Vector3* out) noexcept {
-    const MultiDeflectorRelativeEvalData* eval_data = static_cast<const MultiDeflectorRelativeEvalData*>(data);
-    if (!eval_data || !out || deflector_index < 0 || deflector_index >= eval_data->deflector_count) {
-        return false;
-    }
-    if (deflector_index == eval_data->primary_deflector_index) {
-        *out = zero_vector();
-        return true;
-    }
-    if (eval_data->deflector_ids && eval_data->deflector_ids[deflector_index] == eval_data->target_id) {
-        *out = zero_vector();
-        return true;
-    }
-    Vector3 deflector;
-    Vector3 primary;
-    if (!internal::eval_compiled_ephemeris_block_acceleration(jd_tdb, eval_data->deflector_blocks[deflector_index], &deflector)
-        || !internal::eval_compiled_ephemeris_block_acceleration(jd_tdb, eval_data->primary_block, &primary)) {
-        return false;
-    }
-    *out = vector3_subtract(deflector, primary);
-    return finite_vector(*out);
+bool eval_shapiro_deflector_velocity(const SplitJulianDate& jd_tdb, const void* data, int index, Vector3* out) noexcept {
+    return internal::eval_compiled_ephemeris_block_velocity(jd_tdb, shapiro_deflector_block(data, index), out);
+}
+
+bool eval_shapiro_deflector_acceleration(const SplitJulianDate& jd_tdb, const void* data, int index, Vector3* out) noexcept {
+    return internal::eval_compiled_ephemeris_block_acceleration(jd_tdb, shapiro_deflector_block(data, index), out);
 }
 
 bool eval_block_state_for_flags(
@@ -972,29 +882,9 @@ bool calc_apparent_with_matrix(
     }
     if ((flags & TAIYIN_APPARENT_LIGHT_TIME) != 0u) {
         if ((flags & TAIYIN_APPARENT_SHAPIRO_DELAY) != 0u) {
-            const internal::CompiledEphemerisBlock* solar_block = deflector_blocks[solar_deflector_index];
-            CartesianState solar;
-            if (!eval_block_state_for_flags(jd_tdb, solar_block, flags, &solar)) {
-                return false;
-            }
-
-            RelativeToDeflectorEvalData eval_data;
-            eval_data.target_block = target_block;
-            eval_data.deflector_block = solar_block;
-            MultiDeflectorRelativeEvalData multi_eval_data;
-            multi_eval_data.primary_block = solar_block;
-            multi_eval_data.deflector_blocks = deflector_blocks;
-            multi_eval_data.deflector_count = deflector_count;
-            multi_eval_data.primary_deflector_index = solar_deflector_index;
-            multi_eval_data.target_id = target_id;
-            multi_eval_data.deflector_ids = deflector_ids;
-            const Vector3 observer_heliocentric_position = vector3_subtract(observer.position_au, solar.position_au);
-            const Vector3 observer_heliocentric_velocity = need_velocity(flags)
-                ? vector3_subtract(observer.velocity_au_per_day, solar.velocity_au_per_day)
-                : zero_vector();
-            const Vector3 observer_heliocentric_acceleration = need_acceleration(flags)
-                ? vector3_subtract(observer.acceleration_au_per_day2, solar.acceleration_au_per_day2)
-                : zero_vector();
+            // Keep the geometric distance in the common inertial frame.
+            // Only the logarithmic delay term uses deflector-relative radii.
+            const ShapiroDeflectorEvalData multi_eval_data = {deflector_blocks, deflector_count};
             std::vector<double> shapiro_schwarzschild_radius;
             const double* shapiro_schwarzschild_radius_data = deflector_schwarzschild_radius_au;
             if (deflector_count > 0) {
@@ -1015,18 +905,18 @@ bool calc_apparent_with_matrix(
                 Vector3 retarded_acceleration;
                 if (!solve_light_time_acceleration_with_multi_shapiro(
                         jd_tdb,
-                        observer_heliocentric_position,
-                        observer_heliocentric_velocity,
-                        observer_heliocentric_acceleration,
-                        &eval_relative_position,
-                        &eval_relative_velocity,
-                        &eval_relative_acceleration,
-                        &eval_data,
+                        observer.position_au,
+                        observer.velocity_au_per_day,
+                        observer.acceleration_au_per_day2,
+                        &eval_shapiro_target_position,
+                        &eval_shapiro_target_velocity,
+                        &eval_shapiro_target_acceleration,
+                        target_block,
                         deflector_count,
                         shapiro_schwarzschild_radius_data,
-                        &eval_deflector_relative_position,
-                        &eval_deflector_relative_velocity,
-                        &eval_deflector_relative_acceleration,
+                        &eval_shapiro_deflector_position,
+                        &eval_shapiro_deflector_velocity,
+                        &eval_shapiro_deflector_acceleration,
                         &multi_eval_data,
                         TAIYIN_LIGHT_TIME_DAYS_PER_AU,
                         max_light_time_iterations,
@@ -1048,15 +938,15 @@ bool calc_apparent_with_matrix(
                 Vector3 retarded_velocity;
                 if (!solve_light_time_velocity_with_multi_shapiro(
                         jd_tdb,
-                        observer_heliocentric_position,
-                        observer_heliocentric_velocity,
-                        &eval_relative_position,
-                        &eval_relative_velocity,
-                        &eval_data,
+                        observer.position_au,
+                        observer.velocity_au_per_day,
+                        &eval_shapiro_target_position,
+                        &eval_shapiro_target_velocity,
+                        target_block,
                         deflector_count,
                         shapiro_schwarzschild_radius_data,
-                        &eval_deflector_relative_position,
-                        &eval_deflector_relative_velocity,
+                        &eval_shapiro_deflector_position,
+                        &eval_shapiro_deflector_velocity,
                         &multi_eval_data,
                         TAIYIN_LIGHT_TIME_DAYS_PER_AU,
                         max_light_time_iterations,
@@ -1074,12 +964,12 @@ bool calc_apparent_with_matrix(
                 Vector3 retarded_position;
                 if (!solve_light_time_position_with_multi_shapiro(
                         jd_tdb,
-                        observer_heliocentric_position,
-                        &eval_relative_position,
-                        &eval_data,
+                        observer.position_au,
+                        &eval_shapiro_target_position,
+                        target_block,
                         deflector_count,
                         shapiro_schwarzschild_radius_data,
-                        &eval_deflector_relative_position,
+                        &eval_shapiro_deflector_position,
                         &multi_eval_data,
                         TAIYIN_LIGHT_TIME_DAYS_PER_AU,
                         max_light_time_iterations,

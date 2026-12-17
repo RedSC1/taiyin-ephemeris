@@ -2,6 +2,7 @@
 #include "runtime/eclipse/solar_eclipse_direct_solver.h"
 
 #include "runtime/eclipse/eclipse_time.h"
+#include "runtime/eclipse/eclipse_track_eligibility.h"
 #include "runtime/eclipse/eclipse_radius_model.h"
 #include "runtime/apparent/fast_apparent.h"
 #include "runtime/eclipse/solar_shadow_geometry.h"
@@ -18,6 +19,7 @@
 #include "taiyin/time.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -175,6 +177,34 @@ bool context_gast_rad(
             out);
 }
 
+constexpr size_t kSolarTrackNodes = 9;
+constexpr double kSolarTrackHalfDays = 0.5;
+
+struct SolarApparentTrack {
+    SplitJulianDate center;
+    std::array<std::array<double, kSolarTrackNodes>, 6> coefficients;
+
+    bool evaluate(SplitJulianDate tt, double moon[3], double sun[3]) const noexcept {
+        const double x = (tt-center)/kSolarTrackHalfDays;
+        if (!std::isfinite(x) || std::fabs(x)>1.) return false;
+        for (size_t j=0;j<coefficients.size();++j) {
+            double b1=0., b2=0.;
+            for (size_t k=kSolarTrackNodes-1;k>0;--k) {
+                const double value=2.*x*b1-b2+coefficients[j][k];
+                b2=b1;
+                b1=value;
+            }
+            (j<3 ? moon : sun)[j%3]=x*b1-b2+coefficients[j][0];
+        }
+        return true;
+    }
+};
+
+struct SolarVectorEvaluation {
+    const SolarApparentTrack* track;
+    DirectSolarTrackStats* stats;
+};
+
 Status eval_solar_equatorial_vectors_km(
     const NativeCalcContext* context,
     SplitJulianDate jd_tt,
@@ -182,9 +212,15 @@ Status eval_solar_equatorial_vectors_km(
     FastApparentCorrectionSeries* corrections,
     double moon_km[3],
     double sun_km[3],
-    EphemerisEvalDiagnostic* diagnostic
+    EphemerisEvalDiagnostic* diagnostic,
+    const SolarVectorEvaluation* eval = nullptr
 ) noexcept {
     if (!context || !moon_km || !sun_km) return TAIYIN_ERROR_INVALID_ARGUMENT;
+    if (eval && eval->track && eval->track->evaluate(jd_tt, moon_km, sun_km)) {
+        if (eval->stats) ++eval->stats->interpolated_pairs;
+        return TAIYIN_STATUS_OK;
+    }
+    if (eval && eval->stats) ++eval->stats->direct_pairs;
     const double tdb_minus_tt = dispatch::eval_tdb(
         context->model_context.tdb_model_id, jd_tt, 0);
     SplitJulianDate jd_tdb = jd_tt;
@@ -227,6 +263,67 @@ Status eval_solar_equatorial_vectors_km(
     return TAIYIN_STATUS_OK;
 }
 
+bool build_solar_apparent_track(
+    const NativeCalcContext* context,
+    SplitJulianDate center,
+    uint64_t flags,
+    SolarApparentTrack* track,
+    DirectSolarTrackStats* stats,
+    bool guarded
+) noexcept {
+    struct Basis {
+        std::array<double,kSolarTrackNodes> nodes{};
+        std::array<std::array<double,kSolarTrackNodes>,kSolarTrackNodes> weights{};
+        Basis() noexcept {
+            for (size_t k=0;k<kSolarTrackNodes;++k) {
+                const double angle=TAIYIN_PI*(k+0.5)/kSolarTrackNodes;
+                nodes[k]=std::cos(angle);
+                for (size_t j=0;j<kSolarTrackNodes;++j) {
+                    weights[j][k]=(j == 0 ? 1. : 2.)/kSolarTrackNodes*std::cos(j*angle);
+                }
+            }
+        }
+    };
+    static const Basis basis;
+    const SolarVectorEvaluation exact{nullptr,stats};
+    double samples[kSolarTrackNodes][6]{};
+    for (size_t k=0;k<kSolarTrackNodes;++k) {
+        const auto tt=center+kSolarTrackHalfDays*basis.nodes[k];
+        if (eval_solar_equatorial_vectors_km(
+                context,tt,flags,nullptr,samples[k],samples[k]+3,nullptr,&exact)!=TAIYIN_STATUS_OK) {
+            return false;
+        }
+    }
+    track->center=center;
+    for (size_t j=0;j<6;++j) {
+        for (size_t n=0;n<kSolarTrackNodes;++n) {
+            double value=0.;
+            for (size_t k=0;k<kSolarTrackNodes;++k) value+=samples[k][j]*basis.weights[n][k];
+            track->coefficients[j][n]=value;
+        }
+    }
+
+    if (!guarded) return true;
+
+    // Two independent sentinels (not Chebyshev nodes). Compare the Moon
+    // displacement and the Sun's angular contribution at lunar distance.
+    for (double offset : {-0.5*kSolarTrackHalfDays,0.5*kSolarTrackHalfDays}) {
+        double moon[3],sun[3],fit_moon[3],fit_sun[3];
+        const auto tt=center+offset;
+        if (eval_solar_equatorial_vectors_km(
+                context,tt,flags,nullptr,moon,sun,nullptr,&exact)!=TAIYIN_STATUS_OK
+            || !track->evaluate(tt,fit_moon,fit_sun)) return false;
+        for (size_t j=0;j<3;++j) {
+            fit_moon[j]-=moon[j];
+            fit_sun[j]-=sun[j];
+        }
+        constexpr double kSentinelToleranceKm=0.00025;  // 0.25 m at the Moon
+        const double error=norm3(fit_moon)+norm3(fit_sun)*(norm3(moon)/norm3(sun));
+        if (!(error<=kSentinelToleranceKm)) return false;
+    }
+    return true;
+}
+
 // Compute the shadow geometry shared by the polynomial fit and exact contact
 // refinement.  This deliberately excludes UT/GAST: penumbral contact against
 // the oblate Earth depends on x/y/zeta, the cone radius, and declination, but
@@ -239,7 +336,8 @@ Status compute_besselian_shadow_geometry_tt(
     FastApparentCorrectionSeries* corrections,
     SolarBesselianElements* out,
     double* out_axis_ra_deg,
-    EphemerisEvalDiagnostic* diagnostic
+    EphemerisEvalDiagnostic* diagnostic,
+    const SolarVectorEvaluation* eval = nullptr
 ) noexcept {
     if (!context || !out || !split_julian_date_is_finite(jd_tt) || !std::isfinite(t_hours)) {
         return TAIYIN_ERROR_INVALID_ARGUMENT;
@@ -249,7 +347,7 @@ Status compute_besselian_shadow_geometry_tt(
     double moon_km[3] = {};
     double sun_km[3] = {};
     const Status st = eval_solar_equatorial_vectors_km(
-        context, jd_tt, flags, corrections, moon_km, sun_km, diagnostic);
+        context, jd_tt, flags, corrections, moon_km, sun_km, diagnostic, eval);
     if (st != TAIYIN_STATUS_OK) return st;
 
     double axis_unit[3] = {
@@ -304,7 +402,8 @@ Status compute_besselian_elements_tt(
     uint64_t flags,
     FastApparentCorrectionSeries* corrections,
     SolarBesselianElements* out,
-    EphemerisEvalDiagnostic* diagnostic
+    EphemerisEvalDiagnostic* diagnostic,
+    const SolarVectorEvaluation* eval = nullptr
 ) noexcept {
     double axis_ra_deg = 0.0;
     Status st = compute_besselian_shadow_geometry_tt(
@@ -315,7 +414,8 @@ Status compute_besselian_elements_tt(
         corrections,
         out,
         &axis_ra_deg,
-        diagnostic);
+        diagnostic,
+        eval);
     if (st != TAIYIN_STATUS_OK) return st;
 
     SplitJulianDate jd_ut;
@@ -986,7 +1086,8 @@ double exact_scalar(
     FastApparentCorrectionSeries* corrections,
     BesselianElementScratch* scratch,
     bool central,
-    EphemerisEvalDiagnostic* diagnostic
+    EphemerisEvalDiagnostic* diagnostic,
+    const SolarVectorEvaluation* eval = nullptr
 ) noexcept {
     if (central) {
         SolarBesselianElements e;
@@ -1001,7 +1102,8 @@ double exact_scalar(
             corrections,
             &e,
             nullptr,
-            diagnostic);
+            diagnostic,
+            eval);
         if (st != TAIYIN_STATUS_OK) return std::nan("");
         (void)scratch;
         SolarConeEarthPoint center;
@@ -1066,7 +1168,8 @@ double exact_scalar(
             corrections,
             &e,
             nullptr,
-            diagnostic);
+            diagnostic,
+            eval);
         if (st != TAIYIN_STATUS_OK) return std::nan("");
         SolarConeEarthTangency tangency;
         if (!maximize_solar_circular_cone_earth_discriminant(
@@ -1341,6 +1444,16 @@ void init_result(SolarEclipseResult* out) noexcept {
 struct DirectSolarEvent {
     SplitJulianDate center_jd_tt;
     FastApparentCorrectionSeries corrections;
+    SolarApparentTrack track;
+    SolarVectorEvaluation evaluation{nullptr,nullptr};
+    bool legacy = true;
+
+    FastApparentCorrectionSeries* correction_series() noexcept {
+        return legacy ? &corrections : nullptr;
+    }
+    const SolarVectorEvaluation* vector_evaluation() const noexcept {
+        return legacy ? nullptr : &evaluation;
+    }
 };
 
 Status direct_axis_distance2_km(
@@ -1349,13 +1462,14 @@ Status direct_axis_distance2_km(
     uint64_t flags,
     FastApparentCorrectionSeries* corrections,
     double* out_distance2_km,
-    EphemerisEvalDiagnostic* diagnostic
+    EphemerisEvalDiagnostic* diagnostic,
+    const SolarVectorEvaluation* eval
 ) noexcept {
     if (!context || !out_distance2_km) return TAIYIN_ERROR_INVALID_ARGUMENT;
     double moon_km[3] = {};
     double sun_km[3] = {};
     const Status st = eval_solar_equatorial_vectors_km(
-        context, jd_tt, flags, corrections, moon_km, sun_km, diagnostic);
+        context, jd_tt, flags, corrections, moon_km, sun_km, diagnostic, eval);
     if (st != TAIYIN_STATUS_OK) return st;
 
     // Shadow line L(s) = Moon + s*u, with u pointing from Sun through Moon.
@@ -1384,9 +1498,10 @@ Status refine_direct_greatest(
     uint64_t flags,
     FastApparentCorrectionSeries* corrections,
     SplitJulianDate* out_jd_tt,
-    EphemerisEvalDiagnostic* diagnostic
+    EphemerisEvalDiagnostic* diagnostic,
+    const SolarVectorEvaluation* eval
 ) noexcept {
-    if (!context || !corrections || !out_jd_tt) return TAIYIN_ERROR_INVALID_ARGUMENT;
+    if (!context || !out_jd_tt) return TAIYIN_ERROR_INVALID_ARGUMENT;
     SplitJulianDate t = seed_jd_tt;
 
     // The first three scales move the Meeus conjunction seed onto the shadow
@@ -1408,13 +1523,13 @@ Status refine_direct_greatest(
         double f0 = 0.0;
         double fp = 0.0;
         Status st = direct_axis_distance2_km(
-            context, t - step, flags, corrections, &fm, diagnostic);
+            context, t - step, flags, corrections, &fm, diagnostic, eval);
         if (st != TAIYIN_STATUS_OK) return st;
         st = direct_axis_distance2_km(
-            context, t, flags, corrections, &f0, diagnostic);
+            context, t, flags, corrections, &f0, diagnostic, eval);
         if (st != TAIYIN_STATUS_OK) return st;
         st = direct_axis_distance2_km(
-            context, t + step, flags, corrections, &fp, diagnostic);
+            context, t + step, flags, corrections, &fp, diagnostic, eval);
         if (st != TAIYIN_STATUS_OK) return st;
 
         const double curvature = fm - 2.0 * f0 + fp;
@@ -1443,10 +1558,11 @@ double direct_contact_scalar(
         event->center_jd_tt,
         jd_tt,
         flags,
-        &event->corrections,
+        event->correction_series(),
         nullptr,
         central,
-        diagnostic);
+        diagnostic,
+        event->vector_evaluation());
 }
 
 Status find_direct_contact(
@@ -1728,7 +1844,9 @@ Status refine_hybrid_kind(
     uint64_t flags,
     FastApparentCorrectionSeries* corrections,
     SolarEclipseResult* out,
-    EphemerisEvalDiagnostic* diagnostic
+    EphemerisEvalDiagnostic* diagnostic,
+    const SolarVectorEvaluation* eval = nullptr,
+    bool* uncertain = nullptr
 ) noexcept {
     if ((out->kind & TAIYIN_ECLIPSE_CENTRAL) == 0) return TAIYIN_STATUS_OK;
     if ((out->kind & (TAIYIN_ECLIPSE_TOTAL | TAIYIN_ECLIPSE_ANNULAR)) == 0) return TAIYIN_STATUS_OK;
@@ -1741,7 +1859,7 @@ Status refine_hybrid_kind(
         if (!split_julian_date_is_finite(samples[i])) continue;
         SolarBesselianElements e;
         const Status st = compute_besselian_shadow_geometry_tt(
-            context, samples[i], 0.0, flags, corrections, &e, nullptr, diagnostic);
+            context, samples[i], 0.0, flags, corrections, &e, nullptr, diagnostic, eval);
         if (st != TAIYIN_STATUS_OK) return st;
         SolarGeneratorEarthIntersection axis;
         if (!intersect_solar_generator_with_oblate_earth(
@@ -1762,6 +1880,7 @@ Status refine_hybrid_kind(
             z = axis.point_shadow_frame[j].z;
         }
         const double core = e.l2 + z * e.tan_f2;
+        if (uncertain && std::fabs(core)*TAIYIN_WGS84_A_KM<0.5) *uncertain=true;
         if (core >= 0.0) has_total = true;
         else has_annular = true;
     }
@@ -1813,6 +1932,16 @@ bool direct_kind_may_match_filter(
 
 }  // namespace
 
+const DirectSolarEvaluationPolicy& default_solar_evaluation_policy() noexcept {
+    static const DirectSolarEvaluationPolicy policy = [] {
+        DirectSolarEvaluationPolicy out;
+        out.use_track = true;
+        out.guarded = false;
+        return out;
+    }();
+    return policy;
+}
+
 Status solve_solar_eclipse_direct_for_meeus_k(
     const NativeCalcContext* context,
     int k,
@@ -1822,7 +1951,8 @@ Status solve_solar_eclipse_direct_for_meeus_k(
     bool refine_central_kind,
     SolarEclipseResult* out,
     EphemerisEvalDiagnostic* diagnostic,
-    const DirectSolarSearchWindow* window
+    const DirectSolarSearchWindow* window,
+    const DirectSolarEvaluationPolicy* policy
 ) noexcept {
     if (!context || !out) return TAIYIN_ERROR_INVALID_ARGUMENT;
     init_result(out);
@@ -1834,6 +1964,30 @@ Status solve_solar_eclipse_direct_for_meeus_k(
 
     DirectSolarEvent event;
     event.center_jd_tt = solar_meeus_new_moon_jd(k);
+    if (diagnostic || context->source_tracker || (flags & TAIYIN_ECLIPSE_LUNAR_LIMB_CORRECTION)) {
+        policy=nullptr;
+    }
+    event.evaluation.stats=policy ? policy->stats : nullptr;
+    DirectSolarTrackStats* stats=event.evaluation.stats;
+    const bool guarded = policy && policy->guarded;
+    if (policy && policy->use_track && eclipse_track_has_builtin_inputs(*context)) {
+        if (!build_solar_apparent_track(context,event.center_jd_tt,flags,&event.track,stats,guarded)) {
+            if (stats) ++stats->rejected_fit;
+        } else {
+            event.evaluation.track=&event.track;
+            if (stats) ++stats->built;
+        }
+    }
+    const bool fitted=event.evaluation.track!=nullptr;
+    event.legacy = !policy || (policy->use_track && !fitted);
+    const bool guard_fit = fitted && guarded;
+    const auto retry_exact=[&](size_t DirectSolarTrackStats::*reason) noexcept {
+        DirectSolarEvaluationPolicy exact;
+        exact.stats=stats;
+        if (stats) ++(stats->*reason);
+        return solve_solar_eclipse_direct_for_meeus_k(
+            context,k,flags,kind_filter,fill_location,refine_central_kind,out,diagnostic,window,&exact);
+    };
     FastApparentOptions options;
     options.frame = FAST_APPARENT_TRUE_EQUATOR_OF_DATE;
     options.with_velocity = false;
@@ -1841,7 +1995,8 @@ Status solve_solar_eclipse_direct_for_meeus_k(
     FastApparentCorrectionConfig correction_config;
     correction_config.initial_half_days = 0.5;
     correction_config.sample_step_days = 3.0 / 24.0;
-    Status st = init_fast_correction_series(
+    Status st = TAIYIN_STATUS_OK;
+    if (event.legacy) st = init_fast_correction_series(
         context,
         TAIYIN_BODY_MOON,
         TAIYIN_BODY_SUN,
@@ -1857,10 +2012,12 @@ Status solve_solar_eclipse_direct_for_meeus_k(
         context,
         event.center_jd_tt,
         flags,
-        &event.corrections,
+        event.correction_series(),
         &greatest_jd_tt,
-        diagnostic);
-    if (st != TAIYIN_STATUS_OK) return st;
+        diagnostic,
+        event.vector_evaluation());
+    if (st != TAIYIN_STATUS_OK)
+        return fitted ? retry_exact(&DirectSolarTrackStats::rejected_fit) : st;
     // Search windows constrain the exact maximum, not the Meeus seed or the
     // contacts. There is no need to classify or finish an out-of-window event.
     if (window != nullptr && !window->contains(greatest_jd_tt)) return TAIYIN_STATUS_OK;
@@ -1871,23 +2028,30 @@ Status solve_solar_eclipse_direct_for_meeus_k(
         greatest_jd_tt,
         (greatest_jd_tt - event.center_jd_tt) * 24.0,
         flags,
-        &event.corrections,
+        event.correction_series(),
         &greatest,
-        diagnostic);
-    if (st != TAIYIN_STATUS_OK) return st;
+        diagnostic,
+        event.vector_evaluation());
+    if (st != TAIYIN_STATUS_OK)
+        return fitted ? retry_exact(&DirectSolarTrackStats::rejected_fit) : st;
 
+    constexpr double kGrazingDiscriminant=1.e-3;
     const double penumbral_discriminant = direct_contact_scalar(
         context, &event, greatest_jd_tt, flags, false, diagnostic);
     if (!std::isfinite(penumbral_discriminant)) {
-        return TAIYIN_EPHEMERIS_ERROR_EVAL_FAILED;
+        return fitted ? retry_exact(&DirectSolarTrackStats::rejected_fit) : TAIYIN_EPHEMERIS_ERROR_EVAL_FAILED;
     }
+    if (guard_fit && std::fabs(penumbral_discriminant)<kGrazingDiscriminant)
+        return retry_exact(&DirectSolarTrackStats::grazing_retry);
     if (penumbral_discriminant < 0.0) return TAIYIN_STATUS_OK;
 
     const double central_discriminant = direct_contact_scalar(
         context, &event, greatest_jd_tt, flags, true, diagnostic);
     if (!std::isfinite(central_discriminant)) {
-        return TAIYIN_EPHEMERIS_ERROR_EVAL_FAILED;
+        return fitted ? retry_exact(&DirectSolarTrackStats::rejected_fit) : TAIYIN_EPHEMERIS_ERROR_EVAL_FAILED;
     }
+    if (guard_fit && std::fabs(central_discriminant)<kGrazingDiscriminant)
+        return retry_exact(&DirectSolarTrackStats::grazing_retry);
     const bool central = central_discriminant >= 0.0;
 
     SolarConeEarthTangency core_tangency;
@@ -1901,8 +2065,10 @@ Status solve_solar_eclipse_direct_for_meeus_k(
             TAIYIN_PI / 2.0 + greatest.d_deg * TAIYIN_PI / 180.0,
             kEarthAxisRatio,
             &core_tangency)) {
-        return TAIYIN_EPHEMERIS_ERROR_EVAL_FAILED;
+        return fitted ? retry_exact(&DirectSolarTrackStats::rejected_fit) : TAIYIN_EPHEMERIS_ERROR_EVAL_FAILED;
     }
+    if (guard_fit && core_tangency.valid && std::fabs(core_tangency.normalized_discriminant)<kGrazingDiscriminant)
+        return retry_exact(&DirectSolarTrackStats::grazing_retry);
     const bool core_reaches_earth = core_tangency.valid
         && core_tangency.normalized_discriminant >= 0.0;
     const uint32_t centrality = central
@@ -1960,28 +2126,45 @@ Status solve_solar_eclipse_direct_for_meeus_k(
         st = find_direct_contact(
             context, &event, greatest_jd_tt, flags, false, -1,
             &out->contact_jd_tt[TAIYIN_SOLAR_ECLIPSE_CONTACT_P1], diagnostic);
-        if (st != TAIYIN_STATUS_OK) return st;
+        if (st != TAIYIN_STATUS_OK)
+            return fitted ? retry_exact(&DirectSolarTrackStats::contact_retry) : st;
         st = find_direct_contact(
             context, &event, greatest_jd_tt, flags, false, 1,
             &out->contact_jd_tt[TAIYIN_SOLAR_ECLIPSE_CONTACT_P4], diagnostic);
-        if (st != TAIYIN_STATUS_OK) return st;
+        if (st != TAIYIN_STATUS_OK)
+            return fitted ? retry_exact(&DirectSolarTrackStats::contact_retry) : st;
+        if (fitted && (!split_julian_date_is_finite(out->contact_jd_tt[TAIYIN_SOLAR_ECLIPSE_CONTACT_P1])
+                       || !split_julian_date_is_finite(out->contact_jd_tt[TAIYIN_SOLAR_ECLIPSE_CONTACT_P4]))) {
+            return retry_exact(&DirectSolarTrackStats::contact_retry);
+        }
     }
 
     if (central && (include_global_contacts || refine_central_kind)) {
         st = find_direct_contact(
             context, &event, greatest_jd_tt, flags, true, -1,
             &out->contact_jd_tt[TAIYIN_SOLAR_ECLIPSE_CONTACT_C1], diagnostic);
-        if (st != TAIYIN_STATUS_OK) return st;
+        if (st != TAIYIN_STATUS_OK)
+            return fitted ? retry_exact(&DirectSolarTrackStats::contact_retry) : st;
         st = find_direct_contact(
             context, &event, greatest_jd_tt, flags, true, 1,
             &out->contact_jd_tt[TAIYIN_SOLAR_ECLIPSE_CONTACT_C4], diagnostic);
-        if (st != TAIYIN_STATUS_OK) return st;
+        if (st != TAIYIN_STATUS_OK)
+            return fitted ? retry_exact(&DirectSolarTrackStats::contact_retry) : st;
+        if (fitted && (!split_julian_date_is_finite(out->contact_jd_tt[TAIYIN_SOLAR_ECLIPSE_CONTACT_C1])
+                       || !split_julian_date_is_finite(out->contact_jd_tt[TAIYIN_SOLAR_ECLIPSE_CONTACT_C4]))) {
+            return retry_exact(&DirectSolarTrackStats::contact_retry);
+        }
     }
 
     if (refine_central_kind && central && core_reaches_earth) {
-        st = refine_hybrid_kind(
-            context, flags, &event.corrections, out, diagnostic);
-        if (st != TAIYIN_STATUS_OK) return st;
+        bool uncertain=false;
+        const SolarVectorEvaluation exact{nullptr,stats};
+        st = refine_hybrid_kind(context,flags,event.correction_series(),out,diagnostic,
+                               guard_fit ? &exact : event.vector_evaluation(),guard_fit ? &uncertain : nullptr);
+        if (st != TAIYIN_STATUS_OK)
+            return fitted ? retry_exact(&DirectSolarTrackStats::hybrid_retry) : st;
+        if (guard_fit && (uncertain || (out->kind & TAIYIN_ECLIPSE_HYBRID)))
+            return retry_exact(&DirectSolarTrackStats::hybrid_retry);
     }
     if (!include_global_contacts) {
         out->contact_jd_tt[TAIYIN_SOLAR_ECLIPSE_CONTACT_P1] = invalid_jd();

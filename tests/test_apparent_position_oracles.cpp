@@ -297,102 +297,63 @@ bool velocity_from_block(
     return taiyin::internal::eval_compiled_ephemeris_block_velocity(jd_tdb, block, out);
 }
 
-struct RelativeBlockData {
-    const taiyin::internal::CompiledEphemerisBlock* target;
-    const taiyin::internal::CompiledEphemerisBlock* deflector;
-};
-
-bool relative_position_from_blocks(
+// Independent endpoint calculation using raw barycentric SPK states.
+bool reference_barycentric_shapiro(
     const taiyin::SplitJulianDate& jd_tdb,
-    const void* data,
-    taiyin::Vector3* out
+    const taiyin::CartesianState& observer,
+    const taiyin::internal::CompiledEphemerisBlock& target,
+    const taiyin::internal::CompiledEphemerisBlock* const* deflectors,
+    const double* schwarzschild_radius_au,
+    int count,
+    taiyin::Vector3* out_position,
+    taiyin::Vector3* out_velocity,
+    double* out_tau,
+    double* out_tau_rate
 ) {
-    const RelativeBlockData* blocks = static_cast<const RelativeBlockData*>(data);
-    if (!blocks || !out) {
-        return false;
+    using namespace taiyin;
+    double tau = 0.0;
+    const double c_inv = TAIYIN_LIGHT_TIME_DAYS_PER_AU;
+    for (int i = 0; i < 12; ++i) {
+        const auto emission = jd_tdb - tau;
+        CartesianState t;
+        if (!internal::eval_compiled_ephemeris_block(emission, &target, &t)) return false;
+        const Vector3 sight = vector3_subtract(t.position_au, observer.position_au);
+        const double r = vector3_norm(sight);
+        const Vector3 unit = vector3_scale(sight, 1.0 / r);
+        const double r_by_reception = -vector3_dot(unit, observer.velocity_au_per_day);
+        const double r_by_emission = vector3_dot(unit, t.velocity_au_per_day);
+        double next_tau = r * c_inv;
+        double by_reception = r_by_reception * c_inv;
+        double by_emission = r_by_emission * c_inv;
+        for (int d = 0; d < count; ++d) {
+            CartesianState def;
+            if (!internal::eval_compiled_ephemeris_block(emission, deflectors[d], &def)) return false;
+            const Vector3 rx = vector3_subtract(observer.position_au, def.position_au);
+            const Vector3 tx = vector3_subtract(t.position_au, def.position_au);
+            const double rx_norm = vector3_norm(rx);
+            const double tx_norm = vector3_norm(tx);
+            const double sum = rx_norm + tx_norm;
+            const double factor = c_inv * schwarzschild_radius_au[d];
+            next_tau += factor * std::log1p(2.0 * r / (sum - r));
+            const auto derivative = [&](double sum_dot, double r_dot) {
+                return factor * ((sum_dot + r_dot) / (sum + r) - (sum_dot - r_dot) / (sum - r));
+            };
+            by_reception += derivative(vector3_dot(rx, observer.velocity_au_per_day) / rx_norm, r_by_reception);
+            by_emission += derivative(
+                vector3_dot(tx, vector3_subtract(t.velocity_au_per_day, def.velocity_au_per_day)) / tx_norm
+                - vector3_dot(rx, def.velocity_au_per_day) / rx_norm, r_by_emission);
+        }
+        if (std::fabs(tau - next_tau) < 1.0e-16) {
+            *out_tau = next_tau;
+            *out_tau_rate = (by_reception + by_emission) / (1.0 + by_emission);
+            *out_position = sight;
+            *out_velocity = vector3_subtract(
+                vector3_scale(t.velocity_au_per_day, 1.0 - *out_tau_rate), observer.velocity_au_per_day);
+            return true;
+        }
+        tau = next_tau;
     }
-    taiyin::Vector3 target;
-    taiyin::Vector3 deflector;
-    if (!taiyin::internal::eval_compiled_ephemeris_block_position(jd_tdb, blocks->target, &target)
-        || !taiyin::internal::eval_compiled_ephemeris_block_position(jd_tdb, blocks->deflector, &deflector)) {
-        return false;
-    }
-    *out = taiyin::vector3_subtract(target, deflector);
-    return true;
-}
-
-bool relative_velocity_from_blocks(
-    const taiyin::SplitJulianDate& jd_tdb,
-    const void* data,
-    taiyin::Vector3* out
-) {
-    const RelativeBlockData* blocks = static_cast<const RelativeBlockData*>(data);
-    if (!blocks || !out) {
-        return false;
-    }
-    taiyin::Vector3 target;
-    taiyin::Vector3 deflector;
-    if (!taiyin::internal::eval_compiled_ephemeris_block_velocity(jd_tdb, blocks->target, &target)
-        || !taiyin::internal::eval_compiled_ephemeris_block_velocity(jd_tdb, blocks->deflector, &deflector)) {
-        return false;
-    }
-    *out = taiyin::vector3_subtract(target, deflector);
-    return true;
-}
-
-struct MultiRelativeBlockData {
-    const taiyin::internal::CompiledEphemerisBlock* primary;
-    const taiyin::internal::CompiledEphemerisBlock* const* deflectors;
-    int count;
-    int primary_index;
-};
-
-bool deflector_relative_position_from_blocks(
-    const taiyin::SplitJulianDate& jd_tdb,
-    const void* data,
-    int index,
-    taiyin::Vector3* out
-) {
-    const MultiRelativeBlockData* blocks = static_cast<const MultiRelativeBlockData*>(data);
-    if (!blocks || !out || index < 0 || index >= blocks->count) {
-        return false;
-    }
-    if (index == blocks->primary_index) {
-        *out = taiyin::Vector3{ 0.0, 0.0, 0.0 };
-        return true;
-    }
-    taiyin::Vector3 deflector;
-    taiyin::Vector3 primary;
-    if (!taiyin::internal::eval_compiled_ephemeris_block_position(jd_tdb, blocks->deflectors[index], &deflector)
-        || !taiyin::internal::eval_compiled_ephemeris_block_position(jd_tdb, blocks->primary, &primary)) {
-        return false;
-    }
-    *out = taiyin::vector3_subtract(deflector, primary);
-    return true;
-}
-
-bool deflector_relative_velocity_from_blocks(
-    const taiyin::SplitJulianDate& jd_tdb,
-    const void* data,
-    int index,
-    taiyin::Vector3* out
-) {
-    const MultiRelativeBlockData* blocks = static_cast<const MultiRelativeBlockData*>(data);
-    if (!blocks || !out || index < 0 || index >= blocks->count) {
-        return false;
-    }
-    if (index == blocks->primary_index) {
-        *out = taiyin::Vector3{ 0.0, 0.0, 0.0 };
-        return true;
-    }
-    taiyin::Vector3 deflector;
-    taiyin::Vector3 primary;
-    if (!taiyin::internal::eval_compiled_ephemeris_block_velocity(jd_tdb, blocks->deflectors[index], &deflector)
-        || !taiyin::internal::eval_compiled_ephemeris_block_velocity(jd_tdb, blocks->primary, &primary)) {
-        return false;
-    }
-    *out = taiyin::vector3_subtract(deflector, primary);
-    return true;
+    return false;
 }
 
 void check_de441_mars_aberration_matches_correction_helper() {
@@ -634,37 +595,19 @@ void check_de441_mars_shapiro_matches_correction_helper() {
     expect_true(eval_compiled_ephemeris_block(jd_tdb, &earth_block, &earth_state), "eval Earth SSB state for Shapiro");
     expect_true(eval_compiled_ephemeris_block(jd_tdb, &sun_block, &sun_state), "eval Sun SSB state for Shapiro");
 
-    const taiyin::Vector3 observer_heliocentric_position = taiyin::vector3_subtract(
-        earth_state.position_au,
-        sun_state.position_au);
-    const taiyin::Vector3 observer_heliocentric_velocity = taiyin::vector3_subtract(
-        earth_state.velocity_au_per_day,
-        sun_state.velocity_au_per_day);
-    RelativeBlockData relative_blocks = { &mars_block, &sun_block };
+    const CompiledEphemerisBlock* reference_deflectors[] = {&sun_block};
+    const double reference_radii[] = {taiyin::TAIYIN_SOLAR_SCHWARZSCHILD_RADIUS_AU};
     taiyin::Vector3 manual_astrometric_position;
     taiyin::Vector3 manual_astrometric_velocity;
-    taiyin::Vector3 retarded_mars_position;
-    taiyin::Vector3 retarded_mars_velocity;
     double manual_light_time = 0.0;
     double manual_light_time_rate = 0.0;
     expect_true(
-        taiyin::solve_light_time_velocity_with_shapiro(
-            jd_tdb,
-            observer_heliocentric_position,
-            observer_heliocentric_velocity,
-            &relative_position_from_blocks,
-            &relative_velocity_from_blocks,
-            &relative_blocks,
-            taiyin::TAIYIN_LIGHT_TIME_DAYS_PER_AU,
-            taiyin::TAIYIN_SOLAR_SCHWARZSCHILD_RADIUS_AU * taiyin::TAIYIN_LIGHT_TIME_DAYS_PER_AU,
-            8,
-            1.0e-14,
+        reference_barycentric_shapiro(
+            jd_tdb, earth_state, mars_block, reference_deflectors, reference_radii, 1,
             &manual_astrometric_position,
             &manual_astrometric_velocity,
             &manual_light_time,
-            &manual_light_time_rate,
-            &retarded_mars_position,
-            &retarded_mars_velocity),
+            &manual_light_time_rate),
         "manual Mars Shapiro light-time velocity oracle");
 
     const CompiledEphemerisBlock* deflectors[] = { &sun_block };
@@ -797,12 +740,8 @@ void check_de441_mars_multi_shapiro_matches_correction_helper() {
     expect_true(eval_compiled_ephemeris_block(jd_tdb, &earth_block, &earth_state), "eval Earth SSB state for multi-Shapiro");
     expect_true(eval_compiled_ephemeris_block(jd_tdb, &sun_block, &sun_state), "eval Sun SSB state for multi-Shapiro");
 
-    const taiyin::Vector3 observer_heliocentric_position = taiyin::vector3_subtract(earth_state.position_au, sun_state.position_au);
-    const taiyin::Vector3 observer_heliocentric_velocity = taiyin::vector3_subtract(earth_state.velocity_au_per_day, sun_state.velocity_au_per_day);
-    RelativeBlockData relative_blocks = { &mars_block, &sun_block };
     const CompiledEphemerisBlock* deflectors[] = { &sun_block, &jupiter_block };
     const int deflector_ids[] = { 10, 5 };
-    MultiRelativeBlockData multi_blocks = { &sun_block, deflectors, 2, 0 };
     const double jupiter_schwarzschild_radius = taiyin::TAIYIN_SOLAR_SCHWARZSCHILD_RADIUS_AU * 0.0009547919;
     const double schwarzschild_radius[] = {
         taiyin::TAIYIN_SOLAR_SCHWARZSCHILD_RADIUS_AU,
@@ -810,32 +749,15 @@ void check_de441_mars_multi_shapiro_matches_correction_helper() {
     };
     taiyin::Vector3 manual_astrometric_position;
     taiyin::Vector3 manual_astrometric_velocity;
-    taiyin::Vector3 retarded_mars_position;
-    taiyin::Vector3 retarded_mars_velocity;
     double manual_light_time = 0.0;
     double manual_light_time_rate = 0.0;
     expect_true(
-        taiyin::solve_light_time_velocity_with_multi_shapiro(
-            jd_tdb,
-            observer_heliocentric_position,
-            observer_heliocentric_velocity,
-            &relative_position_from_blocks,
-            &relative_velocity_from_blocks,
-            &relative_blocks,
-            2,
-            schwarzschild_radius,
-            &deflector_relative_position_from_blocks,
-            &deflector_relative_velocity_from_blocks,
-            &multi_blocks,
-            taiyin::TAIYIN_LIGHT_TIME_DAYS_PER_AU,
-            8,
-            1.0e-14,
+        reference_barycentric_shapiro(
+            jd_tdb, earth_state, mars_block, deflectors, schwarzschild_radius, 2,
             &manual_astrometric_position,
             &manual_astrometric_velocity,
             &manual_light_time,
-            &manual_light_time_rate,
-            &retarded_mars_position,
-            &retarded_mars_velocity),
+            &manual_light_time_rate),
         "manual Mars Sun+Jupiter Shapiro light-time velocity oracle");
 
     const double deflection_limit[] = { taiyin::TAIYIN_SOLAR_DEFLECTION_LIMIT, taiyin::TAIYIN_SOLAR_DEFLECTION_LIMIT };
@@ -972,37 +894,19 @@ void check_de441_mars_deflection_aberration_horizons_oracle() {
     expect_true(eval_compiled_ephemeris_block(jd_tdb, &earth_block, &earth_state), "eval Earth SSB state for deflection");
     expect_true(eval_compiled_ephemeris_block(jd_tdb, &sun_block, &sun_state), "eval Sun SSB state for deflection");
 
-    const taiyin::Vector3 observer_heliocentric_position = taiyin::vector3_subtract(
-        earth_state.position_au,
-        sun_state.position_au);
-    const taiyin::Vector3 observer_heliocentric_velocity = taiyin::vector3_subtract(
-        earth_state.velocity_au_per_day,
-        sun_state.velocity_au_per_day);
-    RelativeBlockData relative_blocks = { &mars_block, &sun_block };
+    const CompiledEphemerisBlock* reference_deflectors[] = {&sun_block};
+    const double reference_radii[] = {taiyin::TAIYIN_SOLAR_SCHWARZSCHILD_RADIUS_AU};
     taiyin::Vector3 manual_astrometric_position;
     taiyin::Vector3 manual_astrometric_velocity;
-    taiyin::Vector3 retarded_mars_position;
-    taiyin::Vector3 retarded_mars_velocity;
     double manual_light_time = 0.0;
     double manual_light_time_rate = 0.0;
     expect_true(
-        taiyin::solve_light_time_velocity_with_shapiro(
-            jd_tdb,
-            observer_heliocentric_position,
-            observer_heliocentric_velocity,
-            &relative_position_from_blocks,
-            &relative_velocity_from_blocks,
-            &relative_blocks,
-            taiyin::TAIYIN_LIGHT_TIME_DAYS_PER_AU,
-            taiyin::TAIYIN_SOLAR_SCHWARZSCHILD_RADIUS_AU * taiyin::TAIYIN_LIGHT_TIME_DAYS_PER_AU,
-            8,
-            1.0e-14,
+        reference_barycentric_shapiro(
+            jd_tdb, earth_state, mars_block, reference_deflectors, reference_radii, 1,
             &manual_astrometric_position,
             &manual_astrometric_velocity,
             &manual_light_time,
-            &manual_light_time_rate,
-            &retarded_mars_position,
-            &retarded_mars_velocity),
+            &manual_light_time_rate),
         "manual Mars Shapiro light-time velocity for deflection oracle");
 
     taiyin::Vector3 manual_deflected_position;
@@ -1029,8 +933,8 @@ void check_de441_mars_deflection_aberration_horizons_oracle() {
         taiyin::apply_annual_aberration(
             manual_deflected_position,
             manual_deflected_velocity,
-            observer_heliocentric_position,
-            observer_heliocentric_velocity,
+            taiyin::vector3_subtract(earth_state.position_au, sun_state.position_au),
+            taiyin::vector3_subtract(earth_state.velocity_au_per_day, sun_state.velocity_au_per_day),
             earth_state.velocity_au_per_day,
             earth_state.acceleration_au_per_day2,
             taiyin::TAIYIN_LIGHT_TIME_DAYS_PER_AU,

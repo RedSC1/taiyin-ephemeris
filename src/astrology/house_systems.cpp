@@ -758,11 +758,12 @@ bool eval_house_system_model(
     }
 }
 
-Status calc_houses_from_armc(
+Status internal::calc_houses_from_armc_with_policy(
     double armc_rad,
     double observer_latitude_rad,
     double true_obliquity_rad,
     int house_system_id,
+    bool allow_fallback,
     HouseResult* out
 ) noexcept {
     if (out) *out = HouseResult();
@@ -815,7 +816,7 @@ Status calc_houses_from_armc(
             return TAIYIN_STATUS_OK;
         }
         HouseSystemModelEntry failed_entry;
-        if (!find_house_system_model(resolved_system_id, &failed_entry)
+        if (!allow_fallback || !find_house_system_model(resolved_system_id, &failed_entry)
             || failed_entry.fallback_model_id < 0) {
             *out = HouseResult();
             return TAIYIN_EPHEMERIS_ERROR_EVAL_FAILED;
@@ -824,6 +825,14 @@ Status calc_houses_from_armc(
     }
     *out = HouseResult();
     return TAIYIN_EPHEMERIS_ERROR_EVAL_FAILED;
+}
+
+Status calc_houses_from_armc(
+    double armc_rad, double observer_latitude_rad, double true_obliquity_rad,
+    int house_system_id, HouseResult* out
+) noexcept {
+    return internal::calc_houses_from_armc_with_policy(armc_rad, observer_latitude_rad,
+        true_obliquity_rad, house_system_id, true, out);
 }
 
 Status calc_house_position_from_longitude(

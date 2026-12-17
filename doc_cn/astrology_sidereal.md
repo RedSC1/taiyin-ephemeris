@@ -123,6 +123,10 @@ J2000、`ECL_T0` 或太阳系不变面上的该字段仍是对应参考面内的
 - `TAIYIN_SIDEREAL_REFERENCE_ECL_T0`：固定到 `reference_epoch_jd` 的平黄道；
 - `TAIYIN_SIDEREAL_REFERENCE_SSY_PLANE`：太阳系不变面，并以
   `reference_epoch_jd` 定义零点方向；
+- `TAIYIN_SIDEREAL_REFERENCE_ECL_DATE`：把历元型 ayanamsha 的零点投影到当日
+  平黄道再量偏移，输出仍在当日黄道。它使用模型自身的参考历元，不额外传
+  `reference_epoch_jd`，也不能和其他参考面选项并用。恒星锚定的模型和没有参考历元的
+  自定义回调不支持此选项；
 - `TAIYIN_SIDEREAL_REFERENCE_EPOCH_UT1`：把该参考历元解释为 UT1；只允许和
   `ECL_T0` 或 `SSY_PLANE` 组合。
 
@@ -131,6 +135,9 @@ J2000、`ECL_T0` 或太阳系不变面上的该字段仍是对应参考面内的
 `EQUATORIAL` 是 native 输出形状选择：它会在该次调用中覆盖已配置的恒星黄道
 自定义面并返回当日平/真赤道坐标；参考面和岁差策略仍保存在 astrology context
 中，后续黄道输出继续使用。
+
+`calc_ayanamsha_tt()` 也接受 `ECL_DATE`；加 `NONUT` 则读平偏移。查偏移、算星体
+位置和速度、算[恒星黄道宫头](astrology_houses.md#恒星黄道宫头)时应使用同一个选项。
 
 C ABI 目前保留无状态便捷形式：使用同样的高位含义（名称带 `TAIYIN_C_` 前缀），
 并在每个恒星黄道位置/坐标调用中传可选的 split-JD

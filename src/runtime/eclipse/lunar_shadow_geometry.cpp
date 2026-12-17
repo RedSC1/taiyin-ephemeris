@@ -110,17 +110,15 @@ LunarShadowGeometry::LunarShadowGeometry() noexcept
       umbra_radius_km(0.0),
       penumbra_radius_km(0.0) {}
 
-Status evaluate_lunar_shadow_geometry(
+namespace {
+
+Status evaluate_lunar_apparent_pair(
     const NativeCalcContext* context,
     SplitJulianDate jd_tt,
     uint64_t flags,
-    LunarShadowGeometry* out,
+    Vector3 (&out)[2],
     EphemerisEvalDiagnostic* diagnostic
 ) noexcept {
-    if (!context || !out || !split_julian_date_is_finite(jd_tt)) {
-        return TAIYIN_ERROR_INVALID_ARGUMENT;
-    }
-
     const double tdb_minus_tt = dispatch::eval_tdb(
         context->model_context.tdb_model_id, jd_tt, 0);
     SplitJulianDate jd_tdb = jd_tt;
@@ -143,9 +141,98 @@ Status evaluate_lunar_shadow_geometry(
         &pair,
         diagnostic);
     if (status != TAIYIN_STATUS_OK) return status;
+    out[0] = pair.body_0.position_au;
+    out[1] = pair.body_1.position_au;
+    return TAIYIN_STATUS_OK;
+}
 
-    const Vector3& moon_au = pair.body_0.position_au;
-    const Vector3& sun_au = pair.body_1.position_au;
+constexpr double kTrackHalfDays = 0.5;
+
+struct LunarTrackBasis {
+    static constexpr std::size_t n = LunarApparentTrack::samples;
+    double nodes[n];
+    double weights[n][n];
+
+    LunarTrackBasis() noexcept {
+        constexpr double pi = 3.14159265358979323846;
+        for (std::size_t k = 0; k < n; ++k) {
+            const double theta = pi * (static_cast<double>(k) + 0.5) / n;
+            nodes[k] = std::cos(theta);
+            for (std::size_t j = 0; j < n; ++j) {
+                weights[j][k] = (j == 0 ? 1.0 : 2.0) / n * std::cos(j * theta);
+            }
+        }
+    }
+};
+
+}  // namespace
+
+bool fit_lunar_apparent_track(
+    const NativeCalcContext* context, SplitJulianDate center, uint64_t flags,
+    LunarApparentTrack* out
+) noexcept {
+    static const LunarTrackBasis basis;
+    Vector3 samples[LunarApparentTrack::samples][2];
+    for (std::size_t k = 0; k < LunarApparentTrack::samples; ++k) {
+        if (evaluate_lunar_apparent_pair(
+                context, center + kTrackHalfDays * basis.nodes[k], flags, samples[k], nullptr)
+            != TAIYIN_STATUS_OK) return false;
+    }
+    out->center = center;
+    for (std::size_t body = 0; body < 2; ++body) {
+        for (std::size_t j = 0; j < LunarApparentTrack::samples; ++j) {
+            Vector3 coefficient{};
+            for (std::size_t k = 0; k < LunarApparentTrack::samples; ++k) {
+                const double w = basis.weights[j][k];
+                coefficient.x += samples[k][body].x * w;
+                coefficient.y += samples[k][body].y * w;
+                coefficient.z += samples[k][body].z * w;
+            }
+            out->coefficients[body][j] = coefficient;
+        }
+    }
+    return true;
+}
+
+bool LunarApparentTrack::at(SplitJulianDate tt, Vector3 (&pair)[2]) const noexcept {
+    const double x = (tt - center) / kTrackHalfDays;
+    if (!(std::fabs(x) <= 1.0)) return false;
+    for (std::size_t body = 0; body < 2; ++body) {
+        const auto& c = coefficients[body];
+        Vector3 b1{}, b2{};
+        for (std::size_t j = samples - 1; j > 0; --j) {
+            const Vector3 b{
+                (2.0 * x) * b1.x - b2.x + c[j].x,
+                (2.0 * x) * b1.y - b2.y + c[j].y,
+                (2.0 * x) * b1.z - b2.z + c[j].z};
+            b2 = b1;
+            b1 = b;
+        }
+        pair[body] = {x * b1.x - b2.x + c[0].x,
+                      x * b1.y - b2.y + c[0].y,
+                      x * b1.z - b2.z + c[0].z};
+    }
+    return true;
+}
+
+Status evaluate_lunar_shadow_geometry(
+    const NativeCalcContext* context,
+    SplitJulianDate jd_tt,
+    uint64_t flags,
+    LunarShadowGeometry* out,
+    EphemerisEvalDiagnostic* diagnostic,
+    const LunarApparentTrack* track
+) noexcept {
+    if (!context || !out || !split_julian_date_is_finite(jd_tt)) {
+        return TAIYIN_ERROR_INVALID_ARGUMENT;
+    }
+    Vector3 pair[2];
+    if (!track || !track->at(jd_tt, pair)) {
+        const auto status = evaluate_lunar_apparent_pair(context, jd_tt, flags, pair, diagnostic);
+        if (status != TAIYIN_STATUS_OK) return status;
+    }
+    const Vector3& moon_au = pair[0];
+    const Vector3& sun_au = pair[1];
     const double moon_distance_au = vector3_norm(moon_au);
     const double sun_distance_au = vector3_norm(sun_au);
     if (!(moon_distance_au > 0.0) || !(sun_distance_au > 0.0)

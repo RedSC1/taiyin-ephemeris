@@ -45,12 +45,7 @@ Status tt_from_ut(
     if (!context || !out_jd_tt || !split_julian_date_is_finite(jd_ut)) {
         return TAIYIN_ERROR_INVALID_ARGUMENT;
     }
-    const double delta_t = dispatch::eval_delta_t_with_ephemeris_correction(
-        context->delta_t_model_id,
-        context->ephemeris_family_id,
-        jd_ut,
-        0,
-        0);
+    const double delta_t = native_context_delta_t_seconds(*context, jd_ut);
     if (!ut1_to_tt_split_jd(jd_ut, delta_t, out_jd_tt)) {
         return TAIYIN_ERROR_UNSUPPORTED;
     }

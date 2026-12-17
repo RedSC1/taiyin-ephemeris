@@ -1,6 +1,7 @@
 #ifndef TAIYIN_RUNTIME_NATIVE_CONTEXT_H
 #define TAIYIN_RUNTIME_NATIVE_CONTEXT_H
 
+#include "taiyin/dispatch.h"
 #include "taiyin/field_set.h"
 #include "taiyin/runtime/ephemeris_route.h"
 #include "taiyin/runtime/major_body_apparent.h"
@@ -109,7 +110,8 @@ struct NativeTimeScaleCache {
     bool ut1_valid;
     SplitJulianDate jd_ut1;
     int delta_t_model_id;
-    int ephemeris_family_id;
+    int ephemeris_family_id;  // Resolved family for the time conversion.
+    LunarTidalAcceleration lunar_tidal_acceleration;
     double delta_t_seconds;
     SplitJulianDate ut1_jd_tt;
     SplitJulianDate ut1_jd_tdb;
@@ -120,7 +122,8 @@ struct NativeTimeScaleCache {
     bool allow_utc_out_of_range_estimate;
     int utc_tdb_model_id;
     int utc_delta_t_model_id;
-    int utc_ephemeris_family_id;
+    int utc_ephemeris_family_id;  // Resolved family for the time conversion.
+    LunarTidalAcceleration utc_lunar_tidal_acceleration;
     const internal::EarthOrientationTable* eop_table;
     PreciseTimeScales utc_scales;
     TimeScaleDiagnostic utc_diagnostic;
@@ -177,6 +180,7 @@ struct NativeCalcContext {
     bool allow_utc_out_of_range_estimate;
     int delta_t_model_id;
     int ephemeris_family_id;
+    LunarTidalAcceleration lunar_tidal_acceleration;
     int observer_id;
     int center_id;
     uint8_t topocentric_observer_model;
@@ -207,6 +211,17 @@ struct NativeCalcContext {
 
     NativeCalcContext() noexcept;
 };
+
+inline int native_context_delta_t_family_id(const NativeCalcContext& context) noexcept {
+    // The DE441-calibrated built-in route is an explicit time convention.
+    // AUTO resolves positions per target and must not change the clock.
+    if (context.delta_t_model_id == dispatch::DELTA_T_ESTIMATED_DEFAULT
+        && context.ephemeris_family_id == dispatch::EPHEMERIS_FAMILY_UNKNOWN
+        && context.route_rule_id == TAIYIN_EPHEMERIS_ROUTE_SEMI_ANALYTIC) {
+        return dispatch::EPHEMERIS_FAMILY_DE441;
+    }
+    return context.ephemeris_family_id;
+}
 
 // Mirrors an execution fact into a search operation's shared flags word when
 // the context carries a tracker.  Single position calls have no tracker and
@@ -262,6 +277,21 @@ Status native_context_set_delta_t_model(
     int delta_t_model_id,
     int ephemeris_family_id
 ) noexcept;
+Status native_context_set_lunar_tidal_acceleration(
+    NativeCalcContext* context,
+    const LunarTidalAcceleration& acceleration
+) noexcept;
+// Resolve the preset now and store its value on the context. The family and
+// route stay unchanged; subsequent calculations do not access the registry.
+Status native_context_set_lunar_tidal_acceleration_model(
+    NativeCalcContext* context,
+    int model_id
+) noexcept;
+double native_context_delta_t_seconds(
+    const NativeCalcContext& context,
+    const SplitJulianDate& jd_ut1
+) noexcept;
+TimeScaleOptions native_context_time_scale_options(const NativeCalcContext& context) noexcept;
 Status native_context_set_tdb_model(NativeCalcContext* context, int tdb_model_id) noexcept;
 Status native_context_set_allow_utc_out_of_range_estimate(
     NativeCalcContext* context,

@@ -321,6 +321,50 @@ void test_default_apparent_jupiter_matches_swiss(int* failures) {
         failures);
 }
 
+void test_native_apparent_common_inertial_origin(int* failures) {
+    using namespace taiyin;
+    using namespace taiyin::runtime;
+    const int origin[] = {TAIYIN_BODY_SSB, TAIYIN_BODY_SUN, TAIYIN_BODY_EARTH};
+    const int ids[] = {TAIYIN_BODY_MOON, TAIYIN_BODY_SUN};
+    const uint32_t corrections[] = {
+        TAIYIN_APPARENT_LIGHT_TIME,
+        TAIYIN_APPARENT_ABERRATION,
+        TAIYIN_APPARENT_LIGHT_TIME | TAIYIN_APPARENT_SHAPIRO_DELAY
+            | TAIYIN_APPARENT_ABERRATION | TAIYIN_APPARENT_DEFLECTION,
+    };
+    for (uint32_t flags : corrections) {
+        double expected[6] = {};
+        ObservedPosition observed_expected[2];
+        for (int id : origin) {
+            NativeCalcContext context = make_geocentric_context();
+            expect_status(native_context_set_geocentric_observer(&context, TAIYIN_BODY_EARTH, id),
+                TAIYIN_STATUS_OK, "configure common inertial origin", failures);
+            expect_status(native_context_set_route_rule(&context, TAIYIN_EPHEMERIS_ROUTE_OPM2),
+                TAIYIN_STATUS_OK, "keep OPM2 route fixed", failures);
+            context.apparent_options.flags = flags | TAIYIN_APPARENT_SPHERICAL;
+            double state[6] = {};
+            ObservedPosition observed[2];
+            expect_status(calc_position_ut(&context, ids[0], JD_UT,
+                    TAIYIN_NATIVE_POSITION_XYZ | TAIYIN_NATIVE_POSITION_SPEED, state, nullptr),
+                TAIYIN_STATUS_OK, "calculate scalar apparent position", failures);
+            expect_status(calc_observed_ut(&context, JD_UT, ids, 2, TAIYIN_OBSERVED_SPEED, observed, nullptr),
+                TAIYIN_STATUS_OK, "calculate batch apparent positions", failures);
+            if (id == TAIYIN_BODY_SSB) {
+                for (size_t i = 0; i < 6; ++i) expected[i] = state[i];
+                for (size_t i = 0; i < 2; ++i) observed_expected[i] = observed[i];
+            } else {
+                for (size_t i = 0; i < 6; ++i) {
+                    expect_near(state[i], expected[i], 1.0e-14, "scalar state independent of origin", failures);
+                }
+                for (size_t i = 0; i < 2; ++i) {
+                    expect_true(spherical_angle_delta(observed[i], observed_expected[i]) < 1.0e-13,
+                        "batch position independent of origin", failures);
+                }
+            }
+        }
+    }
+}
+
 void test_solar_target_shapiro_skips_self_deflector(int* failures) {
     using namespace taiyin;
     using namespace taiyin::runtime;
@@ -434,6 +478,69 @@ void test_native_position_batch(int* failures) {
         expect_position_vector(batch[i], true, "batch body", failures);
         expect_status(diagnostics[i].status, TAIYIN_STATUS_OK, "native batch diagnostic", failures);
     }
+}
+
+void test_lunar_tide_changes_invalidate_time_cache(int* failures) {
+    using namespace taiyin;
+    using namespace taiyin::runtime;
+
+    NativeCalcContext context = make_geocentric_context();
+    context.allow_utc_out_of_range_estimate = true;
+    context.ephemeris_family_id = dispatch::EPHEMERIS_FAMILY_DE441;
+    const CalendarDateTime date = {1900, 1, 1, 0, 0, 0.0};
+    SplitJulianDate ut1;
+    if (!julian_day_split(date, &ut1)) {
+        expect_true(false, "historical tide test date", failures);
+        return;
+    }
+    const struct { LunarTidalAcceleration tide; double delta_t; } samples[] = {
+        {LunarTidalAcceleration(), estimated_delta_t_de441_seconds_for_decimal_year(1900.0)},
+        {LunarTidalAcceleration(LunarTidalAccelerationMode::Unadjusted),
+            estimated_delta_t_seconds_for_decimal_year(1900.0)},
+        {LunarTidalAcceleration(LunarTidalAccelerationMode::Explicit, -26.0),
+            estimated_delta_t_seconds_for_tidal_acceleration(1900.0, -26.0)},
+        {LunarTidalAcceleration(LunarTidalAccelerationMode::Explicit, -25.75),
+            estimated_delta_t_seconds_for_tidal_acceleration(1900.0, -25.75)},
+    };
+    double result[6] = {};
+    const auto check = [&](double delta_t) {
+        expect_status(calc_position_ut(&context, TAIYIN_BODY_SUN, ut1, 0, result, nullptr),
+            TAIYIN_STATUS_OK, "same UT1 sample after tide switch", failures);
+        expect_near(context.time_scale_cache.delta_t_seconds, delta_t, 1e-12,
+            "UT1 cache reflects configured tide", failures);
+        expect_status(calc_position_utc(&context, TAIYIN_BODY_SUN, date, 0, result, nullptr),
+            TAIYIN_STATUS_OK, "same UTC sample after tide switch", failures);
+        expect_near(context.time_scale_cache.utc_scales.delta_t_seconds, delta_t, 1e-12,
+            "UTC estimate cache reflects configured tide", failures);
+    };
+    for (const auto& sample : samples) {
+        expect_status(native_context_set_lunar_tidal_acceleration(&context, sample.tide),
+            TAIYIN_STATUS_OK, "set tide", failures);
+        check(sample.delta_t);
+    }
+    context.ephemeris_family_id = dispatch::EPHEMERIS_FAMILY_DE442;
+    expect_status(native_context_set_lunar_tidal_acceleration_model(
+        &context, dispatch::LUNAR_TIDAL_MODEL_DE441),
+        TAIYIN_STATUS_OK, "select DE441 tide without choosing the DE441 family", failures);
+    expect_true(context.ephemeris_family_id == dispatch::EPHEMERIS_FAMILY_DE442
+        && context.route_rule_id == TAIYIN_EPHEMERIS_ROUTE_AUTO, "selecting a tide leaves route and family alone", failures);
+    check(samples[0].delta_t);
+    const NativeCalcContext copy = context;
+
+    constexpr int custom_tide = dispatch::LUNAR_TIDAL_MODEL_CUSTOM_START + 121;
+    expect_status(dispatch::register_lunar_tidal_acceleration(custom_tide, -26.0),
+        TAIYIN_STATUS_OK, "register tide for context test", failures);
+    expect_status(native_context_set_lunar_tidal_acceleration_model(&context, custom_tide),
+        TAIYIN_STATUS_OK, "select registered tide on warm context", failures);
+    check(samples[2].delta_t);
+    expect_status(native_context_set_lunar_tidal_acceleration_model(&context, custom_tide + 1),
+        TAIYIN_ERROR_INVALID_ARGUMENT, "unknown tide cannot change context", failures);
+    check(samples[2].delta_t);
+    expect_near(native_context_delta_t_seconds(copy, ut1), samples[0].delta_t, 1e-12,
+        "copied context keeps its own selected tide", failures);
+    expect_status(native_context_set_lunar_tidal_acceleration(&context, LunarTidalAcceleration()),
+        TAIYIN_STATUS_OK, "restore selection by family", failures);
+    check(samples[1].delta_t);
 }
 
 void test_native_context_apparent_matrix_cache(int* failures) {
@@ -1878,8 +1985,10 @@ int main() {
     int failures = 0;
     if (initialize_packaged_runtime(&failures)) {
         test_default_apparent_jupiter_matches_swiss(&failures);
+        test_native_apparent_common_inertial_origin(&failures);
         test_solar_target_shapiro_skips_self_deflector(&failures);
         test_native_position_batch(&failures);
+        test_lunar_tide_changes_invalidate_time_cache(&failures);
         test_native_context_apparent_matrix_cache(&failures);
         test_context_epoch_cache_invalidated_by_runtime_clear(&failures);
         test_context_caches_invalidated_by_dispatch_replacement(&failures);

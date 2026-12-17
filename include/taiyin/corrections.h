@@ -187,6 +187,9 @@ bool solve_light_time_acceleration_with_shapiro(
     int* out_iterations = 0
 ) noexcept;
 
+// Use the same inertial origin for the receiver and all callbacks (SSB for
+// solar-system observations). Only the delay term subtracts each deflector
+// from both endpoints; that deflector is evaluated at the trial emission time.
 bool solve_light_time_position_with_multi_shapiro(
     const SplitJulianDate& jd_tdb,
     const Vector3& observer_primary_relative_position_au,

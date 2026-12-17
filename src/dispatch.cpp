@@ -1,4 +1,7 @@
 #include "taiyin/dispatch.h"
+#include "taiyin/time.h"
+
+#include "internal/delta_t_data.h"
 
 #include <algorithm>
 #include <atomic>
@@ -6,6 +9,7 @@
 #include <cstddef>
 #include <limits>
 #include <mutex>
+#include <new>
 #include <unordered_map>
 #include <vector>
 
@@ -19,6 +23,8 @@ void register_builtin_nutation_wrappers();
 void register_builtin_tdb_wrappers();
 void register_builtin_frame_route_wrappers();
 void register_builtin_delta_t_wrappers();
+double estimated_default_delta_t(const SplitJulianDate&, const void*);
+double estimated_de441_delta_t(const SplitJulianDate&, const void*);
 void register_builtin_aberration_wrappers();
 void register_builtin_eclipse_shadow_wrappers();
 void register_builtin_eclipse_moon_radius_wrappers();
@@ -118,6 +124,11 @@ static std::unordered_map<int, TdbInverseFn>& tdb_inverse_models() {
 static std::unordered_map<int, DeltaTModelEntry>& delta_t_models() {
     static std::unordered_map<int, DeltaTModelEntry> models;
     return models;
+}
+
+static std::unordered_map<int, double>& lunar_tidal_accelerations() {
+    static std::unordered_map<int, double> presets;
+    return presets;
 }
 
 static std::unordered_map<int, AberrationModelEntry>& aberration_models() {
@@ -731,8 +742,100 @@ double eval_delta_t_with_ephemeris_correction(
     const void* delta_t_data,
     const void* correction_data
 ) {
-    return eval_delta_t(delta_t_model_id, jd_ut, delta_t_data)
-        + eval_delta_t_ephemeris_correction(delta_t_model_id, ephemeris_family_id, jd_ut, correction_data);
+    return eval_delta_t_with_ephemeris_correction(delta_t_model_id, ephemeris_family_id,
+        jd_ut, delta_t_data, correction_data, LunarTidalAcceleration());
+}
+
+static bool builtin_lunar_tidal_acceleration(int id, double* out) noexcept {
+    if (!out) return false;
+    // Reference values used for time conversion, not the accelerations in
+    // the DE force equations. Sources: docs/c_api.md, Lunar tidal acceleration.
+    switch (id) {
+    case LUNAR_TIDAL_MODEL_DE200: *out = -23.8946; return true;
+    case LUNAR_TIDAL_MODEL_DE245: *out = -25.625; return true;
+    case LUNAR_TIDAL_MODEL_DE403:
+    case LUNAR_TIDAL_MODEL_DE404: *out = -25.580; return true;
+    case LUNAR_TIDAL_MODEL_DE405:
+    case LUNAR_TIDAL_MODEL_DE406: *out = -25.826; return true;
+    case LUNAR_TIDAL_MODEL_DE421:
+    case LUNAR_TIDAL_MODEL_DE422: *out = -25.85; return true;
+    case LUNAR_TIDAL_MODEL_DE430: *out = -25.82; return true;
+    case LUNAR_TIDAL_MODEL_DE431: *out = -25.80; return true;
+    case LUNAR_TIDAL_MODEL_DE441: *out = internal::kDe441LunarTidalAcceleration; return true;
+    default: return false;
+    }
+}
+
+bool ephemeris_family_lunar_tidal_acceleration(int family_id, double* out) noexcept {
+    // Only built-ins participate in automatic family selection. A user
+    // profile ID is not an ephemeris-family ID even when the numbers match.
+    return builtin_lunar_tidal_acceleration(family_id, out);
+}
+
+Status register_lunar_tidal_acceleration(int model_id, double arcsec_per_century2) noexcept {
+    if (model_id < LUNAR_TIDAL_MODEL_CUSTOM_START || !std::isfinite(arcsec_per_century2)) {
+        return TAIYIN_ERROR_INVALID_ARGUMENT;
+    }
+    try {
+        std::lock_guard<std::mutex> lock(dispatch_mutex());
+        return lunar_tidal_accelerations().emplace(model_id, arcsec_per_century2).second
+            ? TAIYIN_STATUS_OK : TAIYIN_ERROR_INVALID_ARGUMENT;
+    } catch (const std::bad_alloc&) {
+        return TAIYIN_ERROR_OUT_OF_MEMORY;
+    } catch (...) {
+        return TAIYIN_ERROR_INTERNAL;
+    }
+}
+
+bool find_lunar_tidal_acceleration(int model_id, double* out) noexcept {
+    if (!out) return false;
+    if (model_id < LUNAR_TIDAL_MODEL_CUSTOM_START) {
+        return builtin_lunar_tidal_acceleration(model_id, out);
+    }
+    std::lock_guard<std::mutex> lock(dispatch_mutex());
+    const auto& presets = lunar_tidal_accelerations();
+    const auto it = presets.find(model_id);
+    if (it == presets.end()) return false;
+    *out = it->second;
+    return true;
+}
+
+static DeltaTEphemerisCorrectionEntry bound_delta_t_correction(int model_id, int family_id);
+
+double eval_delta_t_with_ephemeris_correction(
+    int delta_t_model_id,
+    int ephemeris_family_id,
+    const SplitJulianDate& jd_ut,
+    const void* delta_t_data,
+    const void* correction_data,
+    const LunarTidalAcceleration& acceleration
+) {
+    DeltaTModelEntry model;
+    find_delta_t_model(delta_t_model_id, &model);
+    const bool builtin = model.eval == wrappers::estimated_default_delta_t
+        || model.eval == wrappers::estimated_de441_delta_t;
+    if (builtin && acceleration.mode == LunarTidalAccelerationMode::Unadjusted) {
+        return wrappers::estimated_default_delta_t(jd_ut, delta_t_data);
+    }
+    if (builtin && acceleration.mode == LunarTidalAccelerationMode::Explicit) {
+        return estimated_delta_t_seconds_for_tidal_acceleration(
+            decimal_year_from_jd(jd_ut), acceleration.arcsec_per_century2);
+    }
+    const DeltaTEphemerisCorrectionEntry correction =
+        bound_delta_t_correction(delta_t_model_id, ephemeris_family_id);
+    if (correction.eval) {
+        // An explicitly bound C++ correction replaces the automatic one.
+        const double base = builtin ? wrappers::estimated_default_delta_t(jd_ut, delta_t_data)
+            : (model.eval ? model.eval(jd_ut, delta_t_data) : 0.0);
+        return base + correction.eval(jd_ut, delta_t_model_id, ephemeris_family_id, correction_data);
+    }
+    if (model.eval == wrappers::estimated_default_delta_t) {
+        double value = 0.0;
+        if (ephemeris_family_lunar_tidal_acceleration(ephemeris_family_id, &value)) {
+            return estimated_delta_t_seconds_for_tidal_acceleration(decimal_year_from_jd(jd_ut), value);
+        }
+    }
+    return model.eval ? model.eval(jd_ut, delta_t_data) : 0.0;
 }
 
 // --- Aberration ---
@@ -1023,6 +1126,19 @@ int find_delta_t_ephemeris_correction_binding(int delta_t_model_id, int ephemeri
         : DELTA_T_EPHEMERIS_CORRECTION_NONE;
 }
 
+static DeltaTEphemerisCorrectionEntry bound_delta_t_correction(int model_id, int family_id) {
+    std::lock_guard<std::mutex> lock(dispatch_mutex());
+    const auto binding = delta_t_ephemeris_correction_bindings().find(
+        DeltaTEphemerisCorrectionKey(model_id, family_id));
+    if (binding == delta_t_ephemeris_correction_bindings().end()
+        || binding->second == DELTA_T_EPHEMERIS_CORRECTION_NONE) {
+        return DeltaTEphemerisCorrectionEntry();
+    }
+    const auto correction = delta_t_ephemeris_corrections().find(binding->second);
+    return correction != delta_t_ephemeris_corrections().end()
+        ? correction->second : DeltaTEphemerisCorrectionEntry();
+}
+
 double eval_delta_t_ephemeris_correction(
     int delta_t_model_id,
     int ephemeris_family_id,
@@ -1030,29 +1146,9 @@ double eval_delta_t_ephemeris_correction(
     const void* data
 ) noexcept {
     register_builtin_wrappers();
-    DeltaTEphemerisCorrectionEntry entry;
-    {
-        std::lock_guard<std::mutex> lock(dispatch_mutex());
-        std::unordered_map<
-            DeltaTEphemerisCorrectionKey,
-            int,
-            DeltaTEphemerisCorrectionKeyHash
-        >::const_iterator binding_it = delta_t_ephemeris_correction_bindings().find(
-            DeltaTEphemerisCorrectionKey(delta_t_model_id, ephemeris_family_id)
-        );
-        if (binding_it == delta_t_ephemeris_correction_bindings().end()
-            || binding_it->second == DELTA_T_EPHEMERIS_CORRECTION_NONE) {
-            return 0.0;
-        }
-
-        std::unordered_map<int, DeltaTEphemerisCorrectionEntry>::const_iterator correction_it =
-            delta_t_ephemeris_corrections().find(binding_it->second);
-        if (correction_it == delta_t_ephemeris_corrections().end() || !correction_it->second.eval) {
-            return 0.0;
-        }
-        entry = correction_it->second;
-    }
-    return entry.eval(jd_ut, delta_t_model_id, ephemeris_family_id, data);
+    const DeltaTEphemerisCorrectionEntry entry =
+        bound_delta_t_correction(delta_t_model_id, ephemeris_family_id);
+    return entry.eval ? entry.eval(jd_ut, delta_t_model_id, ephemeris_family_id, data) : 0.0;
 }
 
 }  // namespace dispatch

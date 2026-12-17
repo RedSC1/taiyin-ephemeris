@@ -1,5 +1,6 @@
 #include "taiyin/lunar_limb_tll1.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -97,6 +98,10 @@ bool validate_model(
     model->byte_count = size;
     model->header = header;
     model->offsets = reinterpret_cast<const int16_t*>(payload);
+    const auto limits = std::minmax_element(
+        model->offsets, model->offsets + header->payload_size / sizeof(int16_t));
+    model->min_offset = *limits.first;
+    model->max_offset = *limits.second;
     return true;
 }
 
@@ -162,7 +167,7 @@ double lerp(double a, double b, double fraction) noexcept {
 static_assert(sizeof(Tll1Header) == 192, "Tll1Header size must match TLL1 v1");
 
 Tll1LunarLimbModel::Tll1LunarLimbModel() noexcept
-    : data(0), byte_count(0), header(0), offsets(0), file() {}
+    : data(0), byte_count(0), header(0), offsets(0), file(), min_offset(0), max_offset(0) {}
 
 Status tll1_lunar_limb_load_from_memory(
     Tll1LunarLimbModel* model,
@@ -202,6 +207,8 @@ void tll1_lunar_limb_destroy(Tll1LunarLimbModel* model) noexcept {
     model->byte_count = 0;
     model->header = 0;
     model->offsets = 0;
+    model->min_offset = 0;
+    model->max_offset = 0;
     model->file.close();
 }
 

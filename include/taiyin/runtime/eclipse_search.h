@@ -761,6 +761,23 @@ Status search_solar_eclipses_tt(
     EphemerisEvalDiagnostic* diagnostic
 ) noexcept;
 
+// First up to 'limit' matching solar eclipses in (start_jd_tt, end_jd_tt],
+// in chronological order. Stops when the output is full, without re-solving
+// earlier lunations. 'out_results' has space for 'limit' entries (may be
+// null for limit == 0). No matches is success with count zero. BACKWARD is
+// not supported by this forward range search.
+Status search_first_solar_eclipses_tt(
+    const NativeCalcContext* context,
+    SplitJulianDate start_jd_tt,
+    SplitJulianDate end_jd_tt,
+    uint32_t kind_filter,
+    uint64_t flags,
+    SolarEclipseResult* out_results,
+    size_t limit,
+    size_t* out_result_count,
+    EphemerisEvalDiagnostic* diagnostic
+) noexcept;
+
 Status search_solar_eclipses_ut(
     const NativeCalcContext* context,
     SplitJulianDate start_jd_ut,

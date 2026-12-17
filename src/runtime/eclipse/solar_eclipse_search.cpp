@@ -1,6 +1,7 @@
 #include "taiyin/runtime/eclipse_search.h"
 
 #include "runtime/eclipse/eclipse_time.h"
+#include "runtime/eclipse/local_solar_peak_trial.h"
 #include "runtime/apparent/fast_apparent.h"
 #include "runtime/eclipse/solar_eclipse_direct_solver.h"
 #include "runtime/core/native_context_checks.h"
@@ -30,7 +31,9 @@ Status solve_local_solar_eclipse_at_tt_with_besselian_seed(
     FastApparentCorrectionSeries* besselian_seed_corrections,
     bool complete_visibility,
     LocalSolarEclipseResult* out,
-    EphemerisEvalDiagnostic* diagnostic
+    EphemerisEvalDiagnostic* diagnostic,
+    LocalSolarTrackMode track_mode,
+    LocalSolarPeakTrack* shared_track
 ) noexcept;
 
 Status complete_local_solar_eclipse_contacts_from_max(
@@ -56,7 +59,8 @@ Status complete_local_solar_eclipse_contacts_from_max(
     LocalSolarEclipseResult* out,
     EphemerisEvalDiagnostic* diagnostic,
     LocalSolarEclipseResult* geometric = nullptr,
-    SplitJulianDate* visible_maximum = nullptr
+    SplitJulianDate* visible_maximum = nullptr,
+    bool station_contacts_ready = false
 ) noexcept;
 
 Status compute_solar_besselian_polynomial_tt_with_corrections(
@@ -342,7 +346,8 @@ Status solve_solar_eclipse_at(
     init_solar_result(out);
 
     return solve_solar_eclipse_direct_for_meeus_k(
-        context, solar_meeus_k_for_jd(jd_tt), flags, 0, true, true, out, diagnostic);
+        context, solar_meeus_k_for_jd(jd_tt), flags, 0, true, true, out, diagnostic,
+        nullptr, &default_solar_evaluation_policy());
 }
 
 Status solve_solar_eclipse_at_ut(
@@ -377,6 +382,19 @@ Status search_next_solar_eclipse_tt(
     SolarEclipseResult* out,
     EphemerisEvalDiagnostic* diagnostic
 ) noexcept {
+    return search_next_solar_eclipse_direct_tt(
+        context, jd_start_tt, kind_filter, flags, out, diagnostic, &default_solar_evaluation_policy());
+}
+
+Status search_next_solar_eclipse_direct_tt(
+    const NativeCalcContext* context,
+    SplitJulianDate jd_start_tt,
+    uint32_t kind_filter,
+    uint64_t flags,
+    SolarEclipseResult* out,
+    EphemerisEvalDiagnostic* diagnostic,
+    const DirectSolarEvaluationPolicy* policy
+) noexcept {
     if (context == nullptr || out == nullptr || !split_julian_date_is_finite(jd_start_tt)
         || !valid_eclipse_flags(flags)) {
         return TAIYIN_ERROR_INVALID_ARGUMENT;
@@ -395,6 +413,7 @@ Status search_next_solar_eclipse_tt(
         backward ? invalid_jd() : jd_start_tt,
         backward ? jd_start_tt : invalid_jd(),
         false,
+        false,
     };
     for (int ki = k; backward ? ki > k_limit : ki < k_limit; ki += direction) {
         if (!solar_meeus_filter_passes(ki)) {
@@ -402,7 +421,7 @@ Status search_next_solar_eclipse_tt(
         }
         SolarEclipseResult result;
         Status st = solve_solar_eclipse_direct_for_meeus_k(
-            context, ki, flags, kind_filter, true, true, &result, diagnostic, &window);
+            context, ki, flags, kind_filter, true, true, &result, diagnostic, &window, policy);
         if (st != TAIYIN_STATUS_OK) {
             return st;
         }
@@ -460,7 +479,26 @@ Status search_solar_eclipses_tt(
     size_t* out_result_count,
     EphemerisEvalDiagnostic* diagnostic
 ) noexcept {
-    if (context == nullptr || out_results == nullptr || out_result_count == nullptr
+    return search_solar_eclipses_direct_tt(
+        context, start_jd_tt, end_jd_tt, kind_filter, flags,
+        out_results, max_result_count, out_result_count, diagnostic, &default_solar_evaluation_policy());
+}
+
+static Status scan_solar_eclipse_range_tt(
+    const NativeCalcContext* context,
+    SplitJulianDate start_jd_tt,
+    SplitJulianDate end_jd_tt,
+    uint32_t kind_filter,
+    uint64_t flags,
+    SolarEclipseResult* out_results,
+    size_t max_result_count,
+    size_t* out_result_count,
+    EphemerisEvalDiagnostic* diagnostic,
+    const DirectSolarEvaluationPolicy* policy,
+    bool stop_at_limit
+) noexcept {
+    if (context == nullptr || out_result_count == nullptr
+        || (out_results == nullptr && !(stop_at_limit && max_result_count == 0))
         || !split_julian_date_is_finite(start_jd_tt) || !split_julian_date_is_finite(end_jd_tt)
         || end_jd_tt <= start_jd_tt
         || !valid_eclipse_flags(flags)) {
@@ -468,9 +506,10 @@ Status search_solar_eclipses_tt(
         return TAIYIN_ERROR_INVALID_ARGUMENT;
     }
     *out_result_count = 0;
+    if (stop_at_limit && max_result_count == 0) return TAIYIN_STATUS_OK;
     size_t count = 0;
 
-    const DirectSolarSearchWindow window = {start_jd_tt, end_jd_tt, true};
+    const DirectSolarSearchWindow window = {start_jd_tt, end_jd_tt, !stop_at_limit, true};
     int k = solar_meeus_k_for_jd(start_jd_tt) - 1;
     const int k_end = solar_meeus_k_for_jd(end_jd_tt) + 1;
     for (; k <= k_end; ++k) {
@@ -487,7 +526,7 @@ Status search_solar_eclipses_tt(
 
         SolarEclipseResult result;
         Status st = solve_solar_eclipse_direct_for_meeus_k(
-            context, k, flags, kind_filter, true, true, &result, diagnostic, &window);
+            context, k, flags, kind_filter, true, true, &result, diagnostic, &window, policy);
         if (st != TAIYIN_STATUS_OK) {
             return st;
         }
@@ -501,9 +540,46 @@ Status search_solar_eclipses_tt(
             return TAIYIN_ERROR_OUT_OF_MEMORY;
         }
         out_results[count++] = result;
+        if (stop_at_limit && count == max_result_count) break;
     }
     *out_result_count = count;
     return TAIYIN_STATUS_OK;
+}
+
+Status search_solar_eclipses_direct_tt(
+    const NativeCalcContext* context, SplitJulianDate start_jd_tt, SplitJulianDate end_jd_tt,
+    uint32_t kind_filter, uint64_t flags, SolarEclipseResult* out_results,
+    size_t max_result_count, size_t* out_result_count, EphemerisEvalDiagnostic* diagnostic,
+    const DirectSolarEvaluationPolicy* policy
+) noexcept {
+    return scan_solar_eclipse_range_tt(
+        context, start_jd_tt, end_jd_tt, kind_filter, flags,
+        out_results, max_result_count, out_result_count, diagnostic, policy, false);
+}
+
+Status search_first_solar_eclipses_tt(
+    const NativeCalcContext* context, SplitJulianDate start_jd_tt, SplitJulianDate end_jd_tt,
+    uint32_t kind_filter, uint64_t flags, SolarEclipseResult* out_results,
+    size_t limit, size_t* out_result_count, EphemerisEvalDiagnostic* diagnostic
+) noexcept {
+    return search_first_solar_eclipses_direct_tt(
+        context, start_jd_tt, end_jd_tt, kind_filter, flags,
+        out_results, limit, out_result_count, diagnostic, &default_solar_evaluation_policy());
+}
+
+Status search_first_solar_eclipses_direct_tt(
+    const NativeCalcContext* context, SplitJulianDate start_jd_tt, SplitJulianDate end_jd_tt,
+    uint32_t kind_filter, uint64_t flags, SolarEclipseResult* out_results,
+    size_t limit, size_t* out_result_count, EphemerisEvalDiagnostic* diagnostic,
+    const DirectSolarEvaluationPolicy* policy
+) noexcept {
+    if ((flags & TAIYIN_ECLIPSE_BACKWARD) != 0) {
+        if (out_result_count) *out_result_count = 0;
+        return TAIYIN_ERROR_INVALID_ARGUMENT;
+    }
+    return scan_solar_eclipse_range_tt(
+        context, start_jd_tt, end_jd_tt, kind_filter, flags,
+        out_results, limit, out_result_count, diagnostic, policy, true);
 }
 
 Status search_solar_eclipses_ut(
@@ -572,7 +648,8 @@ static Status search_next_local_solar_eclipse_tt_impl(
     LocalSolarEclipseResult* out,
     EphemerisEvalDiagnostic* diagnostic,
     LocalSolarEclipseSearchResult* explicit_result,
-    LocalEclipseVisibility visibility
+    LocalEclipseVisibility visibility,
+    LocalSolarTrackMode track_mode = LocalSolarTrackMode::PeakAndContacts
 ) noexcept {
     if (out != nullptr) {
         init_local_solar_result(out);
@@ -602,11 +679,13 @@ static Status search_next_local_solar_eclipse_tt_impl(
 
     const int direction = backward ? -1 : 1;
     const int k_limit = backward ? k - 100000 : k + 100000;
-    // Local solve treats flags==0 as include-contacts; keep a harmless local-ignored
-    // eclipse flag set so search probes can classify candidates without contacts.
+    // Keep the circular probe contact-free (a zero flag word requests contacts).
+    // The profiled solve supplies its own contacts for the final visibility pass.
+    const bool profiled = (flags & TAIYIN_ECLIPSE_LUNAR_LIMB_CORRECTION) != 0u;
     const uint64_t probe_flags = (flags & ~TAIYIN_ECLIPSE_INCLUDE_CONTACTS)
-        | TAIYIN_ECLIPSE_EXCLUDE_PENUMBRAL;
-    const bool central_filter = local_solar_central_filter_only(kind_filter);
+        | TAIYIN_ECLIPSE_EXCLUDE_PENUMBRAL
+        | (profiled ? TAIYIN_ECLIPSE_INCLUDE_CONTACTS : 0u);
+    const bool central_filter = !profiled && local_solar_central_filter_only(kind_filter);
     for (int ki = k; backward ? ki > k_limit : ki < k_limit; ki += direction) {
         if (!solar_meeus_filter_passes(ki)) {
             continue;
@@ -638,31 +717,37 @@ static Status search_next_local_solar_eclipse_tt_impl(
         probe_correction_config.sample_step_days = 3.0 / 24.0;
         FastApparentCorrectionSeries window_series;
         FastApparentCorrectionEpochSample correction_sample;
-        Status correction_status = init_fast_correction_series(
-            &local,
-            TAIYIN_BODY_MOON,
-            TAIYIN_BODY_SUN,
-            probe_window_options,
-            probe_correction_config,
-            local_seed_jd_tt,
-            &window_series,
-            diagnostic);
-        if (correction_status != TAIYIN_STATUS_OK) return correction_status;
+        Status correction_status;
+        if (!profiled) {
+            correction_status = init_fast_correction_series(
+                &local,
+                TAIYIN_BODY_MOON,
+                TAIYIN_BODY_SUN,
+                probe_window_options,
+                probe_correction_config,
+                local_seed_jd_tt,
+                &window_series,
+                diagnostic);
+            if (correction_status != TAIYIN_STATUS_OK) return correction_status;
+        }
 
         LocalSolarEclipseResult candidate;
+        LocalSolarPeakTrack station_track;
         st = solve_local_solar_eclipse_at_tt_with_besselian_seed(
             &local, local_seed_jd_tt,
             longitude_deg, latitude_deg, height_m,
-            probe_flags, local_seed_jd_tt, nullptr, &window_series, false, &candidate, diagnostic);
+            probe_flags, local_seed_jd_tt, nullptr, profiled ? nullptr : &window_series,
+            false, &candidate, diagnostic, track_mode,
+            track_mode == LocalSolarTrackMode::PeakAndContacts ? &station_track : nullptr);
         if (st != TAIYIN_STATUS_OK) {
             return st;
         }
 
-        if (candidate.kind == TAIYIN_ECLIPSE_NONE || candidate.magnitude <= 0.0) {
+        if (candidate.kind == TAIYIN_ECLIPSE_NONE || (!profiled && candidate.magnitude <= 0.0)) {
             continue;
         }
 
-        if (!explicit_result && !local_solar_eclipse_visible_for_search(candidate)) {
+        if (!profiled && !explicit_result && !local_solar_eclipse_visible_for_search(candidate)) {
             if (!solar_kind_matches_filter(candidate.kind, kind_filter)) {
                 continue;
             }
@@ -709,31 +794,37 @@ static Status search_next_local_solar_eclipse_tt_impl(
             continue;
         }
 
-        if (explicit_result || include_contacts(flags) || flags == 0) {
+        if (profiled || explicit_result || include_contacts(flags) || flags == 0) {
             const uint64_t contact_flags = explicit_result ? flags | TAIYIN_ECLIPSE_INCLUDE_CONTACTS : flags;
+            LocalSolarEclipseResult projected = candidate;
+            if (!profiled) clear_local_solar_contact_outputs(&projected);
+            const bool station_contacts_ready = station_track.ready
+                && try_local_solar_station_track_contacts(
+                    &local, longitude_deg, latitude_deg, height_m,
+                    contact_flags, station_track, &projected);
             const FastApparentOptions contact_window_options = local_solar_eclipse_window_options(contact_flags);
             FastApparentCorrectionConfig contact_config = probe_correction_config;
             contact_config.initial_half_days = 6.0 / 24.0;
-            correction_status = init_fast_correction_series(
-                &local,
-                TAIYIN_BODY_MOON,
-                TAIYIN_BODY_SUN,
-                contact_window_options,
-                contact_config,
-                candidate.maximum_jd_tt,
-                &window_series,
-                diagnostic);
-            if (correction_status != TAIYIN_STATUS_OK) return correction_status;
             SolarBesselianPolynomial contact_seed;
-            const Status seed_status = compute_solar_besselian_polynomial_tt_with_corrections(
-                &local, candidate.maximum_jd_tt, 12.0, 3.0, 2,
-                contact_flags, &window_series, &contact_seed, diagnostic);
-            const SolarBesselianPolynomial* contact_seed_ptr =
-                seed_status == TAIYIN_STATUS_OK ? &contact_seed : nullptr;
-            LocalSolarEclipseResult projected = candidate;
+            const SolarBesselianPolynomial* contact_seed_ptr = nullptr;
+            if (!profiled && !station_contacts_ready) {
+                correction_status = init_fast_correction_series(
+                    &local,
+                    TAIYIN_BODY_MOON,
+                    TAIYIN_BODY_SUN,
+                    contact_window_options,
+                    contact_config,
+                    candidate.maximum_jd_tt,
+                    &window_series,
+                    diagnostic);
+                if (correction_status != TAIYIN_STATUS_OK) return correction_status;
+                const Status seed_status = compute_solar_besselian_polynomial_tt_with_corrections(
+                    &local, candidate.maximum_jd_tt, 12.0, 3.0, 2,
+                    contact_flags, &window_series, &contact_seed, diagnostic);
+                if (seed_status == TAIYIN_STATUS_OK) contact_seed_ptr = &contact_seed;
+            }
             LocalSolarEclipseResult geometric;
             SplitJulianDate visible_maximum = invalid_jd();
-            clear_local_solar_contact_outputs(&projected);
             st = complete_local_solar_eclipse_contacts_from_max(
                 &local,
                 longitude_deg, latitude_deg, height_m,
@@ -741,7 +832,8 @@ static Status search_next_local_solar_eclipse_tt_impl(
                 &window_series, contact_seed_ptr,
                 &projected, diagnostic,
                 explicit_result ? &geometric : nullptr,
-                explicit_result ? &visible_maximum : nullptr);
+                explicit_result ? &visible_maximum : nullptr,
+                station_contacts_ready);
             if (st != TAIYIN_STATUS_OK) {
                 if (!explicit_result) *out = projected;
                 return st;
@@ -756,6 +848,8 @@ static Status search_next_local_solar_eclipse_tt_impl(
                 explicit_result->visibility = projected;
                 explicit_result->visible_maximum_jd_tt = visible_maximum;
             } else {
+                if (profiled && !local_solar_eclipse_visible_for_search(projected)) continue;
+                if (profiled && !include_contacts(flags)) clear_local_solar_contact_outputs(&projected);
                 *out = projected;
             }
         } else {
@@ -783,6 +877,16 @@ Status search_next_local_solar_eclipse_tt_with_visibility(
     uint32_t kind_filter, uint64_t flags, LocalEclipseVisibility visibility,
     LocalSolarEclipseSearchResult* out, EphemerisEvalDiagnostic* diagnostic
 ) noexcept {
+    return search_next_local_solar_eclipse_peak_trial_tt(
+        context, jd_start_tt, kind_filter, flags, visibility, out, diagnostic, LocalSolarTrackMode::PeakAndContacts);
+}
+
+Status search_next_local_solar_eclipse_peak_trial_tt(
+    const NativeCalcContext* context, SplitJulianDate jd_start_tt,
+    uint32_t kind_filter, uint64_t flags, LocalEclipseVisibility visibility,
+    LocalSolarEclipseSearchResult* out, EphemerisEvalDiagnostic* diagnostic,
+    LocalSolarTrackMode track_mode
+) noexcept {
     if (!out) return TAIYIN_ERROR_INVALID_ARGUMENT;
     init_local_solar_result(&out->geometric);
     init_local_solar_result(&out->visibility);
@@ -792,7 +896,7 @@ Status search_next_local_solar_eclipse_tt_with_visibility(
         return TAIYIN_ERROR_INVALID_ARGUMENT;
     }
     return search_next_local_solar_eclipse_tt_impl(context, jd_start_tt, kind_filter,
-        flags, &out->visibility, diagnostic, out, visibility);
+        flags, &out->visibility, diagnostic, out, visibility, track_mode);
 }
 
 static Status fill_local_solar_search_ut(

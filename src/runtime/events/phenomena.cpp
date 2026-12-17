@@ -155,8 +155,11 @@ Status eval_geocentric_moon_distance_for_parallax(
         TAIYIN_BODY_EARTH);
     if (observer_status != TAIYIN_STATUS_OK) return observer_status;
 
+    // Horizontal parallax is defined by the instantaneous geocentric
+    // distance. The retarded apparent distance still sets the apparent disc.
     const uint32_t geocentric_flags =
-        (position_flags | TAIYIN_NATIVE_POSITION_XYZ) & ~TAIYIN_NATIVE_POSITION_TOPOCENTRIC;
+        (position_flags | TAIYIN_NATIVE_POSITION_XYZ | TAIYIN_NATIVE_POSITION_TRUEPOS)
+        & ~TAIYIN_NATIVE_POSITION_TOPOCENTRIC;
     double moon[6] = {};
     const Status status = position_fn(
         &geocentric_context,

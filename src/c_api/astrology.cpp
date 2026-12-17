@@ -229,6 +229,30 @@ taiyin_call_result calc_sidereal_houses_result(
 }
 
 template <typename CalcFn>
+taiyin_call_result calc_sidereal_houses_result_ex(
+    const taiyin_context* context,
+    const taiyin_split_julian_date* jd,
+    int32_t house_system_id,
+    int32_t ayanamsha_id,
+    uint64_t flags,
+    const taiyin_split_julian_date* reference_epoch_jd,
+    taiyin_house_result* out,
+    CalcFn calc
+) noexcept {
+    if (reference_epoch_jd && !taiyin_c_internal::valid_split_jd(reference_epoch_jd)) {
+        return taiyin_c_internal::pack_call_result(taiyin_c_internal::invalid_argument());
+    }
+    const taiyin::SplitJulianDate reference = reference_epoch_jd
+        ? taiyin_c_internal::to_cpp_split_jd(*reference_epoch_jd)
+        : taiyin::SplitJulianDate(0, NAN);
+    return calc_sidereal_houses_result(context, jd, house_system_id, ayanamsha_id, flags, out,
+        [&](const taiyin::runtime::NativeCalcContext* native, taiyin::SplitJulianDate date,
+            int house, int ayanamsha, uint64_t sidereal, taiyin::astrology::HouseResult* result) {
+            return calc(native, date, house, ayanamsha, sidereal, reference, result);
+        });
+}
+
+template <typename CalcFn>
 taiyin_call_result calc_geometric_house_position(
     const taiyin_context* context,
     const taiyin_split_julian_date* jd,
@@ -824,6 +848,24 @@ taiyin_call_result TAIYIN_C_CALL taiyin_calc_sidereal_houses_tt(
 ) {
     return calc_sidereal_houses_result(context, jd_tt, house_system_id,
         ayanamsha_id, flags, out, &taiyin::astrology::calc_sidereal_houses_tt);
+}
+
+taiyin_call_result TAIYIN_C_CALL taiyin_calc_sidereal_houses_ut_ex(
+    const taiyin_context* context, const taiyin_split_julian_date* jd_ut,
+    int32_t house_system_id, int32_t ayanamsha_id, uint64_t flags,
+    const taiyin_split_julian_date* reference_epoch_jd, taiyin_house_result* out
+) {
+    return calc_sidereal_houses_result_ex(context, jd_ut, house_system_id, ayanamsha_id,
+        flags, reference_epoch_jd, out, &taiyin::astrology::calc_sidereal_houses_ut_ex);
+}
+
+taiyin_call_result TAIYIN_C_CALL taiyin_calc_sidereal_houses_tt_ex(
+    const taiyin_context* context, const taiyin_split_julian_date* jd_tt,
+    int32_t house_system_id, int32_t ayanamsha_id, uint64_t flags,
+    const taiyin_split_julian_date* reference_epoch_jd, taiyin_house_result* out
+) {
+    return calc_sidereal_houses_result_ex(context, jd_tt, house_system_id, ayanamsha_id,
+        flags, reference_epoch_jd, out, &taiyin::astrology::calc_sidereal_houses_tt_ex);
 }
 
 taiyin_call_result TAIYIN_C_CALL taiyin_calc_house_position_from_longitude(

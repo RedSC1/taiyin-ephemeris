@@ -12,6 +12,7 @@
 #include "taiyin/dispatch.h"
 #include "taiyin/earth_rotation.h"
 #include "taiyin/geodetic_constants.h"
+#include "taiyin/lunar_limb_tll1.h"
 #include "taiyin/observer.h"
 #include "taiyin/runtime/lunar_limb.h"
 #include "taiyin/runtime/native_context.h"
@@ -338,20 +339,11 @@ Status prepare_route_lunar_limb_geometry(
 
 Status route_lunar_limb_radius_ratio(
     const RouteLunarLimbGeometry& geometry,
-    const solar_route_geometry::Frame& frame,
-    const RouteBoundaryPoint& point,
+    const Vector3& observer_to_moon,
+    const Vector3& observer_to_sun,
     bool away_from_sun,
     double* out_radius_ratio
 ) noexcept {
-    if (!out_radius_ratio || !geometry.enabled || !point.valid) {
-        return TAIYIN_ERROR_INVALID_ARGUMENT;
-    }
-    const Vector3 ecef_m = geodetic_to_ecef_m(
-        point.longitude_rad, point.latitude_rad, 0.0);
-    const Vector3 surface_km = vector3_scale(
-        rotate_z(ecef_m, frame.gast_rad), 1.0 / 1000.0);
-    const Vector3 observer_to_moon = vector3_subtract(geometry.moon_km, surface_km);
-    const Vector3 observer_to_sun = vector3_subtract(geometry.sun_km, surface_km);
     Vector3 limb_direction;
     Status status = apparent_limb_direction_toward_target(
         observer_to_moon,
@@ -363,7 +355,7 @@ Status route_lunar_limb_radius_ratio(
     double radius_m = NAN;
     status = eval_prepared_lunar_limb_radius_m(
         &geometry.query,
-        vector3_subtract(surface_km, geometry.moon_km),
+        vector3_scale(observer_to_moon, -1.0),
         limb_direction,
         &radius_m);
     if (status != TAIYIN_STATUS_OK) return status;
@@ -371,6 +363,12 @@ Status route_lunar_limb_radius_ratio(
     return std::isfinite(*out_radius_ratio) && *out_radius_ratio > 0.0
         ? TAIYIN_STATUS_OK
         : TAIYIN_EPHEMERIS_ERROR_EVAL_FAILED;
+}
+
+Vector3 route_surface_km(double lon_rad, double lat_rad, double gast_rad) noexcept {
+    return vector3_scale(
+        rotate_z(geodetic_to_ecef_m(lon_rad, lat_rad, 0.0), gast_rad),
+        1.0 / 1000.0);
 }
 
 enum RouteLimbContourKind {
@@ -383,7 +381,7 @@ Status polish_profiled_route_boundary(
     const RouteLunarLimbGeometry& geometry,
     const solar_route_geometry::Frame& frame,
     RouteLimbContourKind contour_kind,
-    bool away_from_sun,
+    bool near_alignment_only,
     RouteBoundaryPoint* point
 ) noexcept;
 
@@ -433,9 +431,24 @@ Status profiled_route_shadow_boundary_point(
             frame,
             earth_axis_ratio);
         if (!out->valid) return TAIYIN_STATUS_OK;
+        if (iteration == 0 && contour_kind == ROUTE_LIMB_CONTOUR_CORE) {
+            // In the hybrid regime choose the bracket from the circular
+            // generator, before the directional fixed-point passes can
+            // amplify tiny differences in the seed. The accepted point
+            // still has to satisfy the exact TLL1 contour.
+            const Status status = polish_profiled_route_boundary(
+                geometry, frame, contour_kind, true, out);
+            if (status != TAIYIN_ERROR_UNSUPPORTED) return status;
+        }
+        const Vector3 surface_km = route_surface_km(
+            out->longitude_rad, out->latitude_rad, frame.gast_rad);
         double next_moon_radius_ratio = NAN;
         const Status status = route_lunar_limb_radius_ratio(
-            geometry, frame, *out, away_from_sun, &next_moon_radius_ratio);
+            geometry,
+            vector3_subtract(geometry.moon_km, surface_km),
+            vector3_subtract(geometry.sun_km, surface_km),
+            away_from_sun,
+            &next_moon_radius_ratio);
         if (status != TAIYIN_STATUS_OK) return status;
         const double next_shadow_radius = smooth_shadow_radius
             + (next_moon_radius_ratio - geometry.smooth_radius_ratio)
@@ -458,8 +471,7 @@ Status profiled_route_shadow_boundary_point(
         frame,
         earth_axis_ratio);
     if (!out->valid) return TAIYIN_STATUS_OK;
-    return polish_profiled_route_boundary(
-        geometry, frame, contour_kind, away_from_sun, out);
+    return polish_profiled_route_boundary(geometry, frame, contour_kind, false, out);
 }
 
 Status apply_profiled_route_curve_point(
@@ -602,27 +614,14 @@ Status eval_profiled_route_contour_scalar(
     double longitude_deg,
     double latitude_deg,
     RouteLimbContourKind contour_kind,
-    bool away_from_sun,
     double* out_scalar_rad
 ) noexcept {
     if (!out_scalar_rad || !geometry.enabled
         || !std::isfinite(longitude_deg) || !std::isfinite(latitude_deg)) {
         return TAIYIN_ERROR_INVALID_ARGUMENT;
     }
-    RouteBoundaryPoint point{};
-    point.valid = true;
-    point.longitude_rad = longitude_deg * TAIYIN_PI / 180.0;
-    point.latitude_rad = latitude_deg * TAIYIN_PI / 180.0;
-    double moon_radius_ratio = NAN;
-    Status status = route_lunar_limb_radius_ratio(
-        geometry, frame, point, away_from_sun, &moon_radius_ratio);
-    if (status != TAIYIN_STATUS_OK) return status;
-
-    const Vector3 surface_km = vector3_scale(
-        rotate_z(
-            geodetic_to_ecef_m(point.longitude_rad, point.latitude_rad, 0.0),
-            frame.gast_rad),
-        1.0 / 1000.0);
+    const Vector3 surface_km = route_surface_km(
+        longitude_deg * TAIYIN_PI / 180.0, latitude_deg * TAIYIN_PI / 180.0, frame.gast_rad);
     const Vector3 observer_to_moon = vector3_subtract(geometry.moon_km, surface_km);
     const Vector3 observer_to_sun = vector3_subtract(geometry.sun_km, surface_km);
     const double moon_distance_km = vector3_norm(observer_to_moon);
@@ -630,22 +629,35 @@ Status eval_profiled_route_contour_scalar(
     if (!(moon_distance_km > 0.0) || !(sun_distance_km > 0.0)) {
         return TAIYIN_EPHEMERIS_ERROR_EVAL_FAILED;
     }
-    const double cosine = std::max(-1.0, std::min(
-        1.0,
-        vector3_dot(observer_to_moon, observer_to_sun)
-            / (moon_distance_km * sun_distance_km)));
-    const double separation = std::acos(cosine);
+    const double dot = vector3_dot(observer_to_moon, observer_to_sun);
+    const double separation = contour_kind == ROUTE_LIMB_CONTOUR_CORE
+        ? std::atan2(vector3_norm(vector3_cross(observer_to_moon, observer_to_sun)), dot)
+        : std::acos(std::max(-1.0, std::min(1.0, dot / (moon_distance_km * sun_distance_km))));
     constexpr double kSunRadiusKm = 695700.0;
     const double sun_radius = std::atan2(kSunRadiusKm, sun_distance_km);
+    double moon_radius_ratio = NAN;
+    Status status = route_lunar_limb_radius_ratio(
+        geometry, observer_to_moon, observer_to_sun, false, &moon_radius_ratio);
+    if (status != TAIYIN_STATUS_OK) return status;
     const double moon_radius = std::atan2(
         moon_radius_ratio * TAIYIN_WGS84_A_KM, moon_distance_km);
     switch (contour_kind) {
         case ROUTE_LIMB_CONTOUR_OUTER:
             *out_scalar_rad = separation - (sun_radius + moon_radius);
             break;
-        case ROUTE_LIMB_CONTOUR_CORE:
-            *out_scalar_rad = separation - std::fabs(moon_radius - sun_radius);
+        case ROUTE_LIMB_CONTOUR_CORE: {
+            // The Sun-facing limb bounds totality; the opposite limb bounds
+            // annularity. The circular seed cannot select this branch at a
+            // hybrid transition. Keep the signs, and contour their union.
+            double far_ratio = NAN;
+            status = route_lunar_limb_radius_ratio(
+                geometry, observer_to_moon, observer_to_sun, true, &far_ratio);
+            if (status != TAIYIN_STATUS_OK) return status;
+            const double far_radius = std::atan2(
+                far_ratio * TAIYIN_WGS84_A_KM, moon_distance_km);
+            *out_scalar_rad = separation + std::min(sun_radius - moon_radius, far_radius - sun_radius);
             break;
+        }
         case ROUTE_LIMB_CONTOUR_HALF_MAGNITUDE:
             *out_scalar_rad = separation - moon_radius;
             break;
@@ -661,7 +673,7 @@ Status polish_profiled_route_boundary(
     const RouteLunarLimbGeometry& geometry,
     const solar_route_geometry::Frame& frame,
     RouteLimbContourKind contour_kind,
-    bool away_from_sun,
+    bool near_alignment_only,
     RouteBoundaryPoint* point
 ) noexcept {
     if (!point || !point->valid || !geometry.enabled) {
@@ -674,67 +686,152 @@ Status polish_profiled_route_boundary(
     constexpr double kGradientStepKm = 0.25;
     constexpr double kMaxCorrectionKm = 5.0;
     constexpr double kResidualToleranceRad = 1.0e-8;
-    for (int iteration = 0; iteration < 6; ++iteration) {
-        double scalar = NAN;
-        Status status = eval_profiled_route_contour_scalar(
-            geometry,
-            frame,
-            current.longitude_deg,
-            current.latitude_deg,
-            contour_kind,
-            away_from_sun,
-            &scalar);
-        if (status != TAIYIN_STATUS_OK) return status;
-        if (std::fabs(scalar) <= kResidualToleranceRad) {
-            point->longitude_rad = current.longitude_deg * TAIYIN_PI / 180.0;
-            point->latitude_rad = current.latitude_deg * TAIYIN_PI / 180.0;
-            return TAIYIN_STATUS_OK;
-        }
-
-        double east_plus_lon = NAN;
-        double east_plus_lat = NAN;
-        double east_minus_lon = NAN;
-        double east_minus_lat = NAN;
-        double north_plus_lon = NAN;
-        double north_plus_lat = NAN;
-        double north_minus_lon = NAN;
-        double north_minus_lat = NAN;
-        if (!offset_geodetic_point_km(
-                current, kGradientStepKm, 0.0, &east_plus_lon, &east_plus_lat)
-            || !offset_geodetic_point_km(
-                current, -kGradientStepKm, 0.0, &east_minus_lon, &east_minus_lat)
-            || !offset_geodetic_point_km(
-                current, 0.0, kGradientStepKm, &north_plus_lon, &north_plus_lat)
-            || !offset_geodetic_point_km(
-                current, 0.0, -kGradientStepKm, &north_minus_lon, &north_minus_lat)) {
+    // A bracket identifies a specific root; finish it more tightly to
+    // avoid map vertices stopping on different sides of a shallow root.
+    constexpr double kBracketResidualRad = 1.0e-10;
+    const auto accept = [&](const SolarEclipsePathPoint& p) {
+        point->longitude_rad = p.longitude_deg * TAIYIN_PI / 180.0;
+        point->latitude_rad = p.latitude_deg * TAIYIN_PI / 180.0;
+        return TAIYIN_STATUS_OK;
+    };
+    const auto evaluate = [&](const SolarEclipsePathPoint& p, double* value) {
+        return eval_profiled_route_contour_scalar(
+            geometry, frame, p.longitude_deg, p.latitude_deg, contour_kind, value);
+    };
+    const auto shifted_value = [&](const SolarEclipsePathPoint& p, double east, double north,
+                                   double* value) -> Status {
+        SolarEclipsePathPoint shifted{};
+        if (!offset_geodetic_point_km(p, east, north, &shifted.longitude_deg, &shifted.latitude_deg)) {
             return TAIYIN_EPHEMERIS_ERROR_EVAL_FAILED;
         }
+        return evaluate(shifted, value);
+    };
+    struct Step {
+        SolarEclipsePathPoint start;
+        double scalar;
+        double east;
+        double north;
+    };
+    Step previous{{}, NAN, 0.0, 0.0};
+    Step bracket = previous;
+    double bracket_km = std::numeric_limits<double>::infinity();
+    const auto remember_bracket = [&](double end_scalar) {
+        if (!std::isfinite(previous.scalar)
+            || std::signbit(previous.scalar) == std::signbit(end_scalar)) return;
+        const double km = std::hypot(previous.east, previous.north);
+        if (km < bracket_km) {
+            bracket_km = km;
+            bracket = previous;
+        }
+    };
+    const auto scout_bracket = [&](const SolarEclipsePathPoint& origin, double scalar,
+                                   Step* out) -> Status {
+        // Keep the search local: 2 m to 4.096 km from the geometric seed.
+        constexpr double diagonal = 0.7071067811865475;
+        constexpr double directions[][2] = {
+            {1.0, 0.0}, {-1.0, 0.0}, {0.0, 1.0}, {0.0, -1.0},
+            {diagonal, diagonal}, {diagonal, -diagonal},
+            {-diagonal, diagonal}, {-diagonal, -diagonal},
+        };
+        double km = 0.002;
+        for (int i = 0; i < 12; ++i, km *= 2.0) {
+            for (const auto& dir : directions) {
+                const double east = km * dir[0], north = km * dir[1];
+                double value = NAN;
+                const Status status = shifted_value(origin, east, north, &value);
+                if (status != TAIYIN_STATUS_OK) return status;
+                if (std::fabs(value) <= kBracketResidualRad
+                    || std::signbit(value) != std::signbit(scalar)) {
+                    *out = Step{origin, scalar, east, north};
+                    return TAIYIN_STATUS_OK;
+                }
+            }
+        }
+        return TAIYIN_STATUS_OK;
+    };
+    const auto bisect_contour = [&](const Step& step, bool* converged) -> Status {
+        if (!std::isfinite(step.scalar)) return TAIYIN_STATUS_OK;
+        double lo = 0.0, hi = 1.0;
+        for (int i = 0; i <= 32; ++i) {
+            // Test the far end first: a scout can already hit the contour
+            // without crossing it at a tangent.
+            const double mid = i == 0 ? hi : 0.5 * (lo + hi);
+            SolarEclipsePathPoint sample{};
+            if (!offset_geodetic_point_km(step.start, mid * step.east, mid * step.north,
+                    &sample.longitude_deg, &sample.latitude_deg)) {
+                return TAIYIN_EPHEMERIS_ERROR_EVAL_FAILED;
+            }
+            double value = NAN;
+            const Status status = evaluate(sample, &value);
+            if (status != TAIYIN_STATUS_OK) return status;
+            if (std::fabs(value) <= kBracketResidualRad) {
+                *converged = true;
+                return accept(sample);
+            }
+            if (i == 0) {
+                if (std::signbit(value) == std::signbit(step.scalar)) return TAIYIN_STATUS_OK;
+            } else if (std::signbit(value) == std::signbit(step.scalar)) {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        return TAIYIN_STATUS_OK;
+    };
+
+    if (near_alignment_only) {
+        const Vector3 surface = route_surface_km(point->longitude_rad, point->latitude_rad, frame.gast_rad);
+        const Vector3 moon = vector3_subtract(geometry.moon_km, surface);
+        const Vector3 sun = vector3_subtract(geometry.sun_km, surface);
+        const double d_moon = vector3_norm(moon);
+        const double angle = std::atan2(vector3_norm(vector3_cross(moon, sun)), vector3_dot(moon, sun));
+        const Tll1LunarLimbModel& model = *geometry.query.model;
+        const auto& h = *model.header;
+        const double r_min = (h.reference_radius_m + model.min_offset * h.offset_scale_m) / 1000.0;
+        const double r_max = (h.reference_radius_m + model.max_offset * h.offset_scale_m) / 1000.0;
+        const double limb_span = std::atan2(r_max, d_moon) - std::atan2(r_min, d_moon);
+        if (angle <= limb_span) {
+            // Near alignment, a small change in the Newton iterate can
+            // rotate the sampled limb into a different valley. Start with a
+            // deterministic local bracket instead of choosing among those roots.
+            double scalar = NAN;
+            Status status = evaluate(current, &scalar);
+            if (status != TAIYIN_STATUS_OK) return status;
+            if (std::fabs(scalar) <= kBracketResidualRad) return accept(current);
+            Step local{{}, NAN, 0.0, 0.0};
+            status = scout_bracket(current, scalar, &local);
+            if (status != TAIYIN_STATUS_OK) return status;
+            bool converged = false;
+            status = bisect_contour(local, &converged);
+            if (status != TAIYIN_STATUS_OK || converged) return status;
+        }
+        return TAIYIN_ERROR_UNSUPPORTED;
+    }
+
+    for (int iteration = 0; iteration < 6; ++iteration) {
+        double scalar = NAN;
+        Status status = evaluate(current, &scalar);
+        if (status != TAIYIN_STATUS_OK) return status;
+        if (std::fabs(scalar) <= kResidualToleranceRad) return accept(current);
+        remember_bracket(scalar);
         double east_plus = NAN;
         double east_minus = NAN;
         double north_plus = NAN;
         double north_minus = NAN;
-        status = eval_profiled_route_contour_scalar(
-            geometry, frame, east_plus_lon, east_plus_lat,
-            contour_kind, away_from_sun, &east_plus);
+        status = shifted_value(current, kGradientStepKm, 0.0, &east_plus);
         if (status != TAIYIN_STATUS_OK) return status;
-        status = eval_profiled_route_contour_scalar(
-            geometry, frame, east_minus_lon, east_minus_lat,
-            contour_kind, away_from_sun, &east_minus);
+        status = shifted_value(current, -kGradientStepKm, 0.0, &east_minus);
         if (status != TAIYIN_STATUS_OK) return status;
-        status = eval_profiled_route_contour_scalar(
-            geometry, frame, north_plus_lon, north_plus_lat,
-            contour_kind, away_from_sun, &north_plus);
+        status = shifted_value(current, 0.0, kGradientStepKm, &north_plus);
         if (status != TAIYIN_STATUS_OK) return status;
-        status = eval_profiled_route_contour_scalar(
-            geometry, frame, north_minus_lon, north_minus_lat,
-            contour_kind, away_from_sun, &north_minus);
+        status = shifted_value(current, 0.0, -kGradientStepKm, &north_minus);
         if (status != TAIYIN_STATUS_OK) return status;
 
         const double gradient_east = (east_plus - east_minus) / (2.0 * kGradientStepKm);
         const double gradient_north = (north_plus - north_minus) / (2.0 * kGradientStepKm);
         const double gradient2 = gradient_east * gradient_east
             + gradient_north * gradient_north;
-        if (!(gradient2 > 1.0e-24)) return TAIYIN_ERROR_UNSUPPORTED;
+        if (!(gradient2 > 1.0e-24)) break;
         double correction_east = -scalar * gradient_east / gradient2;
         double correction_north = -scalar * gradient_north / gradient2;
         const double correction_norm = std::hypot(correction_east, correction_north);
@@ -743,6 +840,7 @@ Status polish_profiled_route_boundary(
             correction_east *= kMaxCorrectionKm / correction_norm;
             correction_north *= kMaxCorrectionKm / correction_norm;
         }
+        previous = Step{current, scalar, correction_east, correction_north};
         if (!offset_geodetic_point_km(
                 current,
                 correction_east,
@@ -753,21 +851,20 @@ Status polish_profiled_route_boundary(
         }
         if (correction_norm < 0.002) break;
     }
-    point->longitude_rad = current.longitude_deg * TAIYIN_PI / 180.0;
-    point->latitude_rad = current.latitude_deg * TAIYIN_PI / 180.0;
     double final_scalar = NAN;
-    const Status final_status = eval_profiled_route_contour_scalar(
-        geometry,
-        frame,
-        current.longitude_deg,
-        current.latitude_deg,
-        contour_kind,
-        away_from_sun,
-        &final_scalar);
+    const Status final_status = evaluate(current, &final_scalar);
     if (final_status != TAIYIN_STATUS_OK) return final_status;
-    return std::fabs(final_scalar) <= kResidualToleranceRad
-        ? TAIYIN_STATUS_OK
-        : TAIYIN_ERROR_UNSUPPORTED;
+    if (std::fabs(final_scalar) <= kResidualToleranceRad) return accept(current);
+    if (contour_kind != ROUTE_LIMB_CONTOUR_CORE) return TAIYIN_ERROR_UNSUPPORTED;
+    remember_bracket(final_scalar);
+
+    if (!std::isfinite(bracket.scalar)) {
+        const Status status = scout_bracket(current, final_scalar, &bracket);
+        if (status != TAIYIN_STATUS_OK) return status;
+    }
+    bool converged = false;
+    const Status status = bisect_contour(bracket, &converged);
+    return status != TAIYIN_STATUS_OK || converged ? status : TAIYIN_ERROR_UNSUPPORTED;
 }
 
 Status route_center_separation_at_offset_deg(

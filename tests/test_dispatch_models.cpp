@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include <iostream>
+#include <limits>
 
 namespace {
 
@@ -272,14 +273,14 @@ void test_delta_t_ephemeris_correction_registry(int* failures) {
     expect_int(
         find_delta_t_ephemeris_correction_binding(DELTA_T_ESTIMATED_DEFAULT, EPHEMERIS_FAMILY_DE441),
         DELTA_T_EPHEMERIS_CORRECTION_NONE,
-        "builtin DE441 no-op binding",
+        "DE441 has no separately registered correction",
         failures);
     expect_near(
         eval_delta_t_ephemeris_correction(
             DELTA_T_ESTIMATED_DEFAULT, EPHEMERIS_FAMILY_DE431, split_jd(2451545.0), 0),
         0.0,
         0.0,
-        "builtin DE431 no-op correction",
+        "DE431 has no separately registered correction",
         failures);
     expect_near(
         eval_delta_t_ephemeris_correction(
@@ -354,6 +355,64 @@ void test_delta_t_model_registry(int* failures) {
         "builtin Delta-T eval dispatch",
         failures);
 
+    const auto ancient = split_jd(1807000.0);
+    const double year = taiyin::decimal_year_from_jd(ancient);
+    expect_true(find_delta_t_model(DELTA_T_ESTIMATED_DE441, &builtin), "find DE441 Delta-T model", failures);
+    expect_near(
+        eval_delta_t_with_ephemeris_correction(DELTA_T_ESTIMATED_DE441, EPHEMERIS_FAMILY_DE441, ancient, 0, 0),
+        taiyin::estimated_delta_t_de441_seconds_for_decimal_year(year),
+        0.0, "explicit DE441 estimate without a second correction", failures);
+    expect_near(
+        eval_delta_t_with_ephemeris_correction(DELTA_T_ESTIMATED_DEFAULT, EPHEMERIS_FAMILY_DE441, ancient, 0, 0),
+        taiyin::estimated_delta_t_de441_seconds_for_decimal_year(year),
+        0.0, "automatic DE441 from the selected family", failures);
+    using taiyin::LunarTidalAcceleration;
+    using taiyin::LunarTidalAccelerationMode;
+    const LunarTidalAcceleration off(LunarTidalAccelerationMode::Unadjusted);
+    const LunarTidalAcceleration manual(LunarTidalAccelerationMode::Explicit, -25.75);
+    const double unadjusted = taiyin::estimated_delta_t_seconds_for_decimal_year(year);
+    expect_near(
+        eval_delta_t_with_ephemeris_correction(DELTA_T_ESTIMATED_DEFAULT, EPHEMERIS_FAMILY_DE442, ancient, 0, 0),
+        unadjusted, 0.0, "unverified DE442 does not inherit DE441", failures);
+    expect_near(
+        eval_delta_t_with_ephemeris_correction(DELTA_T_ESTIMATED_DEFAULT, EPHEMERIS_FAMILY_UNKNOWN, ancient, 0, 0),
+        unadjusted, 0.0, "unknown family remains unadjusted", failures);
+    expect_near(
+        eval_delta_t_with_ephemeris_correction(DELTA_T_ESTIMATED_DE441, EPHEMERIS_FAMILY_DE441, ancient, 0, 0, off),
+        unadjusted, 0.0, "unadjusted overrides the DE441 compatibility model", failures);
+    expect_near(
+        eval_delta_t_with_ephemeris_correction(DELTA_T_ESTIMATED_DEFAULT, EPHEMERIS_FAMILY_DE441, ancient, 0, 0, manual),
+        taiyin::estimated_delta_t_seconds_for_tidal_acceleration(year, -25.75), 0.0,
+        "manual overrides the family", failures);
+
+    const struct { int family; double value; } presets[] = {
+        {EPHEMERIS_FAMILY_DE200, -23.8946}, {EPHEMERIS_FAMILY_DE245, -25.625},
+        {EPHEMERIS_FAMILY_DE403, -25.580},
+        {EPHEMERIS_FAMILY_DE404, -25.580}, {EPHEMERIS_FAMILY_DE405, -25.826},
+        {EPHEMERIS_FAMILY_DE406, -25.826}, {EPHEMERIS_FAMILY_DE421, -25.85},
+        {EPHEMERIS_FAMILY_DE422, -25.85}, {EPHEMERIS_FAMILY_DE430, -25.82},
+        {EPHEMERIS_FAMILY_DE431, -25.80}, {EPHEMERIS_FAMILY_DE441, -25.936},
+    };
+    for (const auto& preset : presets) {
+        double value = 0.0;
+        expect_true(ephemeris_family_lunar_tidal_acceleration(preset.family, &value),
+            "family has documented tidal preset", failures);
+        expect_near(value, preset.value, 0.0, "tidal preset value", failures);
+        expect_true(find_lunar_tidal_acceleration(preset.family, &value),
+            "built-in tidal profile is independently selectable", failures);
+        expect_near(value, preset.value, 0.0, "family and preset share one reference value", failures);
+        expect_near(
+            eval_delta_t_with_ephemeris_correction(DELTA_T_ESTIMATED_DEFAULT, preset.family, ancient, 0, 0),
+            taiyin::estimated_delta_t_seconds_for_tidal_acceleration(year, preset.value), 0.0,
+            "family uses the documented tidal preset", failures);
+    }
+    double unspecified = 1.0;
+    expect_false(ephemeris_family_lunar_tidal_acceleration(EPHEMERIS_FAMILY_DE440, &unspecified),
+        "no implicit DE440 preset", failures);
+    expect_false(ephemeris_family_lunar_tidal_acceleration(EPHEMERIS_FAMILY_DE442, &unspecified),
+        "no implicit DE442 preset", failures);
+    expect_near(unspecified, 1.0, 0.0, "missing preset does not modify output", failures);
+
     expect_true(
         add_delta_t_model(DeltaTModelEntry(CUSTOM_DELTA_T_MODEL_FOR_COMBINED, &custom_delta_t_model)),
         "add custom Delta-T model",
@@ -372,6 +431,34 @@ void test_delta_t_model_registry(int* failures) {
         1e-15,
         "custom Delta-T model eval",
         failures);
+}
+
+void test_lunar_tidal_acceleration_registry(int* failures) {
+    using namespace taiyin;
+    using namespace taiyin::dispatch;
+
+    constexpr int id = LUNAR_TIDAL_MODEL_CUSTOM_START + 101;
+    const uint64_t generation = model_registry_generation();
+    double value = 1.0;
+    expect_false(find_lunar_tidal_acceleration(id, &value), "unknown custom tide", failures);
+    expect_near(value, 1.0, 0.0, "failed tidal lookup leaves output unchanged", failures);
+    expect_false(find_lunar_tidal_acceleration(id, nullptr), "reject null lookup output", failures);
+    expect_int(register_lunar_tidal_acceleration(LUNAR_TIDAL_MODEL_DE441, -25.7),
+        TAIYIN_ERROR_INVALID_ARGUMENT, "built-in tide cannot be replaced", failures);
+    expect_int(register_lunar_tidal_acceleration(id, std::numeric_limits<double>::quiet_NaN()),
+        TAIYIN_ERROR_INVALID_ARGUMENT, "reject NaN tide", failures);
+    expect_int(register_lunar_tidal_acceleration(id, std::numeric_limits<double>::infinity()),
+        TAIYIN_ERROR_INVALID_ARGUMENT, "reject infinite tide", failures);
+    expect_int(register_lunar_tidal_acceleration(id, -25.88),
+        TAIYIN_STATUS_OK, "register a custom tide", failures);
+    expect_int(register_lunar_tidal_acceleration(id, -26.0),
+        TAIYIN_ERROR_INVALID_ARGUMENT, "reject duplicate custom tide", failures);
+    expect_true(find_lunar_tidal_acceleration(id, &value), "look up a custom tide", failures);
+    expect_near(value, -25.88, 0.0, "failed register leaves original tide unchanged", failures);
+    expect_false(ephemeris_family_lunar_tidal_acceleration(id, &value),
+        "custom tide ID does not create an ephemeris-family binding", failures);
+    expect_true(generation == model_registry_generation(),
+        "registering an unselected tide does not invalidate time caches", failures);
 }
 
 void test_delta_t_model_and_correction_combined(int* failures) {
@@ -401,6 +488,22 @@ void test_delta_t_model_and_correction_combined(int* failures) {
         1e-15,
         "Delta-T model and ephemeris correction combine",
         failures);
+    const taiyin::LunarTidalAcceleration manual(taiyin::LunarTidalAccelerationMode::Explicit, -25.8);
+    expect_near(
+        eval_delta_t_with_ephemeris_correction(model_id, family_id, split_jd(jd), 0, 0, manual),
+        base + correction, 1e-15, "manual tide does not alter a custom model", failures);
+    expect_true(bind_delta_t_ephemeris_correction(
+        DELTA_T_ESTIMATED_DEFAULT, EPHEMERIS_FAMILY_DE441, correction_id),
+        "bind a custom correction over the automatic DE441 preset", failures);
+    const auto old = split_jd(1807000.0);
+    const double expected = taiyin::estimated_delta_t_seconds_from_ut1_jd(old)
+        + custom_delta_t_correction(old, DELTA_T_ESTIMATED_DEFAULT, EPHEMERIS_FAMILY_DE441, 0);
+    expect_near(
+        eval_delta_t_with_ephemeris_correction(DELTA_T_ESTIMATED_DEFAULT, EPHEMERIS_FAMILY_DE441, old, 0, 0),
+        expected, 0.0, "bound correction replaces tide without double counting", failures);
+    expect_true(bind_delta_t_ephemeris_correction(
+        DELTA_T_ESTIMATED_DEFAULT, EPHEMERIS_FAMILY_DE441, DELTA_T_EPHEMERIS_CORRECTION_NONE),
+        "restore automatic DE441 preset", failures);
 }
 
 void test_tdb_inverse_options(int* failures) {
@@ -443,6 +546,7 @@ int main() {
     test_custom_model_add_and_priority_selection(&failures);
     test_priority_order_mutation(&failures);
     test_delta_t_model_registry(&failures);
+    test_lunar_tidal_acceleration_registry(&failures);
     test_delta_t_ephemeris_correction_registry(&failures);
     test_delta_t_model_and_correction_combined(&failures);
     test_tdb_inverse_options(&failures);

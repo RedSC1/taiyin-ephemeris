@@ -5,6 +5,7 @@
 #include "taiyin/time.h"
 #include "taiyin/vector3.h"
 
+#include <cstddef>
 #include <stdint.h>
 
 namespace taiyin {
@@ -32,12 +33,28 @@ struct LunarShadowGeometry {
     LunarShadowGeometry() noexcept;
 };
 
+// Event-local fit of fully corrected geocentric Moon/Sun XYZ, in AU and
+// the true ecliptic of date. No file or coefficient-segment assumptions.
+struct LunarApparentTrack {
+    static constexpr std::size_t samples = 9;
+    SplitJulianDate center;
+    Vector3 coefficients[2][samples];
+
+    bool at(SplitJulianDate tt, Vector3 (&pair)[2]) const noexcept;
+};
+
+bool fit_lunar_apparent_track(
+    const NativeCalcContext* context, SplitJulianDate center, uint64_t flags,
+    LunarApparentTrack* out
+) noexcept;
+
 Status evaluate_lunar_shadow_geometry(
     const NativeCalcContext* context,
     SplitJulianDate jd_tt,
     uint64_t flags,
     LunarShadowGeometry* out,
-    EphemerisEvalDiagnostic* diagnostic
+    EphemerisEvalDiagnostic* diagnostic,
+    const LunarApparentTrack* track = nullptr
 ) noexcept;
 
 }  // namespace runtime

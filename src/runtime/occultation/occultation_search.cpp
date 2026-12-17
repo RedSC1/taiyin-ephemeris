@@ -1,5 +1,6 @@
 #include "taiyin/runtime/occultation_search.h"
 
+#include "internal/earth_orientation.h"
 #include "runtime/eclipse/eclipse_time.h"
 #include "runtime/occultation/occultation_geometry.h"
 
@@ -14,6 +15,7 @@
 #include "taiyin/runtime/lunar_limb.h"
 #include "taiyin/runtime/observed_position.h"
 #include "taiyin/runtime/runtime.h"
+#include "taiyin/runtime/source_switch_tracker.h"
 #include "taiyin/runtime/star_position.h"
 
 #include <algorithm>
@@ -39,7 +41,6 @@ const double OCCULTATION_CONTACT_NEWTON_STEP_DAYS = 0.5 / 86400.0;
 const int OCCULTATION_CONTACT_NEWTON_ITERATIONS = 4;
 const double OCCULTATION_LIMB_EXTREMUM_HALF_WINDOW_DAYS = 10.0 / 1440.0;
 const int OCCULTATION_LIMB_EXTREMUM_SCAN_INTERVALS = 32;
-const int OCCULTATION_LIMB_EXTREMUM_REFINE_ITERATIONS = 20;
 const double OCCULTATION_VISIBILITY_SCAN_STEP_DAYS = 5.0 / 1440.0;
 const uint32_t SUPPORTED_OCCULTATION_POSITION_FLAGS =
     TAIYIN_NATIVE_POSITION_TRUEPOS
@@ -76,6 +77,10 @@ struct OccultationSample {
     double target_radius_rad;
     double target_radius_rate_rad_per_day;
     double margin_rad;
+    double limb_pa_deg;
+    double limb_lon_deg;
+    double limb_lat_deg;
+    double limb_distance_m;
     Vector3 observer_to_moon_au;
     Vector3 observer_to_target_au;
 
@@ -89,6 +94,10 @@ struct OccultationSample {
           target_radius_rad(0.0),
           target_radius_rate_rad_per_day(NAN),
           margin_rad(NAN),
+          limb_pa_deg(NAN),
+          limb_lon_deg(NAN),
+          limb_lat_deg(NAN),
+          limb_distance_m(NAN),
           observer_to_moon_au{NAN, NAN, NAN},
           observer_to_target_au{NAN, NAN, NAN} {}
 };
@@ -425,17 +434,9 @@ double dark_visibility_scalar(const LunarOccultationLocalVisibilitySample& sampl
     return std::min(geometric, -sample.sun_altitude_rad);
 }
 
-double clamp_unit(double value) noexcept {
-    if (value < -1.0) return -1.0;
-    if (value > 1.0) return 1.0;
-    return value;
-}
-
-void spherical_to_unit(double lon, double lat, double out[3]) noexcept {
+Vector3 spherical_to_unit(double lon, double lat) noexcept {
     const double clat = std::cos(lat);
-    out[0] = clat * std::cos(lon);
-    out[1] = clat * std::sin(lon);
-    out[2] = std::sin(lat);
+    return {clat * std::cos(lon), clat * std::sin(lon), std::sin(lat)};
 }
 
 double angular_separation_rad(
@@ -444,12 +445,8 @@ double angular_separation_rad(
     double lon_b,
     double lat_b
 ) noexcept {
-    double a[3];
-    double b[3];
-    spherical_to_unit(lon_a, lat_a, a);
-    spherical_to_unit(lon_b, lat_b, b);
-    const double dot = a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-    return std::acos(clamp_unit(dot));
+    return occultation_geometry::separation_rad(
+        spherical_to_unit(lon_a, lat_a), spherical_to_unit(lon_b, lat_b));
 }
 
 Vector3 equatorial_llr_km_from_spherical(const double position[6]) noexcept {
@@ -889,6 +886,7 @@ Status apply_lunar_limb_to_occultation_sample(
     if ((flags & TAIYIN_OCCULTATION_LUNAR_LIMB_CORRECTION) == 0u) {
         return TAIYIN_STATUS_OK;
     }
+    sample->limb_pa_deg = NAN;
     // At exact center alignment the target-facing position angle is undefined.
     // Keep the smooth maximum radius; contact samples have a defined direction.
     if (std::isfinite(sample->separation_rad) && sample->separation_rad <= 1.0e-10) {
@@ -915,6 +913,7 @@ Status apply_lunar_limb_to_occultation_sample(
     if (status != TAIYIN_STATUS_OK) return status;
 
     double lunar_limb_radius_m = NAN;
+    LunarLimbViewCoordinates limb_view;
     status = eval_lunar_limb_radius_from_apparent_frame_m(
         context,
         jd_tt,
@@ -922,7 +921,8 @@ Status apply_lunar_limb_to_occultation_sample(
         TAIYIN_APPARENT_FRAME_TRUE_EQUATOR_OF_DATE,
         vector3_negate(sample->observer_to_moon_au),
         limb_direction,
-        &lunar_limb_radius_m);
+        &lunar_limb_radius_m,
+        &limb_view);
     if (status != TAIYIN_STATUS_OK) return status;
 
     const double moon_distance_m = moon_distance_au * TAIYIN_AU_KM * 1000.0;
@@ -931,6 +931,10 @@ Status apply_lunar_limb_to_occultation_sample(
         return TAIYIN_EPHEMERIS_ERROR_EVAL_FAILED;
     }
     sample->moon_radius_rad = std::asin(lunar_limb_radius_m / moon_distance_m);
+    sample->limb_pa_deg = limb_view.position_angle_deg;
+    sample->limb_lon_deg = limb_view.libration_longitude_deg;
+    sample->limb_lat_deg = limb_view.libration_latitude_deg;
+    sample->limb_distance_m = moon_distance_m;
     sample->margin_rad = sample->moon_radius_rad
         + sample->target_radius_rad
         - sample->separation_rad;
@@ -1300,6 +1304,261 @@ Status eval_lunar_occultation_contact_sample(
     return apply_lunar_limb_to_occultation_sample(context, flags, out, diagnostic);
 }
 
+void keep_limb_peak(OccultationSample* best, const OccultationSample& point) noexcept {
+    if (point.margin_rad > best->margin_rad) *best = point;
+}
+
+template <typename Evaluate>
+Status refine_limb_peak(
+    SplitJulianDate a, SplitJulianDate b, OccultationSample* best, Evaluate& evaluate
+) noexcept {
+    const double inv_phi = 0.61803398874989484820;
+    OccultationSample x, y;
+    Status status = evaluate(b - inv_phi * (b - a), &x);
+    if (status != TAIYIN_STATUS_OK) return status;
+    status = evaluate(a + inv_phi * (b - a), &y);
+    if (status != TAIYIN_STATUS_OK) return status;
+    keep_limb_peak(best, x);
+    keep_limb_peak(best, y);
+    for (int i = 0; i < 32 && (b - a) > OCCULTATION_CONTACT_TOLERANCE_DAYS; ++i) {
+        if (x.margin_rad >= y.margin_rad) {
+            b = y.jd_ut;
+            y = x;
+            status = evaluate(b - inv_phi * (b - a), &x);
+            if (status != TAIYIN_STATUS_OK) return status;
+            keep_limb_peak(best, x);
+        } else {
+            a = x.jd_ut;
+            x = y;
+            status = evaluate(a + inv_phi * (b - a), &y);
+            if (status != TAIYIN_STATUS_OK) return status;
+            keep_limb_peak(best, y);
+        }
+    }
+    return TAIYIN_STATUS_OK;
+}
+
+double limb_pa_gap(double a, double b) noexcept {
+    if (std::isfinite(a) && std::isfinite(b)) {
+        return std::fabs(std::remainder(b - a, 360.0));
+    }
+    return std::isfinite(a) != std::isfinite(b) ? std::numeric_limits<double>::infinity() : 0.0;
+}
+
+template <typename Evaluate, typename Visit>
+Status visit_limb_angle_cells(
+    const OccultationSample& a, const OccultationSample& b, double half_step_deg,
+    Evaluate& evaluate, Visit& visit
+) noexcept {
+    const double width = b.jd_ut - a.jd_ut;
+    // PA is undefined at exact alignment. Bound subdivision in time there.
+    if (width <= 1.0e-6 / 86400.0) return visit(b);
+
+    OccultationSample mid;
+    Status status = evaluate(a.jd_ut + 0.5 * width, &mid);
+    if (status != TAIYIN_STATUS_OK) return status;
+    // An interior sample also detects a reversal hidden by the endpoints.
+    status = limb_pa_gap(a.limb_pa_deg, mid.limb_pa_deg) > half_step_deg
+        ? visit_limb_angle_cells(a, mid, half_step_deg, evaluate, visit)
+        : visit(mid);
+    if (status != TAIYIN_STATUS_OK) return status;
+    return limb_pa_gap(mid.limb_pa_deg, b.limb_pa_deg) > half_step_deg
+        ? visit_limb_angle_cells(mid, b, half_step_deg, evaluate, visit)
+        : visit(b);
+}
+
+// Scout only the smooth projected separation, libration and ranges. A
+// wrapped PA or a profile height is not suitable for cubic interpolation.
+constexpr int LIMB_SCOUT_CELLS = 32;
+constexpr int LIMB_SCOUT_FINALISTS = 64;
+constexpr double LIMB_SCOUT_GUARD = 4.0;
+constexpr double LIMB_SCOUT_CHECK[] = {8e-12, 8e-12, 2e-8, 2e-8, 0.02, 2e-12};
+
+struct LimbScoutGeometry {
+    double v[6];
+
+    bool load(const OccultationSample& s) noexcept {
+        if (!std::isfinite(s.limb_pa_deg)) return false;
+        const double p = s.limb_pa_deg * TAIYIN_DEG_TO_RAD;
+        v[0] = s.separation_rad * std::cos(p);
+        v[1] = s.separation_rad * std::sin(p);
+        v[2] = s.limb_lon_deg;
+        v[3] = s.limb_lat_deg;
+        v[4] = s.limb_distance_m;
+        v[5] = s.target_radius_rad;
+        return true;
+    }
+
+    bool agrees(const OccultationSample& s, double scale) const noexcept {
+        LimbScoutGeometry actual;
+        if (!actual.load(s)) return false;
+        for (int j = 0; j < 6; ++j) {
+            if (!(std::fabs(actual.v[j] - v[j]) <= scale * LIMB_SCOUT_CHECK[j])) return false;
+        }
+        return true;
+    }
+
+    Status profile(SplitJulianDate t, const Tll1LunarLimbModel* model, OccultationSample* out) const noexcept {
+        const double separation = std::hypot(v[0], v[1]);
+        if (!(separation > 1e-10) || !(v[4] > 0.0)) return TAIYIN_EPHEMERIS_ERROR_EVAL_FAILED;
+        const double pa = std::atan2(v[1], v[0]) * TAIYIN_RAD_TO_DEG;
+        double radius_m;
+        const Status status = tll1_lunar_limb_radius_m(model, v[2], v[3], pa, &radius_m);
+        if (status != TAIYIN_STATUS_OK) return status;
+        if (!(radius_m > 0.0 && radius_m < v[4])) return TAIYIN_EPHEMERIS_ERROR_EVAL_FAILED;
+        out->jd_ut = t;
+        out->separation_rad = separation;
+        out->limb_pa_deg = pa;
+        out->limb_distance_m = v[4];
+        out->target_radius_rad = std::max(0.0, v[5]);
+        out->moon_radius_rad = std::asin(radius_m / v[4]);
+        out->margin_rad = out->moon_radius_rad + out->target_radius_rad - separation;
+        return TAIYIN_STATUS_OK;
+    }
+};
+
+struct LimbScoutGrid {
+    SplitJulianDate start;
+    double span;
+    LimbScoutGeometry nodes[LIMB_SCOUT_CELLS + 1];
+
+    SplitJulianDate time(double cell) const noexcept {
+        return start + span * (cell / LIMB_SCOUT_CELLS);
+    }
+
+    LimbScoutGeometry at(SplitJulianDate t) const noexcept {
+        const double x = (t - start) / span * LIMB_SCOUT_CELLS;
+        const int first = std::max(0, std::min(LIMB_SCOUT_CELLS - 3, static_cast<int>(x) - 1));
+        const double f = x - first;
+        const double w[] = {
+            -(f - 1.0) * (f - 2.0) * (f - 3.0) / 6.0,
+            f * (f - 2.0) * (f - 3.0) / 2.0,
+            -f * (f - 1.0) * (f - 3.0) / 2.0,
+            f * (f - 1.0) * (f - 2.0) / 6.0,
+        };
+        LimbScoutGeometry result{};
+        for (int j = 0; j < 6; ++j) {
+            for (int i = 0; i < 4; ++i) result.v[j] += w[i] * nodes[first + i].v[j];
+        }
+        return result;
+    }
+};
+
+double limb_scout_margin_guard(const OccultationSample& peak, const Tll1LunarLimbModel& model) noexcept {
+    const auto& h = *model.header;
+    const double range_m = peak.limb_distance_m;
+    const double range_error = LIMB_SCOUT_GUARD * LIMB_SCOUT_CHECK[4];
+    const double r_max = h.reference_radius_m + model.max_offset * h.offset_scale_m;
+    if (range_m - range_error <= r_max) return std::numeric_limits<double>::infinity();
+    const double sep_error = LIMB_SCOUT_GUARD * std::hypot(LIMB_SCOUT_CHECK[0], LIMB_SCOUT_CHECK[1]);
+    const double pa_error = std::asin(std::min(1.0, sep_error / peak.separation_rad)) * TAIYIN_RAD_TO_DEG;
+    const double radius_error = (model.max_offset - model.min_offset) * h.offset_scale_m * std::min(1.0,
+        LIMB_SCOUT_GUARD * LIMB_SCOUT_CHECK[2] / h.longitude_step_deg
+        + LIMB_SCOUT_GUARD * LIMB_SCOUT_CHECK[3] / h.latitude_step_deg
+        + pa_error / h.position_angle_step_deg);
+    const double lower = range_m - range_error;
+    const double ratio = r_max / lower;
+    return sep_error + LIMB_SCOUT_GUARD * LIMB_SCOUT_CHECK[5]
+        + (radius_error + r_max * range_error / range_m) / (lower * std::sqrt(1.0 - ratio * ratio));
+}
+
+struct LimbScoutCandidate {
+    SplitJulianDate lo, hi;
+    OccultationSample peak;
+    double guard;
+    double upper() const noexcept { return peak.margin_rad + guard; }
+};
+
+template <typename Evaluate>
+bool scout_limb_peaks(
+    SplitJulianDate start, SplitJulianDate end, const Tll1LunarLimbModel* model,
+    OccultationSample* best, Evaluate& exact
+) noexcept {
+    LimbScoutGrid grid{start, end - start, {}};
+    for (int i = 0; i <= LIMB_SCOUT_CELLS; ++i) {
+        OccultationSample point;
+        if (exact(grid.time(i), &point) != TAIYIN_STATUS_OK || !grid.nodes[i].load(point)) return false;
+        keep_limb_peak(best, point);
+    }
+    for (int i = 0; i < LIMB_SCOUT_CELLS; ++i) {
+        for (double f : {0.25, 0.75}) {
+            OccultationSample point;
+            const auto t = grid.time(i + f);
+            if (exact(t, &point) != TAIYIN_STATUS_OK || !grid.at(t).agrees(point, 1.0)) return false;
+            keep_limb_peak(best, point);
+        }
+    }
+    if (std::fabs(best->margin_rad) < 2e-7) return false;
+
+    const auto scout = [&](SplitJulianDate t, OccultationSample* out) noexcept {
+        return grid.at(t).profile(t, model, out);
+    };
+    OccultationSample prior, left;
+    if (scout(start, &prior) != TAIYIN_STATUS_OK) return false;
+    OccultationSample mid = prior;
+    bool have_left = false;
+    LimbScoutCandidate candidates[LIMB_SCOUT_FINALISTS];
+    auto* last = candidates;
+    double discarded_upper = -std::numeric_limits<double>::infinity();
+    auto visit = [&](const OccultationSample& right) noexcept -> Status {
+        if (have_left && mid.margin_rad >= left.margin_rad && mid.margin_rad >= right.margin_rad
+            && (mid.margin_rad > left.margin_rad || mid.margin_rad > right.margin_rad)) {
+            LimbScoutCandidate c{left.jd_ut, right.jd_ut, mid, 0.0};
+            const Status status = refine_limb_peak(c.lo, c.hi, &c.peak, scout);
+            if (status != TAIYIN_STATUS_OK) return status;
+            c.guard = limb_scout_margin_guard(c.peak, *model);
+            if (last != candidates + LIMB_SCOUT_FINALISTS) {
+                *last++ = c;
+            } else {
+                auto* worst = std::min_element(candidates, last, [](const LimbScoutCandidate& a, const LimbScoutCandidate& b) {
+                    return a.upper() < b.upper();
+                });
+                if (worst->upper() < c.upper()) std::swap(*worst, c);
+                discarded_upper = std::max(discarded_upper, c.upper());
+            }
+        }
+        left = mid;
+        mid = right;
+        have_left = true;
+        return TAIYIN_STATUS_OK;
+    };
+    for (int i = 1; i <= LIMB_SCOUT_CELLS; ++i) {
+        OccultationSample next;
+        if (scout(grid.time(i), &next) != TAIYIN_STATUS_OK
+            || visit_limb_angle_cells(prior, next, 0.5 * model->header->position_angle_step_deg, scout, visit) != TAIYIN_STATUS_OK) {
+            return false;
+        }
+        prior = next;
+    }
+    if (last == candidates) return false;
+    std::sort(candidates, last, [](const LimbScoutCandidate& a, const LimbScoutCandidate& b) {
+        return a.upper() > b.upper();
+    });
+    for (auto* c = candidates; c != last && c->upper() >= best->margin_rad; ++c) {
+        OccultationSample verified;
+        if (!std::isfinite(c->guard) || exact(c->peak.jd_ut, &verified) != TAIYIN_STATUS_OK
+            || !grid.at(c->peak.jd_ut).agrees(verified, LIMB_SCOUT_GUARD)
+            || std::fabs(verified.margin_rad - c->peak.margin_rad) > c->guard) return false;
+        const double pad = 0.25 * (c->hi - c->lo);
+        if (refine_limb_peak(std::max(start, c->lo - pad), std::min(end, c->hi + pad), &verified, exact) != TAIYIN_STATUS_OK
+            || std::fabs(verified.margin_rad - c->peak.margin_rad) > c->guard) return false;
+        keep_limb_peak(best, verified);
+    }
+    return best->margin_rad > discarded_upper && std::fabs(best->margin_rad) >= 2e-7;
+}
+
+bool can_scout_occultation_profile(const NativeCalcContext& context, uint64_t* generation) noexcept {
+    const auto& m = context.model_context;
+    return context.route_rule_id == TAIYIN_EPHEMERIS_ROUTE_OPM2
+        && (m.frame_route_id == dispatch::FRAME_ROUTE_EQUINOX || m.frame_route_id == dispatch::FRAME_ROUTE_CIRS)
+        && (m.tdb_model_id == dispatch::TDB_FAST_PERIODIC || m.tdb_model_id == dispatch::TDB_SOFA_FULL)
+        && (context.delta_t_model_id == dispatch::DELTA_T_ESTIMATED_DEFAULT
+            || context.delta_t_model_id == dispatch::DELTA_T_ESTIMATED_DE441)
+        && context.apparent_options.aberration_model_id == dispatch::ABERRATION_ANNUAL_RELATIVISTIC
+        && !context.apparent_options.custom_output_frame_evaluator
+        && internal::builtin_earth_orientation_models(m.precession_model_id, m.nutation_model_id, generation);
+}
+
 template <typename Target>
 Status maximize_lunar_occultation_margin(
     const NativeCalcContext* context,
@@ -1359,76 +1618,81 @@ Status maximize_lunar_occultation_margin(
         bracket_end, smooth_minimum.jd_ut + OCCULTATION_LIMB_EXTREMUM_HALF_WINDOW_DAYS);
     if (!(scan_end > scan_start)) return TAIYIN_STATUS_OK;
 
-    OccultationSample samples[OCCULTATION_LIMB_EXTREMUM_SCAN_INTERVALS + 1];
-    size_t best_index = 0;
+    if (!model || !model->header) return TAIYIN_ERROR_INVALID_ARGUMENT;
+    const double half_step_deg = 0.5 * model->header->position_angle_step_deg;
+    const OccultationSample center = *out;
+    uint64_t scout_generation = 0;
+    if (can_scout_occultation_profile(*context, &scout_generation)) {
+        NativeCalcContext scout_context = *context;
+        uint32_t scout_flags = 0;
+        SourceSwitchTracker tracker(&scout_flags);
+        scout_context.source_tracker = &tracker;
+        const auto scout_exact = [&](SplitJulianDate t, OccultationSample* s) noexcept -> Status {
+            const Status st = eval_lunar_occultation_contact_sample(
+                &scout_context, target, t, flags, topocentric, s, evaluation_count, nullptr);
+            if (st != TAIYIN_STATUS_OK) return st;
+            return (scout_flags & kResultFlagFallbackOccurred) != 0u ? TAIYIN_ERROR_UNSUPPORTED : st;
+        };
+        OccultationSample proposal = center;
+        uint64_t verified_generation = 0;
+        if (scout_limb_peaks(scan_start, scan_end, model, &proposal, scout_exact)
+            && can_scout_occultation_profile(*context, &verified_generation)
+            && scout_generation == verified_generation) {
+            // Publish only an evaluation in the real context, never a proxy.
+            // Do not inherit the smooth seed's separation derivatives at a
+            // different epoch: the contact solver uses its peak curvature.
+            OccultationSample confirmed;
+            status = eval_lunar_occultation_contact_sample(
+                context, target, proposal.jd_ut, flags, topocentric, &confirmed, evaluation_count, diagnostic);
+            if (status != TAIYIN_STATUS_OK) return status;
+            if (std::fabs(confirmed.margin_rad - proposal.margin_rad) <= 1e-10) {
+                *out = confirmed;
+                return TAIYIN_STATUS_OK;
+            }
+        }
+    }
+    const auto evaluate = [&](SplitJulianDate t, OccultationSample* sample) noexcept -> Status {
+        if (t == center.jd_ut) {
+            *sample = center;
+            return TAIYIN_STATUS_OK;
+        }
+        return eval_lunar_occultation_contact_sample(
+            context, target, t, flags, topocentric, sample, evaluation_count, diagnostic);
+    };
     OccultationSample best = *out;
-    for (int i = 0; i <= OCCULTATION_LIMB_EXTREMUM_SCAN_INTERVALS; ++i) {
+    OccultationSample prior;
+    status = evaluate(scan_start, &prior);
+    if (status != TAIYIN_STATUS_OK) return status;
+    keep_limb_peak(&best, prior);
+    OccultationSample left, mid = prior;
+    bool have_left = false;
+    auto visit = [&](const OccultationSample& right) noexcept -> Status {
+        keep_limb_peak(&best, right);
+        if (have_left && mid.margin_rad >= left.margin_rad && mid.margin_rad >= right.margin_rad
+            && (mid.margin_rad > left.margin_rad || mid.margin_rad > right.margin_rad)) {
+            const Status refined = refine_limb_peak(left.jd_ut, right.jd_ut, &best, evaluate);
+            if (refined != TAIYIN_STATUS_OK) return refined;
+        }
+        left = mid;
+        mid = right;
+        have_left = true;
+        return TAIYIN_STATUS_OK;
+    };
+    for (int i = 1; i <= OCCULTATION_LIMB_EXTREMUM_SCAN_INTERVALS; ++i) {
         const double fraction = static_cast<double>(i)
             / static_cast<double>(OCCULTATION_LIMB_EXTREMUM_SCAN_INTERVALS);
         const SplitJulianDate jd_ut = scan_start + (scan_end - scan_start) * fraction;
+        OccultationSample next;
         if (std::fabs(jd_ut - smooth_minimum.jd_ut) <= 1.0e-12) {
-            samples[i] = *out;
+            next = center;
         } else {
-            status = eval_lunar_occultation_contact_sample(
-                context,
-                target,
-                jd_ut,
-                flags,
-                topocentric,
-                &samples[i],
-                evaluation_count,
-                diagnostic);
+            status = evaluate(jd_ut, &next);
             if (status != TAIYIN_STATUS_OK) return status;
         }
-        if (i == 0 || samples[i].margin_rad > best.margin_rad) {
-            best = samples[i];
-            best_index = static_cast<size_t>(i);
-        }
-    }
-
-    if (best_index == 0
-        || best_index == static_cast<size_t>(OCCULTATION_LIMB_EXTREMUM_SCAN_INTERVALS)) {
-        *out = best;
-        return TAIYIN_STATUS_OK;
-    }
-
-    const double inv_phi = 0.61803398874989484820;
-    SplitJulianDate a = samples[best_index - 1].jd_ut;
-    SplitJulianDate b = samples[best_index + 1].jd_ut;
-    SplitJulianDate x1 = b - inv_phi * (b - a);
-    SplitJulianDate x2 = a + inv_phi * (b - a);
-    OccultationSample f1;
-    OccultationSample f2;
-    status = eval_lunar_occultation_contact_sample(
-        context, target, x1, flags, topocentric, &f1, evaluation_count, diagnostic);
-    if (status != TAIYIN_STATUS_OK) return status;
-    status = eval_lunar_occultation_contact_sample(
-        context, target, x2, flags, topocentric, &f2, evaluation_count, diagnostic);
-    if (status != TAIYIN_STATUS_OK) return status;
-
-    for (int iteration = 0;
-         iteration < OCCULTATION_LIMB_EXTREMUM_REFINE_ITERATIONS
-             && (b - a) > OCCULTATION_CONTACT_TOLERANCE_DAYS;
-         ++iteration) {
-        if (f1.margin_rad >= f2.margin_rad) {
-            b = x2;
-            x2 = x1;
-            f2 = f1;
-            x1 = b - inv_phi * (b - a);
-            status = eval_lunar_occultation_contact_sample(
-                context, target, x1, flags, topocentric, &f1, evaluation_count, diagnostic);
-        } else {
-            a = x1;
-            x1 = x2;
-            f1 = f2;
-            x2 = a + inv_phi * (b - a);
-            status = eval_lunar_occultation_contact_sample(
-                context, target, x2, flags, topocentric, &f2, evaluation_count, diagnostic);
-        }
+        status = visit_limb_angle_cells(prior, next, half_step_deg, evaluate, visit);
         if (status != TAIYIN_STATUS_OK) return status;
+        prior = next;
     }
-    if (f1.margin_rad > best.margin_rad) best = f1;
-    if (f2.margin_rad > best.margin_rad) best = f2;
     *out = best;
     return TAIYIN_STATUS_OK;
 }
@@ -2160,38 +2424,48 @@ Status fill_lunar_occultation_visibility_intervals(
 }
 
 template <typename EvalTargetLlrFn>
-Status eval_occultation_center_line(
+Status eval_occultation_axis_llr(
     const NativeCalcContext* context,
     SplitJulianDate jd_ut,
     uint64_t flags,
     EvalTargetLlrFn eval_target_llr,
-    occultation_geometry::GeodeticPoint* out,
+    Vector3* moon,
+    Vector3* target,
     EphemerisEvalDiagnostic* diagnostic
 ) noexcept {
-    if (!context || !out || !split_julian_date_is_finite(jd_ut)) {
+    if (!context || !split_julian_date_is_finite(jd_ut)) {
         return TAIYIN_ERROR_INVALID_ARGUMENT;
     }
-    *out = occultation_geometry::GeodeticPoint();
-
-    Vector3 moon;
-    Status status = eval_body_equatorial_llr_km_ut(
+    const Status status = eval_body_equatorial_llr_km_ut(
         context,
         TAIYIN_BODY_MOON,
         jd_ut,
         flags,
-        &moon,
+        moon,
         diagnostic);
     if (status != TAIYIN_STATUS_OK) return status;
+    return eval_target_llr(jd_ut, target, diagnostic);
+}
 
-    Vector3 target;
-    status = eval_target_llr(jd_ut, &target, diagnostic);
+template <typename EvalTargetLlrFn>
+Status eval_occultation_axis_state(
+    const NativeCalcContext* context,
+    SplitJulianDate jd_ut,
+    uint64_t flags,
+    EvalTargetLlrFn eval_target_llr,
+    occultation_geometry::AxisState* out,
+    EphemerisEvalDiagnostic* diagnostic
+) noexcept {
+    Vector3 moon, target;
+    Status status = eval_occultation_axis_llr(
+        context, jd_ut, flags, eval_target_llr, &moon, &target, diagnostic);
     if (status != TAIYIN_STATUS_OK) return status;
 
     double gast = 0.0;
     status = gast_for_occultation_where(*context, jd_ut, &gast, diagnostic);
     if (status != TAIYIN_STATUS_OK) return status;
 
-    *out = occultation_geometry::intersect_axis_with_earth(moon, target, gast);
+    occultation_geometry::initialize_axis(moon, target, gast, out);
     return TAIYIN_STATUS_OK;
 }
 
@@ -2204,34 +2478,18 @@ Status eval_occultation_nbj(
     occultation_geometry::AxisProjection* out,
     EphemerisEvalDiagnostic* diagnostic
 ) noexcept {
-    if (!context || !out || !split_julian_date_is_finite(jd_ut)) {
-        return TAIYIN_ERROR_INVALID_ARGUMENT;
-    }
-    *out = occultation_geometry::AxisProjection();
-
-    Vector3 moon;
-    Status status = eval_body_equatorial_llr_km_ut(
-        context,
-        TAIYIN_BODY_MOON,
-        jd_ut,
-        flags,
-        &moon,
-        diagnostic);
-    if (status != TAIYIN_STATUS_OK) return status;
-
-    Vector3 target;
-    status = eval_target_llr(jd_ut, &target, diagnostic);
-    if (status != TAIYIN_STATUS_OK) return status;
-
-    double gast = 0.0;
-    status = gast_for_occultation_where(*context, jd_ut, &gast, diagnostic);
-    if (status != TAIYIN_STATUS_OK) return status;
-
     occultation_geometry::AxisState state;
-    occultation_geometry::initialize_axis(moon, target, gast, &state);
+    const Status status = eval_occultation_axis_state(
+        context, jd_ut, flags, eval_target_llr, &state, diagnostic);
+    if (status != TAIYIN_STATUS_OK) return status;
     *out = occultation_geometry::project_axis_to_earth(state);
     return TAIYIN_STATUS_OK;
 }
+
+struct OccultationCenterLineEdge {
+    SplitJulianDate jd_ut = invalid_jd();
+    occultation_geometry::GeodeticPoint point;
+};
 
 template <typename EvalTargetLlrFn>
 Status find_occultation_center_line_edge(
@@ -2240,51 +2498,53 @@ Status find_occultation_center_line_edge(
     uint64_t flags,
     EvalTargetLlrFn eval_target_llr,
     double direction,
-    SplitJulianDate* out_jd_ut,
+    OccultationCenterLineEdge* out,
     EphemerisEvalDiagnostic* diagnostic
 ) noexcept {
-    if (!context || !occultation || !out_jd_ut
+    if (!context || !occultation || !out
         || !split_julian_date_is_finite(occultation->jd_ut)
         || !(direction == -1.0 || direction == 1.0)) {
         return TAIYIN_ERROR_INVALID_ARGUMENT;
     }
-    *out_jd_ut = invalid_jd();
+    *out = OccultationCenterLineEdge();
 
     // C1/C4 are Moon-target disk contacts, not the ingress/egress of the
     // Moon-target center line on the Earth. Keep the where-path scan independent
     // from contact times so real search results do not truncate central paths.
     const double span_days = OCCULTATION_SEED_WINDOW_DAYS;
 
-    occultation_geometry::GeodeticPoint inside;
-    Status status = eval_occultation_center_line(
-        context,
-        occultation->jd_ut,
-        flags,
-        eval_target_llr,
-        &inside,
-        diagnostic);
-    if (status != TAIYIN_STATUS_OK) return status;
+    // The signed limb clearance is rotation-invariant about the Earth's axis.
+    // Don't compute GAST or the geographic intersection until we have the root.
+    const auto clearance_at = [&](SplitJulianDate jd_ut, double* margin,
+                                  EphemerisEvalDiagnostic* diag) noexcept -> Status {
+        Vector3 moon, target;
+        const Status status = eval_occultation_axis_llr(
+            context, jd_ut, flags, eval_target_llr, &moon, &target, diag);
+        if (status != TAIYIN_STATUS_OK) return status;
+        *margin = occultation_geometry::axis_earth_clearance_km2(moon, target);
+        return std::isfinite(*margin) ? TAIYIN_STATUS_OK : TAIYIN_EPHEMERIS_ERROR_EVAL_FAILED;
+    };
 
     SplitJulianDate inside_t = occultation->jd_ut;
     SplitJulianDate outside_t = invalid_jd();
+    double inside_margin = 0.0, outside_margin = 0.0;
+    Status status = clearance_at(inside_t, &inside_margin, diagnostic);
+    if (status != TAIYIN_STATUS_OK) return status;
+    if (inside_margin < 0.0) return TAIYIN_STATUS_OK;
     constexpr double kScanStepDays = 5.0 / 1440.0;
+    EphemerisEvalDiagnostic scratch;
     for (double offset = kScanStepDays; offset <= span_days + 1.0e-12; offset += kScanStepDays) {
         const SplitJulianDate candidate_t = occultation->jd_ut + direction * offset;
-        occultation_geometry::GeodeticPoint sample;
-        EphemerisEvalDiagnostic scratch;
-        status = eval_occultation_center_line(
-            context,
-            candidate_t,
-            flags,
-            eval_target_llr,
-            &sample,
-            &scratch);
+        double margin = 0.0;
+        status = clearance_at(candidate_t, &margin, &scratch);
         if (status != TAIYIN_STATUS_OK) return status;
-        if (!sample.valid) {
+        if (margin < 0.0) {
             outside_t = candidate_t;
+            outside_margin = margin;
             break;
         }
         inside_t = candidate_t;
+        inside_margin = margin;
     }
     if (!split_julian_date_is_finite(outside_t)) {
         return TAIYIN_STATUS_OK;
@@ -2292,29 +2552,31 @@ Status find_occultation_center_line_edge(
 
     constexpr double kEdgeTimeToleranceDays = 1.0e-12;
     for (int iter = 0;
-         iter < 48 && std::fabs(outside_t - inside_t) > kEdgeTimeToleranceDays;
+         iter < 48 && inside_margin > 0.0
+             && std::fabs(outside_t - inside_t) > kEdgeTimeToleranceDays;
          ++iter) {
         const SplitJulianDate mid = inside_t + 0.5 * (outside_t - inside_t);
-        occultation_geometry::GeodeticPoint sample;
-        EphemerisEvalDiagnostic scratch;
-        status = eval_occultation_center_line(
-            context,
-            mid,
-            flags,
-            eval_target_llr,
-            &sample,
-            &scratch);
+        double margin = 0.0;
+        status = clearance_at(mid, &margin, &scratch);
         if (status != TAIYIN_STATUS_OK) return status;
-        if (sample.valid) {
+        if (margin >= 0.0) {
             inside_t = mid;
+            inside_margin = margin;
         } else {
             outside_t = mid;
+            outside_margin = margin;
         }
     }
 
-    // The midpoint can fall on the invalid side after the final geometry is
-    // reevaluated. Return the last sample that was explicitly valid instead.
-    *out_jd_ut = inside_t;
+    const double fraction = inside_margin / (inside_margin - outside_margin);
+    const SplitJulianDate edge_t = inside_t + fraction * (outside_t - inside_t);
+    occultation_geometry::AxisState state;
+    status = eval_occultation_axis_state(
+        context, edge_t, flags, eval_target_llr, &state, diagnostic);
+    if (status != TAIYIN_STATUS_OK) return status;
+    out->point = occultation_geometry::axis_earth_tangent_point(state);
+    if (!out->point.valid) return TAIYIN_EPHEMERIS_ERROR_EVAL_FAILED;
+    out->jd_ut = edge_t;
     return TAIYIN_STATUS_OK;
 }
 
@@ -2323,12 +2585,12 @@ Status fill_occultation_center_line_path(
     const NativeCalcContext* context,
     uint64_t flags,
     EvalTargetLlrFn eval_target_llr,
-    SplitJulianDate begin_jd_ut,
-    SplitJulianDate end_jd_ut,
+    const OccultationCenterLineEdge& begin,
+    const OccultationCenterLineEdge& end,
     LunarOccultationWhereResult* out
 ) noexcept {
     if (!context || !out) return TAIYIN_ERROR_INVALID_ARGUMENT;
-    if (!split_julian_date_is_finite(begin_jd_ut) || !split_julian_date_is_finite(end_jd_ut) || !(begin_jd_ut < end_jd_ut)) {
+    if (!begin.point.valid || !end.point.valid || !(begin.jd_ut < end.jd_ut)) {
         return TAIYIN_STATUS_OK;
     }
 
@@ -2343,21 +2605,25 @@ Status fill_occultation_center_line_path(
     double previous_lat_rad = NAN;
     double distance_km = 0.0;
     for (int i = 0; i < TAIYIN_OCCULTATION_WHERE_MAX_PATH_POINTS; ++i) {
-        const double fraction = TAIYIN_OCCULTATION_WHERE_MAX_PATH_POINTS == 1
-            ? 0.0
-            : static_cast<double>(i) / static_cast<double>(TAIYIN_OCCULTATION_WHERE_MAX_PATH_POINTS - 1);
-        const SplitJulianDate jd_ut = begin_jd_ut + fraction * (end_jd_ut - begin_jd_ut);
+        SplitJulianDate jd_ut;
         occultation_geometry::GeodeticPoint point;
-        EphemerisEvalDiagnostic scratch;
-        const Status status = eval_occultation_center_line(
-            context,
-            jd_ut,
-            flags,
-            eval_target_llr,
-            &point,
-            &scratch);
-        if (status != TAIYIN_STATUS_OK || !point.valid) {
-            continue;
+        if (i == 0) {
+            jd_ut = begin.jd_ut;
+            point = begin.point;
+        } else if (i == TAIYIN_OCCULTATION_WHERE_MAX_PATH_POINTS - 1) {
+            jd_ut = end.jd_ut;
+            point = end.point;
+        } else {
+            const double fraction = static_cast<double>(i)
+                / static_cast<double>(TAIYIN_OCCULTATION_WHERE_MAX_PATH_POINTS - 1);
+            jd_ut = begin.jd_ut + fraction * (end.jd_ut - begin.jd_ut);
+            occultation_geometry::AxisState state;
+            EphemerisEvalDiagnostic scratch;
+            const Status status = eval_occultation_axis_state(
+                context, jd_ut, flags, eval_target_llr, &state, &scratch);
+            if (status != TAIYIN_STATUS_OK) continue;
+            point = occultation_geometry::intersect_axis_with_earth(state);
+            if (!point.valid) continue;
         }
 
         LunarOccultationWherePathPoint& slot = out->center_line_path[out->center_line_path_count];
@@ -2779,13 +3045,14 @@ Status compute_lunar_occultation_where_impl(
 
     out->center_line_hits_earth = where_geometry.center_line_hits_earth;
     if (where_geometry.center_line_hits_earth != 0) {
+        OccultationCenterLineEdge begin, end;
         status = find_occultation_center_line_edge(
             context,
             occultation,
             flags,
             eval_target_llr,
             -1.0,
-            &out->center_line_begin_jd_ut,
+            &begin,
             diagnostic);
         if (status != TAIYIN_STATUS_OK) return status;
         status = find_occultation_center_line_edge(
@@ -2794,15 +3061,17 @@ Status compute_lunar_occultation_where_impl(
             flags,
             eval_target_llr,
             1.0,
-            &out->center_line_end_jd_ut,
+            &end,
             diagnostic);
         if (status != TAIYIN_STATUS_OK) return status;
+        out->center_line_begin_jd_ut = begin.jd_ut;
+        out->center_line_end_jd_ut = end.jd_ut;
         status = fill_occultation_center_line_path(
             context,
             flags,
             eval_target_llr,
-            out->center_line_begin_jd_ut,
-            out->center_line_end_jd_ut,
+            begin,
+            end,
             out);
         if (status != TAIYIN_STATUS_OK) return status;
         status = fill_occultation_outer_limit_path(

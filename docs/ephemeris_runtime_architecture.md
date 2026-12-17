@@ -130,7 +130,11 @@ Below all named-DE rules, each recognized satellite product has an exact-source
 fallback. This keeps direct product edges such as `505 -> 599` usable when no
 DE composition is needed, without introducing a wildcard that could mix two DE
 products.
-OPM2 products never use this auxiliary exception.
+OPM2 products never use this auxiliary exception. Separately, named JPL DE
+SPK rules in AUTO can compose a loaded heliocentric TKC1 or TKE1 target with that
+exact DE product's Sun/SSB state at the request epoch. This adds neither a
+standalone Kepler/SSB route nor an alternate source for the Sun. Provider-only
+routes remain isolated.
 No new OPM container version or catalog format is needed for the convention.
 
 ### Selecting Multiple Files In One Route
@@ -230,7 +234,12 @@ Because runtime replacement is transactional, a failed initialization leaves
 both the prior catalog and its reported inventory intact.
 
 `eop_path` names a finals2000A text file and takes precedence over
-`load_builtin_eop`. When neither is set, UTC calculations fail by default.
+`load_builtin_eop`. The parser takes celestial pole offsets (dX/dY) from
+the complete Bulletin B pair, or the Bulletin A pair when B is incomplete.
+When neither pair is available, no celestial pole correction is applied.
+Polar motion, DUT1, and LOD still come from Bulletin A. See the
+[USNO column specification](https://maia.usno.navy.mil/ser7/readme.finals2000A).
+When neither EOP source is set, UTC calculations fail by default.
 Callers may explicitly enable `allow_utc_out_of_range_estimate` to treat a UTC
 civil value as an approximate UT1 value and continue with the configured Delta
 T model when EOP or leap-second data are unavailable. An empty
@@ -270,11 +279,11 @@ Method priority is resolved before catalog lookup. Cache is an accelerator after
 `NativeCalcContext` contains both `center_id` and `observer_id`. These fields should not be read as the same "viewing center":
 
 ```text
-center_id    common origin used to evaluate target and observer states
+center_id    common origin requested for equal-epoch geometric states
 observer_id  body or observer location from which the target is finally seen
 ```
 
-Ordinary apparent/native position calculation first obtains, in the same `center_id` frame:
+An equal-epoch geometric calculation obtains, in the same `center_id` frame:
 
 ```text
 target -> center
@@ -287,7 +296,7 @@ The apparent pipeline then forms:
 observer -> target = (target -> center) - (observer -> center)
 ```
 
-So `center_id` is the ephemeris evaluation origin, route-composition origin, or intermediate calculation origin. It is not the final observer. The final viewing origin is determined by `observer_id` and any topocentric observer offset.
+The final viewing origin is determined by `observer_id` and any topocentric observer offset, not by `center_id`.
 
 For example:
 
@@ -295,19 +304,27 @@ For example:
 center=Sun, observer=Earth, target=Mercury
 ```
 
-means the runtime may evaluate `Mercury/Sun` and `Earth/Sun`, then derive the apparent `Earth -> Mercury` vector. Similarly:
+means the runtime may evaluate `Mercury/Sun` and `Earth/Sun`, then derive the
+geometric `Earth -> Mercury` vector. Similarly:
 
 ```text
 center=Sun, observer=Earth, target=Sun
 ```
 
-has an intermediate `Sun/Sun` zero state, but the final apparent vector is still:
+has an intermediate `Sun/Sun` zero state, but the final geometric vector is still:
 
 ```text
 Sun/Sun - Earth/Sun = Earth -> Sun
 ```
 
-This is why `center_id` may differ from `observer_id`. In exact arithmetic, if every body can be transformed through every origin, `center=Sun`, `center=SSB`, or another common origin would yield the same observer-target line of sight. In practice, data availability, route fallback, coverage, and performance differ. The built-in semi-analytical model naturally provides Sun-centered planetary states, so some high-level events deliberately choose a Sun-centered evaluation origin to use that route reliably.
+Light-time solves compare the target at emission with the observer at reception,
+so an origin that moves between the two epochs does not cancel. Light-time and
+aberration use SSB states obtained through the configured ephemeris route (which
+can compose relative states); no other route is enabled to obtain them. An
+explicit route without the required SSB coverage reports the route error.
+Aberration uses the barycentric observer velocity including any station
+velocity. Only the logarithmic Shapiro term uses deflector-relative distances;
+the geometric propagation distance remains barycentric.
 
 ## Built-In Method Center Conventions
 

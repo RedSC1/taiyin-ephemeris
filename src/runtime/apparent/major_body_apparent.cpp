@@ -353,12 +353,13 @@ Status compute_one_body_once(
     RuntimeCompiledBlockData target_data;
     target_data.context = context;
     target_data.body_id = body_id;
-    target_data.center_id = request.center_id;
+    const int origin_id = runtime_apparent_origin(request.center_id, apparent_flags);
+    target_data.center_id = origin_id;
     target_data.preferred_components = runtime_components_for_apparent_flags(apparent_flags);
     RuntimeCompiledBlockData observer_data;
     observer_data.context = context;
     observer_data.body_id = request.observer_id;
-    observer_data.center_id = request.center_id;
+    observer_data.center_id = origin_id;
     observer_data.preferred_components = runtime_observer_components_for_apparent_flags(apparent_flags);
     internal::CompiledEphemerisBlock target_block = make_runtime_compiled_block(&target_data);
     internal::CompiledEphemerisBlock observer_block = make_runtime_compiled_block(&observer_data);
@@ -380,7 +381,7 @@ Status compute_one_body_once(
             RuntimeCompiledBlockData block_data;
             block_data.context = context;
             block_data.body_id = config.deflectors[i].body_id;
-            block_data.center_id = request.center_id;
+            block_data.center_id = origin_id;
             block_data.preferred_components = runtime_components_for_apparent_flags(apparent_flags);
             deflector_data.push_back(block_data);
             deflector_blocks.push_back(make_runtime_compiled_block(&deflector_data.back()));
@@ -666,7 +667,8 @@ Status compute_body_batch(
     RuntimeCompiledBlockData observer_data;
     observer_data.context = context;
     observer_data.body_id = request.observer_id;
-    observer_data.center_id = request.center_id;
+    const int origin_id = runtime_apparent_origin(request.center_id, apparent_flags);
+    observer_data.center_id = origin_id;
     observer_data.preferred_components = runtime_observer_components_for_apparent_flags(apparent_flags);
     internal::CompiledEphemerisBlock observer_block = make_runtime_compiled_block(&observer_data);
 
@@ -700,7 +702,7 @@ Status compute_body_batch(
             RuntimeCompiledBlockData block_data;
             block_data.context = context;
             block_data.body_id = request.body_ids[i];
-            block_data.center_id = request.center_id;
+            block_data.center_id = origin_id;
             block_data.preferred_components = runtime_components_for_apparent_flags(apparent_flags);
             target_data.push_back(block_data);
             target_blocks.push_back(make_runtime_compiled_block(&target_data.back()));
@@ -717,7 +719,7 @@ Status compute_body_batch(
             RuntimeCompiledBlockData block_data;
             block_data.context = context;
             block_data.body_id = config.deflectors[i].body_id;
-            block_data.center_id = request.center_id;
+            block_data.center_id = origin_id;
             block_data.preferred_components = runtime_components_for_apparent_flags(apparent_flags);
             deflector_data.push_back(block_data);
             deflector_blocks.push_back(make_runtime_compiled_block(&deflector_data.back()));
@@ -912,7 +914,7 @@ Status eval_major_body_apparent_batch_in_context(
     Status observer_status = eval_runtime_body_state(
         context,
         request.observer_id,
-        request.center_id,
+        runtime_apparent_origin(request.center_id, config.options.flags),
         request.jd_tdb,
         internal::EPHEMERIS_BLOCK_COMPONENT_STATE,
         context.route_rule_id,

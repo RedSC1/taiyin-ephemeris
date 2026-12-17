@@ -1,9 +1,13 @@
 #include "taiyin/runtime/occultation_search.h"
+#include "runtime/eclipse/eclipse_time.h"
+#include "runtime/occultation/occultation_geometry.h"
 
 #include "taiyin/angle.h"
 #include "taiyin/apparent_position.h"
 #include "taiyin/body_id.h"
+#include "taiyin/earth_rotation.h"
 #include "taiyin/internal/star_file.h"
+#include "taiyin/lunar_limb_tll1.h"
 #include "taiyin/runtime/ephemeris_route.h"
 #include "taiyin/runtime/native_context.h"
 #include "taiyin/runtime/native_position.h"
@@ -69,6 +73,49 @@ void expect_near(double actual, double expected, double tolerance, const char* l
                   << " tolerance=" << tolerance << "\n";
         ++(*failures);
     }
+}
+
+void test_occultation_axis_tangency(int* failures) {
+    using namespace taiyin;
+    using namespace taiyin::runtime::occultation_geometry;
+
+    constexpr double radius = 6378.1366;
+    constexpr double gast = 0.25;
+    constexpr double rotation = 0.375;
+    const auto llr = [](double x, double y) {
+        return Vector3{std::atan2(y, x) + rotation, 0.0, std::hypot(x, y)};
+    };
+    // The Moon is 384,000 km along the axis from its foot. A 10-micrometer
+    // offset to either side of the limb must not round to the same root.
+    for (double offset : {-1.0e-8, 1.0e-8}) {
+        const double distance = radius + offset;
+        AxisState state;
+        initialize_axis(llr(384000.0, distance), llr(1.0e15, distance), gast, &state);
+        const double margin = (radius - distance) * (radius + distance);
+        expect_near(
+            axis_earth_clearance_km2(state.moon_llr, state.target_llr),
+            margin, 3.0e-6, "signed near-tangent axis clearance", failures);
+        const GeodeticPoint intersection = intersect_axis_with_earth(state);
+        expect_equal(intersection.valid, offset < 0.0, "near-tangent hit versus miss", failures);
+        if (offset < 0.0) {
+            expect_near(
+                intersection.longitude_rad,
+                std::atan2(distance, std::sqrt(margin)) + rotation - gast,
+                2.0e-8, "near-tangent axis picks the root nearer the Moon", failures);
+        }
+        const GeodeticPoint tangent = axis_earth_tangent_point(state);
+        expect_true(tangent.valid, "tangent coordinate valid on both sides of the time bracket", failures);
+        expect_near(tangent.longitude_rad, TAIYIN_PI / 2.0 + rotation - gast,
+            1.0e-12, "tangent longitude is independent of the square-root branch", failures);
+        expect_near(tangent.latitude_rad, 0.0, 1.0e-12, "equatorial tangency latitude", failures);
+    }
+    AxisState degenerate;
+    const Vector3 moon = llr(384000.0, radius);
+    initialize_axis(moon, moon, gast, &degenerate);
+    expect_true(std::isnan(axis_earth_clearance_km2(moon, moon)),
+        "degenerate axis has no signed clearance", failures);
+    expect_true(!axis_earth_tangent_point(degenerate).valid,
+        "degenerate axis has no tangent", failures);
 }
 
 taiyin::SplitJulianDate split_jd(double jd) {
@@ -1990,6 +2037,66 @@ void test_local_lunar_body_occultation_swiss_oracles(int* failures) {
     }
 }
 
+void expect_where_tangent_endpoints(
+    taiyin::runtime::NativeCalcContext context,
+    const taiyin::runtime::LunarOccultationWhereResult& where,
+    int body_id,
+    const char* star,
+    int* failures
+) {
+    using namespace taiyin;
+    using namespace taiyin::runtime;
+    if (where.center_line_path_count < 2) {
+        expect_true(false, "where returns both tangent vertices", failures);
+        return;
+    }
+    native_context_set_geocentric_observer(&context, TAIYIN_BODY_EARTH, TAIYIN_BODY_EARTH);
+    context.apparent_options.output_frame_id = TAIYIN_APPARENT_FRAME_TRUE_EQUATOR_OF_DATE;
+    const uint32_t flags = TAIYIN_NATIVE_POSITION_EQUATORIAL
+        | TAIYIN_NATIVE_POSITION_RADIANS | TAIYIN_NATIVE_POSITION_SPEED;
+    constexpr double radius = 6378.1366;
+    constexpr double axis_ratio = 0.99664719;
+    const auto cartesian_km = [](const double* spherical) {
+        return spherical_to_cartesian(spherical[0], spherical[1], spherical[2] * TAIYIN_AU_KM);
+    };
+    for (bool begin : {true, false}) {
+        const auto& point = where.center_line_path[begin ? 0 : where.center_line_path_count - 1];
+        expect_near(point.jd_ut, begin ? where.center_line_begin_jd_ut : where.center_line_end_jd_ut,
+            0.0, "path endpoint stores the exact solved split JD", failures);
+        double moon[6], target[6];
+        EphemerisEvalDiagnostic diagnostic;
+        const Status moon_status = calc_position_ut(
+            &context, TAIYIN_BODY_MOON, point.jd_ut, flags, moon, &diagnostic);
+        const Status target_status = star
+            ? calc_star_position_ut(&context, star, point.jd_ut, flags, target, &diagnostic)
+            : calc_position_ut(&context, body_id, point.jd_ut, flags, target, &diagnostic);
+        expect_status(moon_status, TAIYIN_STATUS_OK, "evaluate Moon at path endpoint", failures);
+        expect_status(target_status, TAIYIN_STATUS_OK, "evaluate target at path endpoint", failures);
+        if (moon_status != TAIYIN_STATUS_OK || target_status != TAIYIN_STATUS_OK) continue;
+        SplitJulianDate tt;
+        double gast = 0.0;
+        const bool has_gast = eclipse_ut_to_tt(context, point.jd_ut, &tt, nullptr, &diagnostic) == TAIYIN_STATUS_OK
+            && gast_model_rad(context.model_context.precession_model_id, context.model_context.nutation_model_id,
+                point.jd_ut, tt, &gast);
+        expect_true(has_gast, "evaluate GAST at path endpoint", failures);
+        if (!has_gast) continue;
+
+        // Independent checks in the unscaled ellipsoid: the returned surface
+        // point lies on the axis, and its geodetic normal is orthogonal to it.
+        const double lat = point.latitude_deg * TAIYIN_DEG_TO_RAD;
+        const double lon = point.longitude_deg * TAIYIN_DEG_TO_RAD + gast;
+        const Vector3 normal = spherical_to_cartesian(lon, lat, 1.0);
+        const double n = radius / std::hypot(std::cos(lat), axis_ratio * std::sin(lat));
+        const Vector3 surface = {n * normal.x, n * normal.y, n * normal.z * axis_ratio * axis_ratio};
+        const Vector3 moon_xyz = cartesian_km(moon);
+        const Vector3 u = vector3_normalize(vector3_subtract(cartesian_km(target), moon_xyz));
+        expect_near(vector3_norm(vector3_cross(vector3_subtract(surface, moon_xyz), u)),
+            0.0, 1.0e-5, "tangent surface point lies on the axis within one centimeter", failures);
+        expect_near(vector3_dot(normal, u), 0.0, 2.0e-10,
+            "axis and ellipsoid normal are perpendicular at tangent", failures);
+    }
+}
+
 void test_lunar_occultation_where_swiss_oracles(int* failures) {
     using namespace taiyin::runtime;
 
@@ -2044,8 +2151,8 @@ void test_lunar_occultation_where_swiss_oracles(int* failures) {
     expect_true(star_where.margin_rad > 0.0, "Antares where margin positive", failures);
 
     // SwissEph exposes the best where() point above. The Taiyin-derived path,
-    // limit, polygon, and phenomena snapshots were repinned after split-JD
-    // evaluation-order changes; strict tolerances and the oracle above remain unchanged.
+    // limit, and polygon snapshots use barycentric light-time and aberration;
+    // strict tolerances and the independent oracle above remain unchanged.
     expect_true(
         taiyin::split_julian_date_is_finite(star_where.center_line_begin_jd_ut)
             && star_where.center_line_begin_jd_ut < star_where.jd_ut,
@@ -2053,7 +2160,7 @@ void test_lunar_occultation_where_swiss_oracles(int* failures) {
         failures);
     expect_near(
         star_where.center_line_begin_jd_ut,
-        2460318.0932017658,
+        2460318.0931945224,
         1.0e-9,
         "Antares where center-line begin fixture",
         failures);
@@ -2064,11 +2171,12 @@ void test_lunar_occultation_where_swiss_oracles(int* failures) {
         failures);
     expect_near(
         star_where.center_line_end_jd_ut,
-        2460318.1800922151,
+        2460318.1800992987,
         1.0e-9,
         "Antares where center-line end fixture",
         failures);
     expect_equal(star_where.center_line_path_count, 16, "Antares where center-line path count fixture", failures);
+    expect_where_tangent_endpoints(context, star_where, 0, "antares", failures);
     expect_true(
         std::isfinite(star_where.center_line_path_distance_km)
             && star_where.center_line_path_distance_km > 0.0,
@@ -2087,25 +2195,25 @@ void test_lunar_occultation_where_swiss_oracles(int* failures) {
         failures);
     expect_near(
         star_where.center_line_min_longitude_deg,
-        -120.46885001004189,
+        -120.4723309104498,
         kDerivedEnvelopeFixtureToleranceDeg,
         "Antares where center-line min longitude fixture",
         failures);
     expect_near(
         star_where.center_line_max_longitude_deg,
-        -35.598964727162326,
+        -35.59831805051887,
         kDerivedEnvelopeFixtureToleranceDeg,
         "Antares where center-line max longitude fixture",
         failures);
     expect_near(
         star_where.center_line_min_latitude_deg,
-        23.454039214400,
+        23.449482316710913,
         kDerivedEnvelopeFixtureToleranceDeg,
         "Antares where center-line min latitude fixture",
         failures);
     expect_near(
         star_where.center_line_max_latitude_deg,
-        53.852409519322563,
+        53.849297541483615,
         kDerivedEnvelopeFixtureToleranceDeg,
         "Antares where center-line max latitude fixture",
         failures);
@@ -2146,25 +2254,25 @@ void test_lunar_occultation_where_swiss_oracles(int* failures) {
         failures);
     expect_near(
         star_where.visible_region_min_longitude_deg,
-        -138.65117290334697,
+        -138.65308320282679,
         kDerivedEnvelopeFixtureToleranceDeg,
         "Antares where polygon min longitude fixture",
         failures);
     expect_near(
         star_where.visible_region_max_longitude_deg,
-        60.260030704263414,
+        60.263875186687869,
         kDerivedEnvelopeFixtureToleranceDeg,
         "Antares where polygon max longitude fixture",
         failures);
     expect_near(
         star_where.visible_region_min_latitude_deg,
-        2.9212303739685539,
+        2.9199503345745845,
         kDerivedEnvelopeFixtureToleranceDeg,
         "Antares where polygon min latitude fixture",
         failures);
     expect_near(
         star_where.visible_region_max_latitude_deg,
-        85.508443308469,
+        85.508188061575993,
         kDerivedEnvelopeFixtureToleranceDeg,
         "Antares where polygon max latitude fixture",
         failures);
@@ -2311,8 +2419,8 @@ void test_lunar_occultation_where_swiss_oracles(int* failures) {
     expect_true(body_where.margin_rad > 0.0, "Mercury where margin positive", failures);
 
     // SwissEph exposes the best where() point above. The Taiyin-derived path,
-    // limit, polygon, and phenomena snapshots were repinned after split-JD
-    // evaluation-order changes; strict tolerances and the oracle above remain unchanged.
+    // limit, and polygon snapshots use barycentric light-time and aberration;
+    // strict tolerances and the independent oracle above remain unchanged.
     expect_true(
         taiyin::split_julian_date_is_finite(body_where.center_line_begin_jd_ut)
             && body_where.center_line_begin_jd_ut < body_where.jd_ut,
@@ -2320,7 +2428,7 @@ void test_lunar_occultation_where_swiss_oracles(int* failures) {
         failures);
     expect_near(
         body_where.center_line_begin_jd_ut,
-        2461090.3887131107,
+        2461090.3887154707,
         1.0e-9,
         "Mercury where center-line begin fixture",
         failures);
@@ -2331,11 +2439,12 @@ void test_lunar_occultation_where_swiss_oracles(int* failures) {
         failures);
     expect_near(
         body_where.center_line_end_jd_ut,
-        2461090.5414929627,
+        2461090.5414903136,
         1.0e-9,
         "Mercury where center-line end fixture",
         failures);
     expect_equal(body_where.center_line_path_count, 16, "Mercury where center-line path count fixture", failures);
+    expect_where_tangent_endpoints(context, body_where, taiyin::TAIYIN_BODY_MERCURY, nullptr, failures);
     expect_true(
         std::isfinite(body_where.center_line_path_distance_km)
             && body_where.center_line_path_distance_km > 0.0,
@@ -2354,25 +2463,25 @@ void test_lunar_occultation_where_swiss_oracles(int* failures) {
         failures);
     expect_near(
         body_where.center_line_min_longitude_deg,
-        -169.653905353445,
+        -169.65452989361322,
         kDerivedEnvelopeFixtureToleranceDeg,
         "Mercury where center-line min longitude fixture",
         failures);
     expect_near(
         body_where.center_line_max_longitude_deg,
-        179.563326781778,
+        179.56257354508566,
         kDerivedEnvelopeFixtureToleranceDeg,
         "Mercury where center-line max longitude fixture",
         failures);
     expect_near(
         body_where.center_line_min_latitude_deg,
-        -34.731574638229297,
+        -34.731809893690347,
         kDerivedEnvelopeFixtureToleranceDeg,
         "Mercury where center-line min latitude fixture",
         failures);
     expect_near(
         body_where.center_line_max_latitude_deg,
-        20.440325305893701,
+        20.440086082143456,
         kDerivedEnvelopeFixtureToleranceDeg,
         "Mercury where center-line max latitude fixture",
         failures);
@@ -2407,13 +2516,13 @@ void test_lunar_occultation_where_swiss_oracles(int* failures) {
     expect_equal(body_where.visible_region_polygon_count, 32, "Mercury where polygon count fixture", failures);
     expect_near(
         body_where.visible_region_min_longitude_deg,
-        146.20123233527787,
+        146.20030751209444,
         kDerivedEnvelopeFixtureToleranceDeg,
         "Mercury where polygon min longitude fixture",
         failures);
     expect_near(
         body_where.visible_region_max_longitude_deg,
-        277.16821215973596,
+        277.16910525083449,
         kDerivedEnvelopeFixtureToleranceDeg,
         "Mercury where polygon max longitude fixture",
         failures);
@@ -2425,7 +2534,7 @@ void test_lunar_occultation_where_swiss_oracles(int* failures) {
         failures);
     expect_near(
         body_where.visible_region_max_latitude_deg,
-        36.006401691586440,
+        36.0058990249358,
         kDerivedEnvelopeFixtureToleranceDeg,
         "Mercury where polygon max latitude fixture",
         failures);
@@ -2729,23 +2838,24 @@ void test_lunar_occultation_local_visibility_summary(int* failures) {
     // This is a local-circumstances fixture for Taiyin's structured summary.
     // The local search/contact times are separately compared with SwissEph in
     // the Swiss oracle tests above; interval arrays and phenomena are Taiyin-only
-    // summary products. The model-consistent terrestrial rotation moves
-    // this structured-summary maximum by about 14 ms vs the previous pin.
+    // summary products; the pins use barycentric light-time and aberration.
+    // The peak is recomputed using atan2(cross, dot), replacing the rounded
+    // acos objective. The fixture tolerance and contact pins are unchanged.
     expect_near(
         star_occultation.jd_ut,
-        2460318.1365590822,
+        2460318.1365590398,
         1.0e-7,
         "Antares local search maximum fixture",
         failures);
     expect_near(
         star_occultation.begin_jd_ut,
-        2460318.1045534317,
+        2460318.104551571,
         1.0e-7,
         "Antares local search begin fixture",
         failures);
     expect_near(
         star_occultation.end_jd_ut,
-        2460318.168365567,
+        2460318.1683675963,
         1.0e-7,
         "Antares local search end fixture",
         failures);
@@ -2783,13 +2893,13 @@ void test_lunar_occultation_local_visibility_summary(int* failures) {
         failures);
     expect_near(
         star_visibility.visible_begin_jd_ut,
-        2460318.1045534317,
+        2460318.104551571,
         1.0e-7,
         "Antares visible begin fixture",
         failures);
     expect_near(
         star_visibility.visible_end_jd_ut,
-        2460318.168365567,
+        2460318.1683675963,
         1.0e-7,
         "Antares visible end fixture",
         failures);
@@ -2919,25 +3029,25 @@ void test_lunar_occultation_local_visibility_summary(int* failures) {
         failures);
     expect_near(
         body_occultation.begin_jd_ut,
-        2461090.430932260118,
+        2461090.4309334089,
         1.0e-7,
         "Mercury local search begin fixture",
         failures);
     expect_near(
         body_occultation.end_jd_ut,
-        2461090.498786330223,
+        2461090.4987852974,
         1.0e-7,
         "Mercury local search end fixture",
         failures);
     expect_near(
         body_occultation.second_contact_jd_ut,
-        2461090.431180335581,
+        2461090.4311814765,
         1.0e-7,
         "Mercury local search C2 fixture",
         failures);
     expect_near(
         body_occultation.third_contact_jd_ut,
-        2461090.498544779141,
+        2461090.4985437552,
         1.0e-7,
         "Mercury local search C3 fixture",
         failures);
@@ -2974,13 +3084,13 @@ void test_lunar_occultation_local_visibility_summary(int* failures) {
         failures);
     expect_near(
         body_visibility.visible_begin_jd_ut,
-        2461090.430932260118,
+        2461090.4309334089,
         1.0e-7,
         "Mercury visible begin fixture",
         failures);
     expect_near(
         body_visibility.visible_end_jd_ut,
-        2461090.498786330223,
+        2461090.4987852974,
         1.0e-7,
         "Mercury visible end fixture",
         failures);
@@ -3267,6 +3377,13 @@ void test_lunar_limb_occultation_contacts(int* failures) {
         taiyin::TAIYIN_STATUS_OK,
         "load TLL1 for lunar occultation contacts",
         failures);
+    const auto* limb_model = global_lunar_limb_model();
+    expect_true(limb_model && limb_model->header, "loaded TLL1 exposes its angle grid", failures);
+    if (!limb_model || !limb_model->header) return;
+    // Exact PA subdivision can resolve hundreds of angular cells in a single
+    // near-center pass. Bound its work relative to the loaded grid, not the
+    // deleted single-maximum search's fixed sample count.
+    const size_t max_profile_samples = 4u * static_cast<size_t>(limb_model->header->position_angle_count) + 128u;
 
     LunarBodyOccultationSearchResult attached_but_disabled;
     expect_status(
@@ -3280,6 +3397,8 @@ void test_lunar_limb_occultation_contacts(int* failures) {
         taiyin::TAIYIN_STATUS_OK,
         "loaded TLL1 remains opt-in for occultations",
         failures);
+    expect_true(attached_but_disabled.evaluation_count == smooth_body.evaluation_count,
+        "disabled TLL1 adds no samples", failures);
     expect_near(
         attached_but_disabled.moon_radius_rad,
         smooth_body.moon_radius_rad,
@@ -3353,8 +3472,8 @@ void test_lunar_limb_occultation_contacts(int* failures) {
         "TLL1 Mercury contacts remain ordered",
         failures);
     expect_true(
-        corrected_body.evaluation_count <= smooth_body.evaluation_count + 100,
-        "TLL1 Mercury polishing remains bounded",
+        corrected_body.evaluation_count <= smooth_body.evaluation_count + max_profile_samples,
+        "TLL1 Mercury angle-cell search remains bounded",
         failures);
 
     expect_status(
@@ -3398,8 +3517,8 @@ void test_lunar_limb_occultation_contacts(int* failures) {
         "TLL1 local star contacts enclose maximum",
         failures);
     expect_true(
-        corrected_star.evaluation_count <= smooth_star.evaluation_count + 100,
-        "TLL1 local star polishing remains bounded",
+        corrected_star.evaluation_count <= smooth_star.evaluation_count + max_profile_samples,
+        "TLL1 local star angle-cell search remains bounded",
         failures);
 
     LunarStarOccultationSearchResult central_star;
@@ -3445,6 +3564,12 @@ void test_lunar_limb_occultation_contacts(int* failures) {
 
 int main() {
     int failures = 0;
+    using taiyin::runtime::occultation_geometry::separation_rad;
+    expect_true(std::abs(separation_rad({1.0, 0.0, 0.0}, {1.0, 1e-10, 0.0}) - 1e-10) < 1e-16,
+        "occultation separation resolves nearly coincident directions", &failures);
+    expect_true(separation_rad({1.0, 0.0, 0.0}, {-1.0, 1e-10, 0.0}) < taiyin::TAIYIN_PI,
+        "occultation separation resolves nearly antipodal directions", &failures);
+    test_occultation_axis_tangency(&failures);
     if (initialize_runtime(&failures)) {
         taiyin::runtime::clear_global_star_catalogs();
         test_synthetic_lunar_star_occultation(&failures);

@@ -4,6 +4,8 @@
 namespace taiyin {
 namespace internal {
 
+constexpr double kDe441LunarTidalAcceleration = -25.936;
+
 struct DeltaTSplineSegment {
     double x0;
     double x1;

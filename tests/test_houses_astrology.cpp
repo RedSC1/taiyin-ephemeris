@@ -866,6 +866,96 @@ void test_sidereal_house_cusps(int* failures) {
     expect_true(remove_ayanamsha_model(model_id), "remove custom test ayanamsha", failures);
 }
 
+void test_projected_sidereal_houses(int* failures) {
+    using namespace taiyin;
+    using namespace taiyin::runtime;
+    const int model = TAIYIN_SIDEREAL_AYANAMSHA_CUSTOM_START + 41;
+    const SplitJulianDate anchor(2451545, 0.25);
+    const SplitJulianDate historic(1807000, 0.125);
+    const SplitJulianDate no_reference(0, NAN);
+    const double mean_offset = deg_to_rad(23.75);
+    expect_status(add_reference_epoch_ayanamsha_model(model, anchor, mean_offset),
+        TAIYIN_STATUS_OK, "register projected-house epoch", failures);
+
+    NativeCalcContext context;
+    expect_status(native_context_set_observer_location(&context,
+        native_observer_location_degrees(11.6, 47.4, 0.0)),
+        TAIYIN_STATUS_OK, "projected-house location", failures);
+
+    double anchor_offset = NAN;
+    double offset = NAN;
+    double traditional = NAN;
+    expect_status(calc_ayanamsha_tt(&context, model, anchor,
+        TAIYIN_SIDEREAL_REFERENCE_ECL_DATE | TAIYIN_NATIVE_POSITION_NONUT, &anchor_offset),
+        TAIYIN_STATUS_OK, "ECL_DATE returns mean anchor offset", failures);
+    expect_angle_near(anchor_offset, mean_offset, 1e-8, "ECL_DATE exact anchor", failures);
+    expect_status(calc_ayanamsha_tt(&context, model, historic, TAIYIN_SIDEREAL_REFERENCE_ECL_DATE,
+        &offset), TAIYIN_STATUS_OK, "ECL_DATE returns historical offset", failures);
+    expect_status(calc_ayanamsha_tt(&context, model, historic, 0, &traditional),
+        TAIYIN_STATUS_OK, "traditional historical offset", failures);
+    expect_true(angular_difference(offset, traditional) > 1e-7,
+        "the ECL_DATE offset is not a traditional offset with a new name", failures);
+
+    HouseResult projected;
+    HouseResult tropical;
+    expect_status(calc_houses_tt(&context, historic, TAIYIN_HOUSE_SYSTEM_EQUAL, &tropical),
+        TAIYIN_STATUS_OK, "historical tropical chart", failures);
+    expect_status(calc_sidereal_houses_tt_ex(&context, historic, TAIYIN_HOUSE_SYSTEM_EQUAL,
+        model, TAIYIN_SIDEREAL_REFERENCE_ECL_DATE, no_reference, &projected),
+        TAIYIN_STATUS_OK, "historical ECL_DATE chart", failures);
+    expect_angle_near(projected.ascendant_rad, tropical.ascendant_rad - offset, 1e-8,
+        "ECL_DATE chart uses the public ayanamsha", failures);
+
+    for (uint64_t flag : {TAIYIN_SIDEREAL_REFERENCE_ECL_T0, TAIYIN_SIDEREAL_REFERENCE_SSY_PLANE,
+        TAIYIN_SIDEREAL_REFERENCE_J2000_ECLIPTIC}) {
+        const auto reference = flag == TAIYIN_SIDEREAL_REFERENCE_J2000_ECLIPTIC
+            ? no_reference : anchor;
+        HouseResult before;
+        HouseResult after;
+        expect_status(calc_sidereal_houses_tt_ex(&context, anchor - 0.25 / 86400.0,
+            TAIYIN_HOUSE_SYSTEM_PLACIDUS, model, flag, reference, &before),
+            TAIYIN_STATUS_OK, "fixed ecliptic chart before anchor", failures);
+        expect_status(calc_sidereal_houses_tt_ex(&context, anchor + 0.25 / 86400.0,
+            TAIYIN_HOUSE_SYSTEM_PLACIDUS, model, flag, reference, &after),
+            TAIYIN_STATUS_OK, "fixed ecliptic chart after anchor", failures);
+        expect_true(angular_difference(after.ascendant_rad, before.ascendant_rad) < 1e-4,
+            "fixed ecliptic ascendant stays continuous at anchor", failures);
+        expect_angle_near(after.cusp_longitude_rad[0], after.ascendant_rad, 1e-8,
+            "projected Placidus cusp 1 is the projected ascendant", failures);
+        expect_true(std::isfinite(after.cusp_longitude_rate_rad_per_day[0])
+                && (after.flags & TAIYIN_HOUSE_RESULT_USED_FALLBACK) == 0u,
+            "fixed ecliptic chart has native house rates and no fallback", failures);
+        expect_status(calc_sidereal_houses_tt_ex(&context, anchor, TAIYIN_HOUSE_SYSTEM_WHOLE_SIGN,
+            model, flag, reference, &projected), TAIYIN_STATUS_OK, "fixed-plane Whole Sign", failures);
+        expect_true(std::fabs(std::remainder(projected.cusp_longitude_rad[0], deg_to_rad(30.0))) > 1e-5
+                && std::isfinite(projected.cusp_longitude_rate_rad_per_day[0]),
+            "fixed-plane Whole Sign snaps before the zero shift and keeps continuous rates", failures);
+    }
+
+    expect_status(calc_sidereal_houses_tt_ex(&context, anchor, TAIYIN_HOUSE_SYSTEM_EQUAL,
+        model, TAIYIN_SIDEREAL_REFERENCE_ECL_T0, no_reference, &projected),
+        TAIYIN_ERROR_INVALID_ARGUMENT, "ECL_T0 requires a reference epoch", failures);
+    expect_status(calc_sidereal_houses_tt_ex(&context, anchor, TAIYIN_HOUSE_SYSTEM_EQUAL,
+        model, TAIYIN_SIDEREAL_REFERENCE_ECL_T0 | TAIYIN_SIDEREAL_REFERENCE_ECL_DATE, anchor, &projected),
+        TAIYIN_ERROR_INVALID_ARGUMENT, "conflicting projection flags fail", failures);
+    expect_status(calc_ayanamsha_tt(&context, TAIYIN_SIDEREAL_AYANAMSHA_TRUE_CHITRA, anchor,
+        TAIYIN_SIDEREAL_REFERENCE_ECL_DATE, &offset), TAIYIN_ERROR_UNSUPPORTED,
+        "ECL_DATE needs an epoch-anchored model", failures);
+
+    expect_status(native_context_set_observer_location(&context,
+        native_observer_location_degrees(0.0, 75.0, 0.0)),
+        TAIYIN_STATUS_OK, "polar projected-house location", failures);
+    expect_status(calc_sidereal_houses_tt_ex(&context, anchor, TAIYIN_HOUSE_SYSTEM_PLACIDUS,
+        model, TAIYIN_SIDEREAL_REFERENCE_ECL_T0, anchor, &projected),
+        TAIYIN_EPHEMERIS_ERROR_EVAL_FAILED, "projected polar Placidus does not fall back", failures);
+    expect_status(calc_sidereal_houses_tt(&context, anchor, TAIYIN_HOUSE_SYSTEM_PLACIDUS,
+        model, 0, &projected),
+        TAIYIN_STATUS_OK, "legacy polar Placidus keeps its fallback", failures);
+    expect_true(projected.resolved_system_id == TAIYIN_HOUSE_SYSTEM_PORPHYRY,
+        "legacy polar Placidus still resolves to Porphyry", failures);
+    expect_true(remove_ayanamsha_model(model), "remove projected-house epoch", failures);
+}
+
 }  // namespace
 
 int main() {
@@ -881,6 +971,7 @@ int main() {
     test_morinus_equatorial_fraction(&failures);
     test_optional_koch_approximation(&failures);
     test_sidereal_house_cusps(&failures);
+    test_projected_sidereal_houses(&failures);
     HouseResult default_result;
     for (int i = 0; i < 12; ++i) {
         expect_true(

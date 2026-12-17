@@ -58,6 +58,21 @@ libration:
 - lunar P1/P4 and U1/U4 use the limb facing the shadow center;
 - lunar U2/U3 use the opposite limb.
 
+The local solar solver uses the circular-disc maximum, as long as it lies
+between the TLL1 first and last contacts. For a grazing event whose circular
+maximum lies outside that interval, it uses the greatest directional overlap
+instead. Totality and annularity are checked independently of the maximum.
+C2/C3 bound one contiguous central interval, not a duration spanning separate
+intervals. Magnitude and obscuration use smooth discs at the reported maximum;
+they are not an area integral over the TLL1 limb.
+
+When the route and coverage permit, bounds from the minimum and maximum
+TLL1 radii and interpolated station rays narrow the contact search. Position
+angle is sampled within those windows, and the final contacts are solved
+against the original ephemeris and directional lunar limb. An inconclusive
+window uses the wider search with the same source policy and TLL1 model.
+This optimization is not used for circular-limb, global, or lunar eclipses.
+
 Global solar P1/P4 do not query the lunar limb at a fixed approximate Earth
 tangent point. At every candidate epoch, the solver minimizes the penumbral
 margin over the WGS84 ellipsoid. That margin couples the surface-to-axis

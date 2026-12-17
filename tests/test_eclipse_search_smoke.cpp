@@ -2341,17 +2341,15 @@ int main() {
                 "compute_solar_besselian_elements_tt 2024")) {
             return 1;
         }
-        // Taiyin-derived Besselian snapshots were repinned after split-JD
-        // evaluation-order changes; independent external oracles remain unchanged.
-        if (expect_close_value(elements.x, 0.158222777765101, 1e-9, "besselian x")) return 1;
-        if (expect_close_value(elements.y, 0.304493849301692, 1e-9, "besselian y")) return 1;
-        if (expect_close_value(elements.zeta, 56.410877306293, 1e-8, "besselian zeta")) return 1;
-        if (expect_close_value(elements.d_deg, -7.590825674385, 1e-9, "besselian d")) return 1;
-        // mu is a Greenwich hour angle; the model-consistent CIO changes
-        // this internal snapshot, but not the independent external oracle.
-        if (expect_close_value(elements.mu_deg, 273.994330209072, 1e-8, "besselian mu")) return 1;
-        if (expect_close_value(elements.l1, 0.535736741366, 1e-9, "besselian l1")) return 1;
-        if (expect_close_value(elements.l2, 0.010590415175, 1e-9, "besselian l2")) return 1;
+        // Internal OPM2 snapshot with the light-time and aberration origin
+        // set to the SSB. Independent eclipse oracles remain unchanged.
+        if (expect_close_value(elements.x, 0.158223018209376, 1e-9, "besselian x")) return 1;
+        if (expect_close_value(elements.y, 0.304494330872477, 1e-9, "besselian y")) return 1;
+        if (expect_close_value(elements.zeta, 56.410965924952, 1e-8, "besselian zeta")) return 1;
+        if (expect_close_value(elements.d_deg, -7.590825672632, 1e-9, "besselian d")) return 1;
+        if (expect_close_value(elements.mu_deg, 273.994330213558, 1e-8, "besselian mu")) return 1;
+        if (expect_close_value(elements.l1, 0.535736725606, 1e-9, "besselian l1")) return 1;
+        if (expect_close_value(elements.l2, 0.010590430855, 1e-9, "besselian l2")) return 1;
 
         SolarBesselianPolynomial polynomial;
         if (expect_status(
@@ -2449,9 +2447,9 @@ int main() {
         if (result.magnitude <= 0.0 || result.magnitude >= 1.0) return fail("NYC magnitude should be 0-1 for partial");
         if (expect_close_days(result.maximum_jd_ut,
                               2460409.309436735231, 10.0 / 86400.0, "NYC maximum")) return 1;
-        // Fixed-site snapshots use barycentric light time in the local solve.
-        if (expect_close_value(result.magnitude, 0.910607855, 1e-6, "NYC magnitude")) return 1;
-        if (expect_close_value(result.obscuration, 0.899245032, 1e-6, "NYC obscuration")) return 1;
+        // Fixed-site snapshots include station light time and diurnal aberration.
+        if (expect_close_value(result.magnitude, 0.910609995, 1e-6, "NYC magnitude")) return 1;
+        if (expect_close_value(result.obscuration, 0.899247973, 1e-6, "NYC obscuration")) return 1;
         if (expect_nan(result.contact_jd_ut[TAIYIN_LOCAL_SOLAR_CONTACT_C2], "NYC C2 should be NAN")) return 1;
         if (expect_nan(result.contact_jd_ut[TAIYIN_LOCAL_SOLAR_CONTACT_C3], "NYC C3 should be NAN")) return 1;
         if (expect_close_days(result.contact_jd_ut[TAIYIN_LOCAL_SOLAR_CONTACT_C1],
@@ -2486,6 +2484,39 @@ int main() {
             return fail("boundary penumbra limits should be finite");
         }
         if (!(boundary.umbra_width_km > 0.0)) return fail("boundary umbra width should be positive");
+    }
+
+    // 2012-05-20 annular eclipse: one limit crosses the date line just
+    // before the other. At that instant the width must not jump by 360°.
+    {
+        NativeCalcContext boundary_ctx = ctx;
+        if (expect_status(native_context_set_geocentric_observer(
+                &boundary_ctx, TAIYIN_BODY_EARTH, TAIYIN_BODY_SSB), "date-line boundary observer")
+            || expect_status(native_context_set_route_rule(
+                &boundary_ctx, TAIYIN_EPHEMERIS_ROUTE_OPM2), "date-line boundary OPM2 route")) {
+            return 1;
+        }
+        boundary_ctx.model_context.precession_model_id = dispatch::PRECESSION_VONDRAK2011;
+        boundary_ctx.model_context.nutation_model_id = dispatch::NUTATION_IAU2000B;
+        boundary_ctx.model_context.tdb_model_id = dispatch::TDB_FAST_PERIODIC;
+        const SplitJulianDate center_tt(2456068, 0.50125);
+        for (int minute = -1; minute <= 1; ++minute) {
+            LocalSolarEclipseBoundary boundary;
+            if (expect_status(compute_local_solar_eclipse_boundary_tt(
+                    &boundary_ctx, center_tt + minute / 1440.0, 0.0, 0.0, &boundary, &diag),
+                    "compute_local_solar_eclipse_boundary_tt 2012 date line")) {
+                return 1;
+            }
+            const double raw_difference = std::fabs(
+                boundary.umbra_north_longitude_deg - boundary.umbra_south_longitude_deg);
+            if (!std::isfinite(raw_difference) || (raw_difference > 180.0) != (minute == 0)) {
+                return fail("2012 shadow limits should straddle the date line only at the center sample");
+            }
+            if (expect_close_value(boundary.umbra_width_km, 237.1, 1.0,
+                    "2012 shadow width across the date line (km)")) {
+                return 1;
+            }
+        }
     }
 
     // Search wrappers should find total, annular, and partial global solar eclipses.
@@ -2540,6 +2571,32 @@ int main() {
         if (expect_kind_has(results[2].kind, TAIYIN_ECLIPSE_PARTIAL | TAIYIN_ECLIPSE_NONCENTRAL, "range solar[2] partial")) return 1;
         if (expect_close_days(results[1].maximum_jd_ut, 2460586.281297341, 2.0 / 86400.0, "2024 annular maximum UT")) return 1;
         if (expect_close_days(results[2].maximum_jd_ut, 2460763.949617004, 2.0 / 86400.0, "2025 partial maximum UT")) return 1;
+
+        const auto prefix_start = split_jd(2460300.0);
+        const auto prefix_end = split_jd(2460800.0);
+        constexpr auto contacts = TAIYIN_ECLIPSE_INCLUDE_CONTACTS;
+        SolarEclipseResult prefix[2];
+        SolarEclipseResult first, second;
+        if (expect_status(search_next_solar_eclipse_tt(
+                &ctx, prefix_start, 0, contacts, &first, nullptr), "solar prefix baseline first")
+            || expect_status(search_next_solar_eclipse_tt(
+                &ctx, first.maximum_jd_tt + 1.0 / 86400.0, 0, contacts, &second, nullptr),
+                "solar prefix baseline second")
+            || expect_status(search_first_solar_eclipses_tt(
+                &ctx, prefix_start, prefix_end, 0, contacts, prefix, 2, &count, nullptr),
+                "solar prefix stops at capacity")) return 1;
+        if (count != 2 || prefix[0].maximum_jd_tt != first.maximum_jd_tt
+            || prefix[1].maximum_jd_tt != second.maximum_jd_tt) {
+            std::printf("FAIL: first two solar eclipses do not match repeated searches\n");
+            return 1;
+        }
+        if (expect_status(search_first_solar_eclipses_tt(
+                &ctx, first.maximum_jd_tt, second.maximum_jd_tt, 0, contacts, prefix, 2,
+                &count, nullptr), "solar prefix open start, closed end")
+            || count != 1 || prefix[0].maximum_jd_tt != second.maximum_jd_tt) return 1;
+        if (expect_status(search_first_solar_eclipses_tt(
+                &ctx, prefix_start, prefix_end, 0, contacts, nullptr, 0, &count, nullptr),
+                "zero-limit solar prefix") || count != 0) return 1;
 
         // A central-only search skips the two partial eclipses in 2025.  The
         // accepted event must still be fully completed after the early filter.

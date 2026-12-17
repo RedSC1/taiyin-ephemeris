@@ -51,12 +51,15 @@ struct Tll1LunarLimbModel {
     const Tll1Header* header;
     const int16_t* offsets;
     internal::MappedFile file;
+    // Extrema of the validated payload, immutable while the model is loaded.
+    int16_t min_offset;
+    int16_t max_offset;
 
     Tll1LunarLimbModel() noexcept;
 };
 
-// A model loaded from memory borrows data; the byte buffer must outlive the
-// model and every NativeCalcContext calculation that refers to it.
+// A model loaded from memory borrows data; the byte buffer must remain
+// unchanged and outlive the model and all calculations that refer to it.
 Status tll1_lunar_limb_load_from_memory(
     Tll1LunarLimbModel* model,
     const uint8_t* data,

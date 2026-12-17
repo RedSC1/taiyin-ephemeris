@@ -273,11 +273,55 @@ void test_cache_bucket_ids(int* failures) {
         failures);
 }
 
+void test_spk_cache_seam_keeps_split_jd(int* failures) {
+    using namespace taiyin;
+    using namespace taiyin::internal;
+    const int seam_day = 2404064;
+    const int right_bucket_id = seam_day / 32;
+    const SplitJulianDate seam(seam_day, 0.0);
+    SplitJulianDate before;
+    SplitJulianDate after;
+    if (!add_seconds_to_split_jd(seam, -5.631e-6, &before)
+        || !add_seconds_to_split_jd(seam, 5.631e-6, &after)) {
+        expect_true(false, "construct split dates on both sides", failures);
+        return;
+    }
+    expect_true(before < seam && seam < after
+            && split_julian_date_to_double(before) == seam_day
+            && split_julian_date_to_double(after) == seam_day,
+        "scalar JD loses the microseconds but split dates straddle the seam", failures);
+
+    EphemerisBlockDescriptor source;
+    source.format = EphemerisBlockFormat::Spk;
+    source.jd_tdb_start = seam_day - 32.0;
+    source.jd_tdb_end = seam_day + 32.0;
+    source.cache_policy.kind = CacheFixedSpan;
+    source.cache_policy.origin_jd = 0.0;
+    source.cache_policy.span_days = 32.0;
+    source.cache_policy.first_index = right_bucket_id - 1;
+    source.cache_policy.count = 2;
+
+    for (const SplitJulianDate& request : {before, seam, after}) {
+        const int expected = request < seam ? right_bucket_id - 1 : right_bucket_id;
+        int id = -1;
+        expect_true(cache_bucket_id_for_jd(source, request, &id), "select SPK cache at seam", failures);
+        expect_equal_int(id, expected, "fixed-span seam belongs to the correct side", failures);
+        EphemerisBlockDescriptor bucket;
+        if (make_cache_bucket_descriptor_for_jd(source, request, &bucket)) {
+            expect_true(bucket.jd_tdb_start_split <= request && request < bucket.jd_tdb_end_split,
+                "the compiled bucket covers the unchanged request", failures);
+        } else {
+            expect_true(false, "build SPK cache descriptor at seam", failures);
+        }
+    }
+}
+
 }  // namespace
 
 int main() {
     int failures = 0;
     test_cache_bucket_ids(&failures);
+    test_spk_cache_seam_keeps_split_jd(&failures);
     test_kepler_file_discovery(&failures);
     test_tkc1_packaged_discovery(&failures);
     return failures == 0 ? 0 : 1;

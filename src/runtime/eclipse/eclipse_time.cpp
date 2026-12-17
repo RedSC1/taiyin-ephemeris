@@ -30,12 +30,7 @@ double eclipse_delta_t_seconds_for_ut_estimated(
     const NativeCalcContext& context,
     const SplitJulianDate& jd_ut
 ) noexcept {
-    return dispatch::eval_delta_t_with_ephemeris_correction(
-        context.delta_t_model_id,
-        context.ephemeris_family_id,
-        jd_ut,
-        nullptr,
-        nullptr);
+    return native_context_delta_t_seconds(context, jd_ut);
 }
 
 Status eclipse_ut_to_tt(
@@ -67,12 +62,7 @@ Status eclipse_tt_to_ut(
     if (!out_jd_ut || !split_julian_date_is_finite(jd_tt)) {
         return TAIYIN_ERROR_INVALID_ARGUMENT;
     }
-    double delta_t = dispatch::eval_delta_t_with_ephemeris_correction(
-        context.delta_t_model_id,
-        context.ephemeris_family_id,
-        jd_tt,
-        nullptr,
-        nullptr);
+    double delta_t = native_context_delta_t_seconds(context, jd_tt);
     SplitJulianDate jd_ut;
     if (!tt_to_ut1_split_jd(jd_tt, delta_t, &jd_ut)) {
         return TAIYIN_ERROR_INVALID_ARGUMENT;

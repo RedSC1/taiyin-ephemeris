@@ -120,6 +120,11 @@ logical source key from colliding; the independent `object_index` keeps the
 loader pointed at the intended `TKC1` object after that rekeying. It is zero and
 unused for formats other than `TKC1`.
 
+TKC1 coverage may omit either bound, using IEEE 754 `-∞` for the start and
+`+∞` for the end. OPC preserves these bounds on TKC1 descriptors. This does
+not extend the coverage of any separate ephemeris used to compute the
+observer or the heliocentric-to-barycentric offset.
+
 OPM2 usually uses the natural Chebyshev segment grid. SPK, TKC1, and custom Kepler files write the appropriate cache policy from their discoverers.
 
 ## String Table And Paths

@@ -58,9 +58,7 @@ bool object_record_valid(const Tkc1Catalog* catalog, const Tkc1ObjectRecord& obj
         || object.target_id == object.center_id
         || object.method_id == 0
         || frame_from_id(object.frame_id) == EphemerisFrame::FrameUnknown
-        || !std::isfinite(object.jd_tdb_start)
-        || !std::isfinite(object.jd_tdb_end)
-        || object.jd_tdb_end <= object.jd_tdb_start
+        || !(object.jd_tdb_start < object.jd_tdb_end)
         || object.element_count == 0
         || object.element_start_index > catalog->header->element_count
         || object.element_count > catalog->header->element_count - object.element_start_index
@@ -72,9 +70,7 @@ bool object_record_valid(const Tkc1Catalog* catalog, const Tkc1ObjectRecord& obj
 }
 
 bool element_record_valid(const Tkc1ElementRecord& element) noexcept {
-    return std::isfinite(element.jd_tdb_start)
-        && std::isfinite(element.jd_tdb_end)
-        && std::isfinite(element.epoch_jd_tdb)
+    return std::isfinite(element.epoch_jd_tdb)
         && std::isfinite(element.mu_au3_day2)
         && std::isfinite(element.semi_major_axis_au)
         && std::isfinite(element.eccentricity)
@@ -99,9 +95,7 @@ bool validate_catalog(Tkc1Catalog* catalog, const uint8_t* data, size_t size) no
         return false;
     }
 
-    if (!std::isfinite(header->catalog_jd_tdb_start)
-        || !std::isfinite(header->catalog_jd_tdb_end)
-        || header->catalog_jd_tdb_end <= header->catalog_jd_tdb_start
+    if (!(header->catalog_jd_tdb_start < header->catalog_jd_tdb_end)
         || header->object_count == 0
         || header->element_count == 0
         || !checked_array_range(size, header->object_records_offset, header->object_count, sizeof(Tkc1ObjectRecord))
@@ -395,7 +389,7 @@ bool tkc1_compile_object_storage_block(
     double jd_tdb_end,
     StorageEphemerisBlock* out
 ) noexcept {
-    if (!catalog || !out || jd_tdb_end <= jd_tdb_start) {
+    if (!catalog || !out || !(jd_tdb_start < jd_tdb_end)) {
         return false;
     }
     const Tkc1ObjectRecord* object = tkc1_catalog_object(catalog, object_index);

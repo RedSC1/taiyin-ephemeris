@@ -115,7 +115,9 @@ const StarAnchoredAyanamshaData kTrueMulaData = {
 
 bool valid_sidereal_flags(uint64_t flags) noexcept {
     const uint64_t policy_flags = flags & TAIYIN_SIDEREAL_PRECESSION_POLICY_FLAGS;
+    const uint64_t plane_flags = flags & TAIYIN_SIDEREAL_REFERENCE_PLANE_FLAGS;
     return (flags & ~TAIYIN_SIDEREAL_KNOWN_FLAGS) == 0u
+        && !(plane_flags != 0u && (plane_flags & (plane_flags - 1u)) != 0u)
         && !(policy_flags != 0u && (policy_flags & (policy_flags - 1u)) != 0u);
 }
 
@@ -184,6 +186,23 @@ bool ayanamsha_compensation(
     return std::isfinite(*out);
 }
 
+bool ayanamsha_on_date_ecliptic(
+    SplitJulianDate reference_tt, int precession_model_id, SplitJulianDate jd_tt,
+    double reference_offset, double* out
+) noexcept {
+    Matrix3x3 reference;
+    Matrix3x3 date;
+    if (!eval_ecliptic_matrix(precession_model_id, reference_tt, &reference)
+        || !eval_ecliptic_matrix(precession_model_id, jd_tt, &date)) {
+        return false;
+    }
+    const Vector3 zero = {std::cos(reference_offset), std::sin(reference_offset), 0.0};
+    const Vector3 icrf = matrix3x3_multiply_vector(matrix3x3_transpose(reference), zero);
+    const Vector3 projected = matrix3x3_multiply_vector(date, icrf);
+    *out = std::atan2(projected.y, projected.x);
+    return std::isfinite(*out) && std::hypot(projected.x, projected.y) > 0.0;
+}
+
 Status eval_reference_epoch_ayanamsha(
     const AyanamshaDispatchData* data,
     double* out_ayanamsha_rad
@@ -202,16 +221,24 @@ Status eval_reference_epoch_ayanamsha(
         ((data->sidereal_flags & TAIYIN_SIDEREAL_USE_REFERENCE_PRECESSION) != 0u
             && definition->reference_precession_model_id >= 0)
         ? definition->reference_precession_model_id : current_model;
+    const bool compensate = definition->reference_precession_model_id >= 0
+        && (data->sidereal_flags & TAIYIN_SIDEREAL_PRECESSION_POLICY_FLAGS) == 0u;
+    double correction = 0.0;
+    if (compensate) {
+        if (!ayanamsha_compensation(*definition, current_model, &correction)) {
+            return TAIYIN_ERROR_UNSUPPORTED;
+        }
+    }
+    if ((data->sidereal_flags & TAIYIN_SIDEREAL_REFERENCE_ECL_DATE) != 0u) {
+        return ayanamsha_on_date_ecliptic(definition->reference_jd_tt, model, data->jd_tt,
+            normalize_radians(definition->offset_rad + correction), out_ayanamsha_rad)
+            ? TAIYIN_STATUS_OK : TAIYIN_ERROR_UNSUPPORTED;
+    }
     double result = 0.0;
     if (!ayanamsha_raw(*definition, model, data->jd_tt, &result)) {
         return TAIYIN_ERROR_UNSUPPORTED;
     }
-    if (definition->reference_precession_model_id >= 0
-        && (data->sidereal_flags & TAIYIN_SIDEREAL_PRECESSION_POLICY_FLAGS) == 0u) {
-        double correction = 0.0;
-        if (!ayanamsha_compensation(*definition, current_model, &correction)) {
-            return TAIYIN_ERROR_UNSUPPORTED;
-        }
+    if (compensate) {
         result = normalize_radians(result + correction);
     }
     *out_ayanamsha_rad = result;
@@ -417,6 +444,10 @@ Status eval_ayanamsha_model(
         || !entry.eval) {
         return TAIYIN_ERROR_INVALID_ARGUMENT;
     }
+    if ((data->sidereal_flags & TAIYIN_SIDEREAL_REFERENCE_ECL_DATE) != 0u
+        && entry.eval != &eval_reference_epoch_ayanamsha) {
+        return TAIYIN_ERROR_UNSUPPORTED;
+    }
     AyanamshaDispatchData dispatch_data = *data;
     dispatch_data.model_data = entry.model_data;
     try {
@@ -490,6 +521,10 @@ Status effective_native_context(
     if (!find_ayanamsha_model(ayanamsha_id, &entry)) {
         return TAIYIN_ERROR_INVALID_ARGUMENT;
     }
+    if ((sidereal_flags & TAIYIN_SIDEREAL_REFERENCE_ECL_DATE) != 0u
+        && entry.eval != &eval_reference_epoch_ayanamsha) {
+        return TAIYIN_ERROR_UNSUPPORTED;
+    }
     *out = *native_context;
     if ((sidereal_flags & TAIYIN_SIDEREAL_USE_REFERENCE_PRECESSION) != 0u
         && entry.reference_precession_model_id >= 0) {
@@ -533,7 +568,9 @@ Status calc_longitude_nutation_tt(
     const runtime::NativeCalcContext* native_context,
     SplitJulianDate jd_tt,
     uint64_t native_position_flags,
-    double* out_dpsi_rad
+    double* out_dpsi_rad,
+    int ayanamsha_id,
+    uint64_t sidereal_flags
 ) noexcept {
     if (!native_context || !out_dpsi_rad
         || !split_julian_date_is_finite(jd_tt)) {
@@ -543,9 +580,21 @@ Status calc_longitude_nutation_tt(
     if ((native_position_flags & runtime::TAIYIN_NATIVE_POSITION_NONUT) != 0u) {
         return TAIYIN_STATUS_OK;
     }
+    int precession_model = native_context->model_context.precession_model_id;
+    // Preserve the legacy reporting convention for other modes. ECL_DATE's
+    // true offset must use the nutation of the frame selected for projection.
+    constexpr uint64_t kReferenceEclipticOfDate = TAIYIN_SIDEREAL_REFERENCE_ECL_DATE
+        | TAIYIN_SIDEREAL_USE_REFERENCE_PRECESSION;
+    if ((sidereal_flags & kReferenceEclipticOfDate) == kReferenceEclipticOfDate) {
+        AyanamshaModelEntry entry;
+        if (!find_ayanamsha_model(ayanamsha_id, &entry)) return TAIYIN_ERROR_INVALID_ARGUMENT;
+        if (entry.reference_precession_model_id >= 0) {
+            precession_model = entry.reference_precession_model_id;
+        }
+    }
     ::taiyin::internal::EarthOrientation o;
     if (!::taiyin::internal::earth_orientation(
-            native_context->model_context.precession_model_id,
+            precession_model,
             native_context->model_context.nutation_model_id,
             jd_tt,
             false,
@@ -566,7 +615,7 @@ Status calc_ayanamsha_tt(
     uint64_t flags,
     double* out_ayanamsha_rad
 ) noexcept {
-    if ((flags & (TAIYIN_SIDEREAL_REFERENCE_PLANE_FLAGS
+    if ((flags & (TAIYIN_SIDEREAL_FIXED_REFERENCE_PLANE_FLAGS
             | TAIYIN_SIDEREAL_REFERENCE_EPOCH_UT1)) != 0u) {
         return TAIYIN_ERROR_INVALID_ARGUMENT;
     }
@@ -576,7 +625,7 @@ Status calc_ayanamsha_tt(
     if (status != TAIYIN_STATUS_OK) return status;
     double dpsi_rad = 0.0;
     status = internal::calc_longitude_nutation_tt(
-        native_context, jd_tt, flags, &dpsi_rad);
+        native_context, jd_tt, flags, &dpsi_rad, ayanamsha_id, flags);
     if (status != TAIYIN_STATUS_OK) {
         *out_ayanamsha_rad = NAN;
         return status;

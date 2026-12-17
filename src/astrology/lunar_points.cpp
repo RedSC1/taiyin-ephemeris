@@ -111,8 +111,7 @@ bool resolve_jd_tt(
     if (!out_jd_tt || !split_julian_date_is_finite(jd)) return false;
     SplitJulianDate jd_tt = jd;
     if (use_ut) {
-        const double delta_t = dispatch::eval_delta_t_with_ephemeris_correction(
-            context.delta_t_model_id, context.ephemeris_family_id, jd, nullptr, nullptr);
+        const double delta_t = runtime::native_context_delta_t_seconds(context, jd);
         if (!ut1_to_tt_split_jd(jd, delta_t, &jd_tt)) return false;
     }
     if (!split_julian_date_is_finite(jd_tt)) return false;

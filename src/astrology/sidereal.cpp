@@ -149,12 +149,7 @@ Status reference_epoch_tt(
         *out_jd_tt = reference_epoch_jd;
         return TAIYIN_STATUS_OK;
     }
-    const double delta_t = dispatch::eval_delta_t_with_ephemeris_correction(
-        native.delta_t_model_id,
-        native.ephemeris_family_id,
-        reference_epoch_jd,
-        nullptr,
-        nullptr);
+    const double delta_t = runtime::native_context_delta_t_seconds(native, reference_epoch_jd);
     if (!std::isfinite(delta_t)) return TAIYIN_ERROR_UNSUPPORTED;
     return ut1_to_tt_split_jd(reference_epoch_jd, delta_t, out_jd_tt)
         ? TAIYIN_STATUS_OK : TAIYIN_ERROR_UNSUPPORTED;
@@ -362,8 +357,10 @@ Status calc_ayanamsha_rate(
 
 Status calc_longitude_nutation_rate(
     const runtime::NativeCalcContext* native_context,
+    int ayanamsha_id,
     SplitJulianDate jd_tt,
     uint32_t native_position_flags,
+    uint64_t sidereal_flags,
     double* out_rate_rad_per_day
 ) noexcept {
     if (!out_rate_rad_per_day) return TAIYIN_ERROR_INVALID_ARGUMENT;
@@ -373,13 +370,17 @@ Status calc_longitude_nutation_rate(
         native_context,
         jd_tt - kSiderealRateStepDays,
         native_position_flags,
-        &before);
+        &before,
+        ayanamsha_id,
+        sidereal_flags);
     if (status != TAIYIN_STATUS_OK) return status;
     status = internal::calc_longitude_nutation_tt(
         native_context,
         jd_tt + kSiderealRateStepDays,
         native_position_flags,
-        &after);
+        &after,
+        ayanamsha_id,
+        sidereal_flags);
     if (status != TAIYIN_STATUS_OK) return status;
     *out_rate_rad_per_day = normalize_signed_radians(after - before)
         / (2.0 * kSiderealRateStepDays);
@@ -388,6 +389,31 @@ Status calc_longitude_nutation_rate(
 }
 
 }  // namespace
+
+Status internal::calc_fixed_sidereal_frame(
+    const runtime::NativeCalcContext& effective,
+    int ayanamsha_id,
+    uint64_t sidereal_flags,
+    SplitJulianDate reference_epoch_jd,
+    Matrix3x3* out
+) noexcept {
+    ResolvedSiderealReferenceFlags resolved;
+    const Status validation = resolve_sidereal_reference_flags(
+        sidereal_flags, reference_epoch_jd, &resolved);
+    if (!out || validation != TAIYIN_STATUS_OK || !special_reference_plane(resolved.plane)) {
+        return TAIYIN_ERROR_INVALID_ARGUMENT;
+    }
+    Matrix3x3 plane;
+    double offset = 0.0;
+    int32_t frame_id = 0;
+    const Status status = special_reference_plane_matrix(&effective, ayanamsha_id,
+        sidereal_flags, effective, resolved.plane, reference_epoch_jd,
+        resolved.reference_epoch_is_ut1, &plane, &offset, &frame_id);
+    if (status == TAIYIN_STATUS_OK) {
+        *out = matrix3x3_multiply(rotation_z_matrix(offset), plane);
+    }
+    return status;
+}
 
 AstrologyContext::AstrologyContext() noexcept
     : native_context(),
@@ -528,7 +554,9 @@ Status fill_sidereal_position(
             native_context,
             jd_tt,
             native_position_flags,
-            &dpsi_rad);
+            &dpsi_rad,
+            ayanamsha_id,
+            flags);
         if (status != TAIYIN_STATUS_OK) return status;
         reported_ayanamsha = normalize_radians(ayanamsha + dpsi_rad);
     }
@@ -555,8 +583,10 @@ Status fill_sidereal_position(
             double dpsi_rate = 0.0;
             status = calc_longitude_nutation_rate(
                 native_context,
+                ayanamsha_id,
                 jd_tt,
                 native_position_flags,
+                flags,
                 &dpsi_rate);
             if (status != TAIYIN_STATUS_OK) return status;
             ayanamsha_rate += dpsi_rate;
@@ -618,12 +648,7 @@ Status calc_sidereal_position_ut(
             | runtime::TAIYIN_NATIVE_POSITION_EQUATORIAL)) != 0u) {
         return TAIYIN_ERROR_INVALID_ARGUMENT;
     }
-    const double delta_t = dispatch::eval_delta_t_with_ephemeris_correction(
-        native_context->delta_t_model_id,
-        native_context->ephemeris_family_id,
-        jd_ut,
-        nullptr,
-        nullptr);
+    const double delta_t = runtime::native_context_delta_t_seconds(*native_context, jd_ut);
     SplitJulianDate jd_tt;
     if (!ut1_to_tt_split_jd(jd_ut, delta_t, &jd_tt)) {
         return TAIYIN_ERROR_UNSUPPORTED;

@@ -117,18 +117,35 @@ The fitted natural apogee was generated from 402,838 Earth-centered lunar
 apogee events extracted from NASA/JPL DE441 by solving `dot(r, v) = 0`. The
 DE441 interval is divided into 30 fitted pieces: normally 1000 Julian years
 each, with the short final remainder merged into the adjacent piece. Each
-piece uses a cubic long-term term and 16 selected Delaunay harmonics. Training
-uses a 100-year overlap and runtime evaluation blends adjacent pieces over 50
-years. Direction residuals are stored as the spherical logarithm of the DE441
-unit vector in the local east/north tangent basis of the Delaunay mean
-direction. The basis and mean direction are transformed to ICRF with a fixed
-IAU 2006 mean-ecliptic reference, then the spherical exponential reconstructs
+piece uses a cubic long-term term and up to 16 selected Delaunay harmonics
+per series. Training uses a 100-year overlap and runtime evaluation blends
+adjacent pieces over 50 years. Direction residuals are stored as the
+spherical logarithm of the DE441 unit vector in the local east/north tangent
+basis of the Delaunay mean direction. The basis and mean direction are
+transformed to ICRF with a fixed IAU 2006 mean-ecliptic reference, then the
+spherical exponential reconstructs
 the fitted unit vector. This avoids longitude wrapping, does not fit rotating
 global Cartesian components, and makes the generated model independent of the
 caller's precession choice. The continuous position and analytic velocity
 come from a nonuniform cubic Hermite curve through successive reconstructed
 event vectors in ICRF. The caller's selected precession model is applied only
 when forming the requested output frame.
+
+Event-time harmonics are screened on the mean-apogee seeds of each piece:
+adding a harmonic must keep the time design matrix's condition number at or
+below `10,000`. In the late DE441 pieces, the sampled `M − 6F` harmonic
+is nearly redundant with the cubic trend, even though it is distinct on
+arbitrary dates. Dropping it prevents large coefficients from canceling to
+produce a small time correction. The directional and distance coefficients,
+sampling windows, and interpolation are unchanged.
+
+Against all 402,838 source events, the time residual RMS was 172.06 s before
+and 172.15 s after this change; the sampled maximum stayed at 837.26 s. Holding
+out the last 100 years of each changed piece reduced the combined time RMS
+from 205.92 to 153.90 s. In a 12,002-epoch test, switching only floating-point
+contraction (FMA) in the C++ evaluator changed the final direction by at most
+`0.00019″`, down from `1.51″`. This last comparison measures numerical
+reproducibility, not the fit's agreement with the physical DE441 apogees.
 
 The generated fit covers JD `-3100015.5` through `8000016.5`. Outside that
 interval the closest boundary piece is deliberately extrapolated and

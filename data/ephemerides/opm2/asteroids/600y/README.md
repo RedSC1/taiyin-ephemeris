@@ -43,10 +43,16 @@ pholus.opm2
 nessus.opm2
 lilith_1181.opm2
 MANIFEST.json
+index.opc
 ```
 
 Chiron uses a 100-day direct-coordinate grid. The other bodies use their
 selected 365.25-day or 500-day fixed-frame grids.
+
+`index.opc` is generated from the nine OPM2 headers by
+`generate_ephemeris_catalog`. It lets directory loaders find a target by its
+NAIF ID and recorded coverage, independent of the file name. It does not
+change the orbital coefficients.
 
 ## Validation
 

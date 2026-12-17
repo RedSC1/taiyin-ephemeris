@@ -1,8 +1,11 @@
 #include "taiyin/internal/ephemeris_block.h"
 #include "taiyin/internal/long_range_analytic.h"
 #include "taiyin/internal/semi_analytic.h"
+#include "taiyin/body_id.h"
 #include "taiyin/physical_constants.h"
 #include "taiyin/runtime/ephemeris_route.h"
+#include "taiyin/runtime/native_context.h"
+#include "taiyin/runtime/native_position.h"
 #include "taiyin/runtime/runtime.h"
 
 #include <cmath>
@@ -543,6 +546,70 @@ void test_coverage_contract() {
         "Pluto-to-Sun is composed through the barycenter, not registered directly");
 }
 
+void test_semi_analytic_historical_time() {
+    using namespace taiyin;
+    using namespace taiyin::runtime;
+
+    EphemerisRuntimeConfig config;
+    config.load_packaged_data = true;
+    if (!initialize_global_ephemeris_runtime(config)) {
+        expect_true(false, "initialize built-in source for time-scale regression");
+        return;
+    }
+    NativeCalcContext context;
+    native_context_set_geocentric_observer(&context, TAIYIN_BODY_EARTH, TAIYIN_BODY_EARTH);
+    native_context_set_allow_utc_out_of_range_estimate(&context, true);
+    const CalendarDateTime date = {1700, 1, 1, 0, 0, 0.0};  // Before the packaged numerical data.
+    SplitJulianDate ut1;
+    if (!julian_day_split(date, &ut1)) {
+        expect_true(false, "split historical test date");
+        return;
+    }
+    const double base = estimated_delta_t_seconds_for_decimal_year(1700.0);
+    const double de441 = estimated_delta_t_de441_seconds_for_decimal_year(1700.0);
+    const double manual = estimated_delta_t_seconds_for_tidal_acceleration(1700.0, -26.0);
+    const auto check = [&](double expected) {
+        double position[6] = {};
+        EphemerisEvalDiagnostic diagnostic;
+        const int body = TAIYIN_BODY_MARS_BARYCENTER;
+        const uint32_t flags = TAIYIN_NATIVE_POSITION_TRUEPOS;
+        expect_true(status_ok(calc_position_ut(&context, body, ut1, flags, position, &diagnostic)),
+            "historical UT1 position is available");
+        expect_near(context.time_scale_cache.delta_t_seconds, expected, 1e-12,
+            "historical UT1 uses the selected time convention");
+        expect_true(status_ok(calc_position_utc(&context, body, date, flags, position, &diagnostic)),
+            "historical UTC estimate position is available");
+        expect_near(context.time_scale_cache.utc_scales.delta_t_seconds, expected, 1e-12,
+            "historical UTC estimate uses the selected time convention");
+    };
+
+    check(base);
+    expect_true(status_ok(native_context_set_route_rule(&context, TAIYIN_EPHEMERIS_ROUTE_SEMI_ANALYTIC)),
+        "explicitly select the built-in route");
+    expect_true(native_context_time_scale_options(context).ephemeris_family_id == dispatch::EPHEMERIS_FAMILY_DE441,
+        "the built-in route implies DE441 for time conversion");
+    check(de441);
+    const LunarTidalAcceleration off(LunarTidalAccelerationMode::Unadjusted);
+    expect_true(status_ok(native_context_set_lunar_tidal_acceleration(&context, off)), "turn tide adjustment off");
+    check(base);
+    const LunarTidalAcceleration explicit_value(LunarTidalAccelerationMode::Explicit, -26.0);
+    expect_true(status_ok(native_context_set_lunar_tidal_acceleration(&context, explicit_value)), "set a manual tide");
+    check(manual);
+    expect_true(status_ok(native_context_set_lunar_tidal_acceleration(&context, LunarTidalAcceleration())),
+        "restore automatic tide");
+    expect_true(status_ok(native_context_set_delta_t_model(
+        &context, dispatch::DELTA_T_ESTIMATED_DEFAULT, dispatch::EPHEMERIS_FAMILY_DE442)),
+        "explicit time family takes precedence over the route");
+    check(base);
+    expect_true(status_ok(native_context_set_delta_t_model(
+        &context, dispatch::DELTA_T_ESTIMATED_DEFAULT, dispatch::EPHEMERIS_FAMILY_UNKNOWN)),
+        "restore the route's default time family");
+    check(de441);
+    expect_true(status_ok(native_context_set_route_rule(&context, TAIYIN_EPHEMERIS_ROUTE_AUTO)),
+        "switch back to AUTO");
+    check(base);
+}
+
 void test_runtime_routes() {
     taiyin::runtime::Runtime runtime;
     taiyin::runtime::EphemerisRuntimeConfig config;
@@ -710,6 +777,7 @@ int main() {
     test_galilean_l1_routes();
     test_coverage_contract();
     test_runtime_routes();
+    test_semi_analytic_historical_time();
     if (failures != 0) {
         std::fprintf(stderr, "%d semi-analytical test(s) failed\n", failures);
         return 1;

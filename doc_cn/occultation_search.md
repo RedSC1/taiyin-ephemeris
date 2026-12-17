@@ -304,6 +304,8 @@ struct LunarOccultationWhereResult {
 
 `center_line_path` 会在 `center_line_begin_jd_ut` 到
 `center_line_end_jd_ut` 之间采样同一条中心线，返回固定容量的路径摘要。
+起止点是中心线与地球椭球相切的位置：先用带符号的边缘距离括住相切时刻，
+再直接取线与椭球相交方程的重根，而不是把最后一个相交采样点当成切点。
 `center_line_*_longitude_deg`、`center_line_*_latitude_deg` 和
 `center_line_path_distance_km` 是这条采样中心线的包络和近似长度。它是中心线
 path 产品，不是完整可见区域多边形或南北界产品。非中心掩没有中心线地表路径，`center_line_path_count` 保持 `0`，`longitude_deg` / `latitude_deg` 返回最佳观测点。

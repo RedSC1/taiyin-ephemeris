@@ -102,6 +102,20 @@ to the cusps. Latitude-aware geometric placement still takes **tropical**
 ecliptic coordinates. The C ABI exposes `taiyin_calc_sidereal_houses_ut()`
 and `taiyin_calc_sidereal_houses_tt()` with the existing house result struct.
 
+Use `calc_sidereal_houses_tt_ex()` or `calc_sidereal_houses_ut_ex()` to select
+an alternate [reference plane](astrology_sidereal.md#sidereal-reference-planes).
+The equivalent C ABI functions add an optional split-date pointer before the
+output. Pass the reference epoch for `ECL_T0` or `SSY_PLANE`; for
+`ECL_DATE`, J2000, or the traditional mode, pass `(0, NAN)` in C++ or `NULL`
+in C. The `_ex` calls return an error where the selected system is undefined;
+they do not fall back to another system. The original calls keep their behavior.
+
+For a fixed plane, the true equator's oriented intersection with that plane
+defines the auxiliary ARMC and obliquity. The same house equations run on
+that geometry, and the result's `armc_rad` is that auxiliary ARMC. Whole Sign
+snaps in the auxiliary geometry before the zero-point shift, as in RustEph and
+Swiss Ephemeris. The reported cusps need not be multiples of 30° in this mode.
+
 ## Continuous Cusp-Arc Position
 
 ```cpp

@@ -28,6 +28,15 @@ perturbations (DOI: `10.1051/0004-6361:20030529`).
   arguments. It was imported from the same frozen composite payload as the
   planetary model below. The older fit's checksum does not identify this table.
 
+These are separate from the reference acceleration used in the historical
+ΔT adjustment. In [IERS Technical Note 34, tables 4–5](https://www.iers.org/SharedDocs/Publikationen/EN/IERS/Publications/tn/TechnNote34/tn34_097.pdf#page=16),
+Chapront and Francou list −25.826 arcsec/cy² for DE405 and −25.858 arcsec/cy²
+for their lunar laser ranging solution S2001, which informed ELP/MPP02's LLR
+fit. Taiyin uses DE441's −25.936 arcsec/cy² as the historical UT1-to-TT
+convention when its DE441-calibrated built-in source is selected explicitly.
+This does not change the lunar coefficients or estimate a new intrinsic
+acceleration for them. See [the historical ΔT selection policy](c_api.md#lunar-tidal-acceleration).
+
 ## VSOP2013 and TOP2013 planetary models
 
 - Mercury, Venus, physical Earth, and Mars use offline conversions of the
@@ -89,10 +98,12 @@ it is not a refit of every upstream amplitude.
 
 Both derived tables retain the upstream attribution and any applicable
 copyrights. They are kept separate from the planetary tables and evaluation
-code pending a replacement lunar series. Apache-2.0 covers Taiyin's own
-implementation and original contributions; it does not grant rights to the
-underlying coefficients. This issue is specific to the ELP/MPP02-based
-fallback and does not apply to the separately generated JPL OPM2 Moon file.
+code pending a replacement lunar series. For this fallback, Taiyin's Apache-2.0
+grant covers only its original implementation, including the conversion,
+fitting, and evaluation code. It does not grant redistribution rights to
+the ELP/MPP02-derived coefficient tables, including the DE441-calibrated
+tables, whether included as source or compiled into a binary. This issue
+does not apply to the separately generated JPL OPM2 Moon file.
 
 See `LICENSE` at the repository root or alongside this file in the installed
 package. Taiyin's code license does not assign a license to upstream data.

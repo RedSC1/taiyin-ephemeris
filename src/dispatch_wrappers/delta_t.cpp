@@ -5,8 +5,12 @@ namespace taiyin {
 namespace dispatch {
 namespace wrappers {
 
-static double estimated_default_delta_t(const SplitJulianDate& jd_ut, const void*) {
+double estimated_default_delta_t(const SplitJulianDate& jd_ut, const void*) {
     return estimated_delta_t_seconds_from_ut1_jd(jd_ut);
+}
+
+double estimated_de441_delta_t(const SplitJulianDate& jd_ut, const void*) {
+    return estimated_delta_t_de441_seconds_for_decimal_year(decimal_year_from_jd(jd_ut));
 }
 
 static double no_correction(const SplitJulianDate&, int, int, const void*) {
@@ -19,6 +23,7 @@ void register_builtin_delta_t_wrappers() {
             DELTA_T_ESTIMATED_DEFAULT,
             estimated_default_delta_t
         ),
+        register_delta_t_model(DELTA_T_ESTIMATED_DE441, estimated_de441_delta_t),
         register_delta_t_ephemeris_correction(
             DELTA_T_EPHEMERIS_CORRECTION_NONE,
             no_correction

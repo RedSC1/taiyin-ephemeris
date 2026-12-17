@@ -113,6 +113,7 @@ struct SpkCompiledSegment {
     int first_record_index;
 
     double init_et_seconds;
+    SplitJulianDate type20_init_jd;
     double interval_seconds;
     double distance_scale_km;
     double time_scale_seconds;
@@ -135,6 +136,7 @@ struct SpkCompiledSegment {
           record_size_doubles(0),
           first_record_index(0),
           init_et_seconds(0.0),
+          type20_init_jd(),
           interval_seconds(0.0),
           distance_scale_km(0.0),
           time_scale_seconds(0.0),

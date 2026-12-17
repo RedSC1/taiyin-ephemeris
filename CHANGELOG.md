@@ -1,5 +1,32 @@
 # Changelog
 
+## 1.4.0
+
+- [Earth orientation](docs/earth_orientation.md): align the standard sidereal
+  time pairings with SOFA/ERFA, add IAU 2000 precession and IAU 1980 nutation,
+  and keep independent model selection. Correct `finals2000A` celestial-pole
+  offset parsing and add explicit lunar tidal-acceleration presets for
+  historical ΔT.
+- [Eclipses](docs/eclipse_search.md) and [occultations](docs/occultation_search.md):
+  correct light-time and observer geometry, short hybrid classification,
+  contacts at sunrise or sunset, and grazing map boundaries. Add explicit
+  visibility controls and improve rise/set bracketing. Eligible native eclipse
+  calls use nine-point position fits; diagnostics, source tracking, and lunar
+  limb corrections keep the ordinary evaluation path.
+- [Ephemeris readers and data](docs/ephemeris_data_packages.md): fix exact OPM2
+  shard switches and SPK record/cache boundaries, including Type 20 and 21.
+  Cached SPK evaluation reads coefficients in place, uses direct links when
+  available, and skips unrequested derivatives. Update the bundled DE442 OPM2
+  data, including the degree-32 Moon. Full-range DE441 OPM2 v2 remains a
+  separate download.
+- [Sidereal astrology](docs/astrology_sidereal.md): add explicit reference-plane
+  projections and geometric placement options. Correct the far-range DE441
+  lunar apogee fit near its coverage boundary.
+- Add an explicitly loaded [Hamburg/Neely TKC1 catalog](extras/hamburg-neely/README.md)
+  with eight fictional orbits. This optional catalog is not loaded by default.
+- Keep C ABI 11 and existing public result layouts. Python and Dart releases
+  select their native engine version independently.
+
 ## 1.3.0
 
 - License Taiyin's original code and documentation under Apache-2.0 unless

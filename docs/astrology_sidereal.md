@@ -149,6 +149,11 @@ rejected by one shared flag resolver:
   finite `reference_epoch_jd` argument;
 - `TAIYIN_SIDEREAL_REFERENCE_SSY_PLANE` uses the invariable plane and its zero
   direction at the supplied finite reference epoch;
+- `TAIYIN_SIDEREAL_REFERENCE_ECL_DATE` projects an epoch-anchored zodiac zero
+  onto the mean ecliptic of date before measuring the offset. It does not
+  change the output plane. It uses the model's own anchor, so pass no separate
+  reference epoch. Models anchored to stars, and opaque callbacks without an
+  epoch anchor, do not support this option;
 - `TAIYIN_SIDEREAL_REFERENCE_EPOCH_UT1` marks that epoch as UT1 rather than
   TT, and is valid only with `ECL_T0` or `SSY_PLANE`.
 
@@ -170,7 +175,11 @@ with `NONUT`. Consequently,
 longitude in the reported `coordinate_frame_id`; it is not tropical
 ecliptic-of-date longitude.
 
-The C ABI currently keeps the stateless convenience shape: it uses the same
+`calc_ayanamsha_tt()` also accepts `ECL_DATE`, with or without `NONUT`. Use
+the same flag for position, longitude rate, and [sidereal house cusps](astrology_houses.md#sidereal-house-cusps).
+Do not combine it with another reference-plane flag.
+
+The C ABI keeps the stateless convenience shape: it uses the same
 high-word bits with `TAIYIN_C_` prefixes and accepts an optional split-JD
 `reference_epoch_jd` pointer on each sidereal position/coordinate call. Pass a
 null pointer when the selected plane does not use a reference epoch.

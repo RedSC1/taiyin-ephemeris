@@ -64,10 +64,13 @@ bool valid_delta_t_model(
     int32_t delta_t_model_id,
     int32_t ephemeris_family_id
 ) noexcept {
-    return delta_t_model_id == TAIYIN_DELTA_T_ESTIMATED_DEFAULT
+    double unused = 0.0;
+    return (delta_t_model_id == TAIYIN_DELTA_T_ESTIMATED_DEFAULT
+            || delta_t_model_id == TAIYIN_DELTA_T_ESTIMATED_DE441)
         && (ephemeris_family_id == TAIYIN_EPHEMERIS_FAMILY_UNKNOWN
-            || ephemeris_family_id == TAIYIN_EPHEMERIS_FAMILY_DE431
-            || ephemeris_family_id == TAIYIN_EPHEMERIS_FAMILY_DE441);
+            || ephemeris_family_id == TAIYIN_EPHEMERIS_FAMILY_DE440
+            || ephemeris_family_id == TAIYIN_EPHEMERIS_FAMILY_DE442
+            || taiyin::dispatch::ephemeris_family_lunar_tidal_acceleration(ephemeris_family_id, &unused));
 }
 
 bool valid_state(const taiyin_cartesian_state& state) noexcept {
@@ -368,6 +371,35 @@ taiyin_call_result TAIYIN_C_CALL taiyin_context_set_delta_t_model(
             delta_t_model_id, ephemeris_family_id)
         ? taiyin::runtime::native_context_set_delta_t_model(
             &context->value, delta_t_model_id, ephemeris_family_id)
+        : taiyin_c_internal::invalid_argument());
+}
+
+taiyin_call_result TAIYIN_C_CALL taiyin_context_set_lunar_tidal_acceleration(
+    taiyin_context* context,
+    int32_t mode,
+    double arcsec_per_century2
+) {
+    return taiyin_c_internal::pack_call_result(context
+        ? taiyin::runtime::native_context_set_lunar_tidal_acceleration(
+            &context->value, taiyin::LunarTidalAcceleration(
+                static_cast<taiyin::LunarTidalAccelerationMode>(mode), arcsec_per_century2))
+        : taiyin_c_internal::invalid_argument());
+}
+
+taiyin_call_result TAIYIN_C_CALL taiyin_register_lunar_tidal_acceleration(
+    int32_t model_id,
+    double arcsec_per_century2
+) {
+    return taiyin_c_internal::pack_call_result(
+        taiyin::dispatch::register_lunar_tidal_acceleration(model_id, arcsec_per_century2));
+}
+
+taiyin_call_result TAIYIN_C_CALL taiyin_context_set_lunar_tidal_acceleration_model(
+    taiyin_context* context,
+    int32_t model_id
+) {
+    return taiyin_c_internal::pack_call_result(context
+        ? taiyin::runtime::native_context_set_lunar_tidal_acceleration_model(&context->value, model_id)
         : taiyin_c_internal::invalid_argument());
 }
 

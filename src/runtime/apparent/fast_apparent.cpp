@@ -148,10 +148,31 @@ uint32_t fast_apparent_flags(const NativeCalcContext& context, const FastApparen
 
 uint32_t runtime_components_for_fast_apparent_flags(uint32_t flags) noexcept {
     uint32_t components = internal::EPHEMERIS_BLOCK_COMPONENT_POSITION;
-    if ((flags & TAIYIN_APPARENT_VELOCITY) != 0u) {
+    if ((flags & (TAIYIN_APPARENT_VELOCITY | TAIYIN_APPARENT_ACCELERATION)) != 0u) {
         components |= internal::EPHEMERIS_BLOCK_COMPONENT_VELOCITY;
     }
+    if ((flags & TAIYIN_APPARENT_ACCELERATION) != 0u) {
+        components |= internal::EPHEMERIS_BLOCK_COMPONENT_ACCELERATION;
+    }
     return components;
+}
+
+uint32_t fast_apparent_observer_flags(uint32_t flags) noexcept {
+    if ((flags & TAIYIN_APPARENT_ABERRATION) != 0u) {
+        if ((flags & TAIYIN_APPARENT_VELOCITY) != 0u) flags |= TAIYIN_APPARENT_ACCELERATION;
+        flags |= TAIYIN_APPARENT_VELOCITY;
+    }
+    return flags;
+}
+
+bool needs_full_deflection_or_delay(const ApparentOptions& options) noexcept {
+    return (options.flags & TAIYIN_APPARENT_SHAPIRO_DELAY) != 0u
+        || ((options.flags & TAIYIN_APPARENT_DEFLECTION) != 0u
+            && (options.deflector_count != 1 || !options.deflectors
+                || options.deflectors[0].body_id != TAIYIN_BODY_SUN))
+        || ((options.flags & TAIYIN_APPARENT_ABERRATION) != 0u
+            && options.solar_deflector_index >= 0 && options.deflectors
+            && options.deflectors[options.solar_deflector_index].body_id != TAIYIN_BODY_SUN);
 }
 
 Vector3 zero_vector() noexcept {
@@ -353,7 +374,7 @@ bool eval_fast_apparent_target_state_direct(
                 : zero_vector(),
             zero_vector(),
             observer.velocity_au_per_day,
-            zero_vector(),
+            with_velocity ? observer.acceleration_au_per_day2 : zero_vector(),
             TAIYIN_LIGHT_TIME_DAYS_PER_AU,
             deflector_schwarzschild_radius_au[solar_deflector_index],
             false,
@@ -644,6 +665,27 @@ Status body_2_failure_status(
     return TAIYIN_EPHEMERIS_ERROR_EVAL_FAILED;
 }
 
+Status full_apparent_failure_status(
+    const RuntimeCompiledBlockData& observer,
+    const RuntimeCompiledBlockData* targets,
+    size_t target_count,
+    const RuntimeCompiledBlockData* deflectors,
+    size_t deflector_count,
+    EphemerisEvalDiagnostic* diagnostic
+) noexcept {
+    if (observer.evaluated && observer.last_status != TAIYIN_STATUS_OK) {
+        copy_ephemeris_diagnostic(diagnostic, observer.last_diagnostic);
+        return observer.last_status;
+    }
+    for (size_t i = 0; i < target_count; ++i) {
+        if (targets[i].evaluated && targets[i].last_status != TAIYIN_STATUS_OK) {
+            copy_ephemeris_diagnostic(diagnostic, targets[i].last_diagnostic);
+            return targets[i].last_status;
+        }
+    }
+    return body_2_failure_status(deflectors, deflector_count, diagnostic);
+}
+
 bool calc_matrix_for_fast_apparent_epoch(
     const NativeCalcContext& context,
     const ApparentOptions& apparent_options,
@@ -753,15 +795,16 @@ Status eval_body_2_correction_epoch_sample(
     eval_context.epoch_jd_tdb = jd_tdb;
     eval_context.source_tracker = context->source_tracker;
 
+    const int origin_id = runtime_apparent_origin(context->center_id, apparent_options.flags);
     const uint32_t target_components = runtime_components_for_fast_apparent_flags(apparent_options.flags);
     RuntimeCompiledBlockData target_data[2] = {};
     target_data[0].context = eval_context;
     target_data[0].body_id = body_0_id;
-    target_data[0].center_id = context->center_id;
+    target_data[0].center_id = origin_id;
     target_data[0].preferred_components = target_components;
     target_data[1].context = eval_context;
     target_data[1].body_id = body_1_id;
-    target_data[1].center_id = context->center_id;
+    target_data[1].center_id = origin_id;
     target_data[1].preferred_components = target_components;
     internal::CompiledEphemerisBlock target_blocks_storage[2] = {
         make_runtime_compiled_block(&target_data[0]),
@@ -771,12 +814,9 @@ Status eval_body_2_correction_epoch_sample(
     RuntimeCompiledBlockData observer_data = {};
     observer_data.context = eval_context;
     observer_data.body_id = context->observer_id;
-    observer_data.center_id = context->center_id;
-    uint32_t observer_flags = apparent_options.flags;
-    if ((apparent_options.flags & TAIYIN_APPARENT_ABERRATION) != 0u) {
-        observer_flags |= TAIYIN_APPARENT_VELOCITY;
-    }
-    observer_data.preferred_components = runtime_components_for_fast_apparent_flags(observer_flags);
+    observer_data.center_id = origin_id;
+    observer_data.preferred_components = runtime_components_for_fast_apparent_flags(
+        fast_apparent_observer_flags(apparent_options.flags));
     internal::CompiledEphemerisBlock observer_block = make_runtime_compiled_block(&observer_data);
 
     RuntimeCompiledBlockData deflector_data[8] = {};
@@ -794,7 +834,7 @@ Status eval_body_2_correction_epoch_sample(
         } else {
             deflector_data[i].context = eval_context;
             deflector_data[i].body_id = deflector_ids[i];
-            deflector_data[i].center_id = context->center_id;
+            deflector_data[i].center_id = origin_id;
             deflector_data[i].preferred_components = target_components;
             deflector_blocks_storage[i] = make_runtime_compiled_block(&deflector_data[i]);
             deflector_blocks[i] = &deflector_blocks_storage[i];
@@ -877,7 +917,8 @@ Status eval_body_2_correction_epoch_sample(
                 nullptr,
                 nullptr,
                 nullptr)) {
-            return body_2_failure_status(target_data, 2, diagnostic);
+            return full_apparent_failure_status(
+                observer_data, target_data, 2, deflector_data, apparent_options.deflector_count, diagnostic);
         }
         fill_correction_body_sample(
             geometric_pos,
@@ -937,23 +978,21 @@ Status eval_body_correction_epoch_sample(
     eval_context.epoch_jd_tdb = jd_tdb;
     eval_context.source_tracker = context->source_tracker;
 
+    const int origin_id = runtime_apparent_origin(context->center_id, apparent_options.flags);
     const uint32_t target_components = runtime_components_for_fast_apparent_flags(apparent_options.flags);
     RuntimeCompiledBlockData target_data = {};
     target_data.context = eval_context;
     target_data.body_id = body_id;
-    target_data.center_id = context->center_id;
+    target_data.center_id = origin_id;
     target_data.preferred_components = target_components;
     internal::CompiledEphemerisBlock target_block = make_runtime_compiled_block(&target_data);
 
     RuntimeCompiledBlockData observer_data = {};
     observer_data.context = eval_context;
     observer_data.body_id = context->observer_id;
-    observer_data.center_id = context->center_id;
-    uint32_t observer_flags = apparent_options.flags;
-    if ((apparent_options.flags & TAIYIN_APPARENT_ABERRATION) != 0u) {
-        observer_flags |= TAIYIN_APPARENT_VELOCITY;
-    }
-    observer_data.preferred_components = runtime_components_for_fast_apparent_flags(observer_flags);
+    observer_data.center_id = origin_id;
+    observer_data.preferred_components = runtime_components_for_fast_apparent_flags(
+        fast_apparent_observer_flags(apparent_options.flags));
     internal::CompiledEphemerisBlock observer_block = make_runtime_compiled_block(&observer_data);
 
     RuntimeCompiledBlockData deflector_data[8] = {};
@@ -969,7 +1008,7 @@ Status eval_body_correction_epoch_sample(
         } else {
             deflector_data[i].context = eval_context;
             deflector_data[i].body_id = deflector_ids[i];
-            deflector_data[i].center_id = context->center_id;
+            deflector_data[i].center_id = origin_id;
             deflector_data[i].preferred_components = target_components;
             deflector_blocks_storage[i] = make_runtime_compiled_block(&deflector_data[i]);
             deflector_blocks[i] = &deflector_blocks_storage[i];
@@ -1051,13 +1090,8 @@ Status eval_body_correction_epoch_sample(
             nullptr,
             nullptr,
             nullptr)) {
-        const Status status = target_data.evaluated && target_data.last_status != TAIYIN_STATUS_OK
-            ? target_data.last_status
-            : TAIYIN_EPHEMERIS_ERROR_EVAL_FAILED;
-        if (target_data.evaluated && target_data.last_status != TAIYIN_STATUS_OK) {
-            copy_ephemeris_diagnostic(diagnostic, target_data.last_diagnostic);
-        }
-        return status;
+        return full_apparent_failure_status(
+            observer_data, &target_data, 1, deflector_data, apparent_options.deflector_count, diagnostic);
     }
     fill_correction_body_sample(
         geometric_pos,
@@ -1362,8 +1396,17 @@ Status eval_fast_apparent_body_2_tdb(
         apparent_options.solar_deflector_index = -1;
     }
 
-    if ((apparent_options.flags & TAIYIN_APPARENT_TOPOCENTRIC) != 0u) {
+    if ((apparent_options.flags & TAIYIN_APPARENT_TOPOCENTRIC) != 0u
+        || (options.observer_offset && options.correction_sample)) {
         return TAIYIN_ERROR_UNSUPPORTED;
+    }
+    if (options.observer_offset) {
+        if (!finite_vector(options.observer_offset->position_au)
+            || !finite_vector(options.observer_offset->velocity_au_per_day)
+            || !finite_vector(options.observer_offset->acceleration_au_per_day2)) {
+            return TAIYIN_ERROR_INVALID_ARGUMENT;
+        }
+        apparent_options.flags |= TAIYIN_APPARENT_TOPOCENTRIC;
     }
     if (apparent_options.deflector_count > 8) {
         return TAIYIN_ERROR_UNSUPPORTED;
@@ -1383,15 +1426,16 @@ Status eval_fast_apparent_body_2_tdb(
     eval_context.epoch_jd_tdb = jd_tdb;
     eval_context.source_tracker = context->source_tracker;
 
+    const int origin_id = runtime_apparent_origin(context->center_id, apparent_options.flags);
     const uint32_t target_components = runtime_components_for_fast_apparent_flags(apparent_options.flags);
     RuntimeCompiledBlockData target_data[2] = {};
     target_data[0].context = eval_context;
     target_data[0].body_id = body_0_id;
-    target_data[0].center_id = context->center_id;
+    target_data[0].center_id = origin_id;
     target_data[0].preferred_components = target_components;
     target_data[1].context = eval_context;
     target_data[1].body_id = body_1_id;
-    target_data[1].center_id = context->center_id;
+    target_data[1].center_id = origin_id;
     target_data[1].preferred_components = target_components;
     internal::CompiledEphemerisBlock target_blocks_storage[2] = {
         make_runtime_compiled_block(&target_data[0]),
@@ -1405,8 +1449,9 @@ Status eval_fast_apparent_body_2_tdb(
     RuntimeCompiledBlockData observer_data = {};
     observer_data.context = eval_context;
     observer_data.body_id = context->observer_id;
-    observer_data.center_id = context->center_id;
-    observer_data.preferred_components = runtime_components_for_fast_apparent_flags(apparent_options.flags);
+    observer_data.center_id = origin_id;
+    observer_data.preferred_components = runtime_components_for_fast_apparent_flags(
+        fast_apparent_observer_flags(apparent_options.flags));
     internal::CompiledEphemerisBlock observer_block = make_runtime_compiled_block(&observer_data);
 
     RuntimeCompiledBlockData deflector_data[8] = {};
@@ -1424,7 +1469,7 @@ Status eval_fast_apparent_body_2_tdb(
         } else {
             deflector_data[i].context = eval_context;
             deflector_data[i].body_id = deflector_ids[i];
-            deflector_data[i].center_id = context->center_id;
+            deflector_data[i].center_id = origin_id;
             deflector_data[i].preferred_components = runtime_components_for_fast_apparent_flags(apparent_options.flags);
             deflector_blocks_storage[i] = make_runtime_compiled_block(&deflector_data[i]);
             deflector_blocks[i] = &deflector_blocks_storage[i];
@@ -1481,12 +1526,10 @@ Status eval_fast_apparent_body_2_tdb(
         }
     }
 
-    if (use_correction_sample
-        || (apparent_options.flags & TAIYIN_APPARENT_SHAPIRO_DELAY) == 0u) {
-        uint32_t observer_eval_flags = apparent_options.flags;
-        if ((apparent_options.flags & TAIYIN_APPARENT_ABERRATION) != 0u) {
-            observer_eval_flags |= TAIYIN_APPARENT_VELOCITY;
-        }
+    if (use_correction_sample || !needs_full_deflection_or_delay(apparent_options)) {
+        // Interpolated corrections already contain the aberration derivative.
+        const uint32_t observer_eval_flags = use_correction_sample
+            ? apparent_options.flags : fast_apparent_observer_flags(apparent_options.flags);
 
         CartesianState observer;
         if (!eval_block_state_for_fast_apparent(jd_tdb, &observer_block, observer_eval_flags, &observer)) {
@@ -1499,6 +1542,13 @@ Status eval_fast_apparent_body_2_tdb(
                 set_fast_apparent_diagnostic(diagnostic, status, 0, context->observer_id, jd_tdb);
             }
             return status;
+        }
+        if (options.observer_offset) {
+            observer.position_au = vector3_add(observer.position_au, options.observer_offset->position_au);
+            observer.velocity_au_per_day = vector3_add(
+                observer.velocity_au_per_day, options.observer_offset->velocity_au_per_day);
+            observer.acceleration_au_per_day2 = vector3_add(
+                observer.acceleration_au_per_day2, options.observer_offset->acceleration_au_per_day2);
         }
         const internal::CompiledEphemerisBlock* solar_block = nullptr;
         if (body_0_id == TAIYIN_BODY_SUN) {
@@ -1623,6 +1673,11 @@ Status eval_fast_apparent_body_2_tdb(
     double observer_offset_pos[3] = {0.0, 0.0, 0.0};
     double observer_offset_vel[3] = {0.0, 0.0, 0.0};
     double observer_offset_acc[3] = {0.0, 0.0, 0.0};
+    if (options.observer_offset) {
+        runtime_vector_to_array3(options.observer_offset->position_au, observer_offset_pos);
+        runtime_vector_to_array3(options.observer_offset->velocity_au_per_day, observer_offset_vel);
+        runtime_vector_to_array3(options.observer_offset->acceleration_au_per_day2, observer_offset_acc);
+    }
 
     double geometric_pos[6] = {};
     double geometric_vel[6] = {};
@@ -1646,7 +1701,7 @@ Status eval_fast_apparent_body_2_tdb(
 
     const bool ok = calc_apparent_batch_with_matrix(
         jd_tdb,
-        2,
+        body_0_id == body_1_id ? 1u : 2u,
         target_ids,
         target_blocks,
         context->observer_id,
@@ -1700,14 +1755,9 @@ Status eval_fast_apparent_body_2_tdb(
         light_time_iterations);
 
     if (!ok) {
-        Status status = TAIYIN_EPHEMERIS_ERROR_EVAL_FAILED;
-        if (target_data[0].evaluated && target_data[0].last_status != TAIYIN_STATUS_OK) {
-            status = target_data[0].last_status;
-            copy_ephemeris_diagnostic(diagnostic, target_data[0].last_diagnostic);
-        } else if (target_data[1].evaluated && target_data[1].last_status != TAIYIN_STATUS_OK) {
-            status = target_data[1].last_status;
-            copy_ephemeris_diagnostic(diagnostic, target_data[1].last_diagnostic);
-        } else {
+        const Status status = full_apparent_failure_status(
+            observer_data, target_data, 2, deflector_data, apparent_options.deflector_count, diagnostic);
+        if (status == TAIYIN_EPHEMERIS_ERROR_EVAL_FAILED) {
             set_fast_apparent_diagnostic(diagnostic, status, 0, context->observer_id, jd_tdb);
         }
         return status;
@@ -1719,6 +1769,7 @@ Status eval_fast_apparent_body_2_tdb(
         out->body_0.velocity_au_per_day = {apparent_vel[0], apparent_vel[1], apparent_vel[2]};
         out->body_1.velocity_au_per_day = {apparent_vel[3], apparent_vel[4], apparent_vel[5]};
     }
+    if (body_0_id == body_1_id) out->body_1 = out->body_0;
     set_fast_apparent_diagnostic(diagnostic, TAIYIN_STATUS_OK, 0, context->observer_id, jd_tdb);
     return TAIYIN_STATUS_OK;
 }
@@ -1732,7 +1783,7 @@ Status eval_fast_apparent_body_tdb(
     CartesianState* out,
     EphemerisEvalDiagnostic* diagnostic
 ) noexcept {
-    if (!context || !out || !split_julian_date_is_finite(jd_tdb)
+    if (!context || !out || options.observer_offset || !split_julian_date_is_finite(jd_tdb)
         || !split_julian_date_is_finite(jd_tt)) {
         return TAIYIN_ERROR_INVALID_ARGUMENT;
     }
@@ -1762,6 +1813,13 @@ Status eval_fast_apparent_body_tdb(
             apparent_options.solar_deflector_index)) {
         return TAIYIN_ERROR_UNSUPPORTED;
     }
+    if (!options.correction_sample && needs_full_deflection_or_delay(apparent_options)) {
+        FastApparentBody2State pair;
+        const Status status = eval_fast_apparent_body_2_tdb(
+            context, jd_tdb, jd_tt, body_id, body_id, options, &pair, diagnostic);
+        if (status == TAIYIN_STATUS_OK) *out = pair.body_0;
+        return status;
+    }
 
     RuntimeStateEvalContext eval_context;
     eval_context.service = nullptr;
@@ -1772,18 +1830,19 @@ Status eval_fast_apparent_body_tdb(
     eval_context.epoch_jd_tdb = jd_tdb;
     eval_context.source_tracker = context->source_tracker;
 
+    const int origin_id = runtime_apparent_origin(context->center_id, apparent_options.flags);
     const uint32_t target_components = runtime_components_for_fast_apparent_flags(apparent_options.flags);
     RuntimeCompiledBlockData target_data = {};
     target_data.context = eval_context;
     target_data.body_id = body_id;
-    target_data.center_id = context->center_id;
+    target_data.center_id = origin_id;
     target_data.preferred_components = target_components;
     internal::CompiledEphemerisBlock target_block = make_runtime_compiled_block(&target_data);
 
     RuntimeCompiledBlockData observer_data = {};
     observer_data.context = eval_context;
     observer_data.body_id = context->observer_id;
-    observer_data.center_id = context->center_id;
+    observer_data.center_id = origin_id;
     observer_data.preferred_components = runtime_components_for_fast_apparent_flags(apparent_options.flags);
     internal::CompiledEphemerisBlock observer_block = make_runtime_compiled_block(&observer_data);
 
@@ -1800,7 +1859,7 @@ Status eval_fast_apparent_body_tdb(
         } else {
             deflector_data[i].context = eval_context;
             deflector_data[i].body_id = deflector_ids[i];
-            deflector_data[i].center_id = context->center_id;
+            deflector_data[i].center_id = origin_id;
             deflector_data[i].preferred_components = runtime_components_for_fast_apparent_flags(apparent_options.flags);
             deflector_blocks_storage[i] = make_runtime_compiled_block(&deflector_data[i]);
             deflector_blocks[i] = &deflector_blocks_storage[i];
@@ -1853,10 +1912,8 @@ Status eval_fast_apparent_body_tdb(
         }
     }
 
-    uint32_t observer_eval_flags = apparent_options.flags;
-    if ((apparent_options.flags & TAIYIN_APPARENT_ABERRATION) != 0u) {
-        observer_eval_flags |= TAIYIN_APPARENT_VELOCITY;
-    }
+    const uint32_t observer_eval_flags = use_correction_sample
+        ? apparent_options.flags : fast_apparent_observer_flags(apparent_options.flags);
     CartesianState observer;
     if (!eval_block_state_for_fast_apparent(jd_tdb, &observer_block, observer_eval_flags, &observer)) {
         const Status status = observer_data.evaluated && observer_data.last_status != TAIYIN_STATUS_OK

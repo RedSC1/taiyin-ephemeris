@@ -84,8 +84,7 @@ Status eval_orbital_reference_matrices(
     }
     SplitJulianDate jd_tt = jd;
     if (use_ut) {
-        const double delta_t = dispatch::eval_delta_t_with_ephemeris_correction(
-            context.delta_t_model_id, context.ephemeris_family_id, jd, 0, 0);
+        const double delta_t = native_context_delta_t_seconds(context, jd);
         if (!ut1_to_tt_split_jd(jd, delta_t, &jd_tt)) return TAIYIN_ERROR_UNSUPPORTED;
     }
 
@@ -623,27 +622,45 @@ Status refine_bracketed_root(
         return TAIYIN_EVENT_ERROR_NOT_FOUND;
     }
 
+    bool bisect_next = false;
     for (int iteration = 0; iteration < kMaxRefineIterations; ++iteration) {
-        const SplitJulianDate midpoint = lo + 0.5 * (hi - lo);
+        const double width = hi - lo;
+        const SplitJulianDate midpoint = lo + 0.5 * width;
         SplitJulianDate candidate = midpoint;
-        const bool use_lower_reference = std::fabs(lo_value) < std::fabs(hi_value);
-        const OrbitalSample& reference = use_lower_reference ? lo_sample : hi_sample;
-        const SplitJulianDate reference_jd = use_lower_reference ? lo : hi;
-        const double reference_value = use_lower_reference ? lo_value : hi_value;
-        const double derivative_value = derivative(reference);
-        if (std::isfinite(derivative_value) && std::fabs(derivative_value) > kSmall) {
-            const SplitJulianDate newton = reference_jd - reference_value / derivative_value;
-            if (split_julian_date_is_finite(newton) && newton > lo && newton < hi) {
-                candidate = newton;
+        if (!bisect_next) {
+            const bool use_lower_reference = std::fabs(lo_value) < std::fabs(hi_value);
+            const OrbitalSample& reference = use_lower_reference ? lo_sample : hi_sample;
+            const SplitJulianDate reference_jd = use_lower_reference ? lo : hi;
+            const double reference_value = use_lower_reference ? lo_value : hi_value;
+            const double derivative_value = derivative(reference);
+            if (std::isfinite(derivative_value) && std::fabs(derivative_value) > kSmall) {
+                const SplitJulianDate newton = reference_jd - reference_value / derivative_value;
+                if (split_julian_date_is_finite(newton) && newton > lo && newton < hi) {
+                    candidate = newton;
+                }
             }
-        }
-        if (candidate == midpoint && std::fabs(hi_value - lo_value) > kSmall) {
-            const SplitJulianDate secant = lo - lo_value * (hi - lo) / (hi_value - lo_value);
-            if (split_julian_date_is_finite(secant) && secant > lo && secant < hi) {
-                candidate = secant;
+            if (candidate == midpoint && std::fabs(hi_value - lo_value) > kSmall) {
+                const SplitJulianDate secant = lo - lo_value * width / (hi_value - lo_value);
+                if (split_julian_date_is_finite(secant) && secant > lo && secant < hi) {
+                    candidate = secant;
+                }
             }
         }
 
+        // An interpolated step can advance the same endpoint by a single ULP
+        // indefinitely. Probe half a tolerance inside the bracket: an opposite
+        // sign proves convergence, a same-side step is followed by bisection.
+        const double probe_step = 0.5 * kTimeToleranceDays;
+        bool probed = false;
+        if (width > kTimeToleranceDays && candidate != midpoint) {
+            if (candidate - lo < probe_step) {
+                candidate = lo + probe_step;
+                probed = true;
+            } else if (hi - candidate < probe_step) {
+                candidate = hi - probe_step;
+                probed = true;
+            }
+        }
         OrbitalSample candidate_sample;
         const Status status = eval_relative_orbital_state(
             context, body_id, model, candidate, use_ut, flags, reference_frame_id,
@@ -651,8 +668,12 @@ Status refine_bracketed_root(
         ++(*in_out_evaluations);
         if (status != TAIYIN_STATUS_OK) return status;
         const double candidate_value = value(candidate_sample);
-        if (!std::isfinite(candidate_value)) return TAIYIN_EPHEMERIS_ERROR_EVAL_FAILED;
-        if (candidate_value == 0.0 || (hi - lo) <= kTimeToleranceDays) {
+        if (!std::isfinite(candidate_value)) {
+            set_diagnostic(diagnostic, TAIYIN_EPHEMERIS_ERROR_EVAL_FAILED,
+                           body_id, model.center_id, candidate);
+            return TAIYIN_EPHEMERIS_ERROR_EVAL_FAILED;
+        }
+        if (candidate_value == 0.0 || width <= kTimeToleranceDays) {
             *out_jd = candidate;
             *out_sample = candidate_sample;
             *out_iterations = iteration + 1;
@@ -668,18 +689,19 @@ Status refine_bracketed_root(
             lo_sample = candidate_sample;
             lo_value = candidate_value;
         }
+        if ((probed || iteration + 1 == kMaxRefineIterations) && hi - lo <= kTimeToleranceDays) {
+            const bool use_lo = std::fabs(lo_value) < std::fabs(hi_value);
+            *out_jd = use_lo ? lo : hi;
+            *out_sample = use_lo ? lo_sample : hi_sample;
+            *out_iterations = iteration + 1;
+            return TAIYIN_STATUS_OK;
+        }
+        bisect_next = probed;
     }
 
-    const SplitJulianDate jd = lo + 0.5 * (hi - lo);
-    OrbitalSample sample;
-    const Status status = eval_relative_orbital_state(
-        context, body_id, model, jd, use_ut, flags, reference_frame_id, &sample, diagnostic);
-    ++(*in_out_evaluations);
-    if (status != TAIYIN_STATUS_OK) return status;
-    *out_jd = jd;
-    *out_sample = sample;
-    *out_iterations = kMaxRefineIterations;
-    return TAIYIN_STATUS_OK;
+    set_diagnostic(diagnostic, TAIYIN_EPHEMERIS_ERROR_EVAL_FAILED,
+                   body_id, model.center_id, lo + 0.5 * (hi - lo));
+    return TAIYIN_EPHEMERIS_ERROR_EVAL_FAILED;
 }
 
 template <typename ValueFn, typename SignMatchFn, typename DerivativeFn>

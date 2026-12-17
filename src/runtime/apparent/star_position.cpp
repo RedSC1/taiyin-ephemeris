@@ -338,18 +338,14 @@ Status resolve_ut_to_tdb_tt(
         && cache.ut1_dispatch_generation == dispatch_generation
         && cache.jd_ut1 == jd_ut
         && cache.delta_t_model_id == context.delta_t_model_id
-        && cache.ephemeris_family_id == context.ephemeris_family_id
+        && cache.ephemeris_family_id == native_context_delta_t_family_id(context)
+        && cache.lunar_tidal_acceleration == context.lunar_tidal_acceleration
         && cache.tdb_model_id == context.model_context.tdb_model_id) {
         *out_jd_tdb = cache.ut1_jd_tdb;
         *out_jd_tt = cache.ut1_jd_tt;
         return TAIYIN_STATUS_OK;
     }
-    const double delta_t_seconds = dispatch::eval_delta_t_with_ephemeris_correction(
-        context.delta_t_model_id,
-        context.ephemeris_family_id,
-        jd_ut,
-        0,
-        0);
+    const double delta_t_seconds = native_context_delta_t_seconds(context, jd_ut);
     SplitJulianDate jd_tt;
     if (!ut1_to_tt_split_jd(jd_ut, delta_t_seconds, &jd_tt)) {
         return TAIYIN_ERROR_UNSUPPORTED;
@@ -363,7 +359,8 @@ Status resolve_ut_to_tdb_tt(
     cache.ut1_dispatch_generation = dispatch_generation;
     cache.jd_ut1 = jd_ut;
     cache.delta_t_model_id = context.delta_t_model_id;
-    cache.ephemeris_family_id = context.ephemeris_family_id;
+    cache.ephemeris_family_id = native_context_delta_t_family_id(context);
+    cache.lunar_tidal_acceleration = context.lunar_tidal_acceleration;
     cache.tdb_model_id = context.model_context.tdb_model_id;
     cache.delta_t_seconds = delta_t_seconds;
     cache.ut1_jd_tt = jd_tt;

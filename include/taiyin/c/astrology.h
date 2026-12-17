@@ -25,6 +25,7 @@ enum taiyin_ayanamsha_id {
 #define TAIYIN_C_SIDEREAL_REFERENCE_EPOCH_UT1 (UINT64_C(1) << 35)
 #define TAIYIN_C_SIDEREAL_RAW_REFERENCE_OFFSET (UINT64_C(1) << 36)
 #define TAIYIN_C_SIDEREAL_USE_REFERENCE_PRECESSION (UINT64_C(1) << 37)
+#define TAIYIN_C_SIDEREAL_REFERENCE_ECL_DATE (UINT64_C(1) << 38)
 
 enum taiyin_sidereal_coordinate_frame {
     TAIYIN_C_SIDEREAL_FRAME_MEAN_ECLIPTIC_OF_DATE = 0,
@@ -276,6 +277,26 @@ TAIYIN_C_ASTROLOGY_API taiyin_call_result TAIYIN_C_CALL taiyin_calc_sidereal_hou
     int32_t house_system_id,
     int32_t ayanamsha_id,
     uint64_t sidereal_flags,
+    taiyin_house_result* out
+);
+/* Explicit reference-plane variant, without house system fallback. Pass reference_epoch_jd for ECL_T0 or
+ * SSY_PLANE, otherwise pass NULL. Fixed planes report the auxiliary ARMC. */
+TAIYIN_C_ASTROLOGY_API taiyin_call_result TAIYIN_C_CALL taiyin_calc_sidereal_houses_ut_ex(
+    const taiyin_context* context,
+    const taiyin_split_julian_date* jd_ut,
+    int32_t house_system_id,
+    int32_t ayanamsha_id,
+    uint64_t sidereal_flags,
+    const taiyin_split_julian_date* reference_epoch_jd,
+    taiyin_house_result* out
+);
+TAIYIN_C_ASTROLOGY_API taiyin_call_result TAIYIN_C_CALL taiyin_calc_sidereal_houses_tt_ex(
+    const taiyin_context* context,
+    const taiyin_split_julian_date* jd_tt,
+    int32_t house_system_id,
+    int32_t ayanamsha_id,
+    uint64_t sidereal_flags,
+    const taiyin_split_julian_date* reference_epoch_jd,
     taiyin_house_result* out
 );
 TAIYIN_C_ASTROLOGY_API taiyin_call_result TAIYIN_C_CALL

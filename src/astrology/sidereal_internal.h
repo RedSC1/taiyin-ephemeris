@@ -2,6 +2,7 @@
 #define TAIYIN_ASTROLOGY_SIDEREAL_INTERNAL_H
 
 #include "taiyin/astrology/sidereal.h"
+#include "taiyin/coordinates.h"
 
 #include <memory>
 
@@ -40,7 +41,19 @@ Status calc_longitude_nutation_tt(
     const runtime::NativeCalcContext* native_context,
     SplitJulianDate jd_tt,
     uint64_t native_position_flags,
-    double* out_dpsi_rad
+    double* out_dpsi_rad,
+    int ayanamsha_id,
+    uint64_t sidereal_flags
+) noexcept;
+
+// ICRF to the fully shifted fixed zodiac. The caller supplies the effective
+// precession context, as for the ordinary sidereal position pipeline.
+Status calc_fixed_sidereal_frame(
+    const runtime::NativeCalcContext& effective,
+    int ayanamsha_id,
+    uint64_t sidereal_flags,
+    SplitJulianDate reference_epoch_jd,
+    Matrix3x3* out
 ) noexcept;
 
 }  // namespace internal

@@ -79,27 +79,60 @@ int main() {
     {
         const std::string sample_text = sample_finals2000a_text();
         const size_t max_count = 100;
-        EarthOrientationSample parsed[100];
+        EarthOrientationSample parsed[100] = {};
         size_t count = 0;
         expect_true(
             parse_finals2000a_table(sample_text.c_str(), static_cast<int>(sample_text.size()), parsed, max_count, &count),
             "parse small sample succeeds",
             &failures);
-        assert(count == 2);
+        expect_true(count == 2, "exactly two valid data rows", &failures);
 
+        const double mas_to_rad = taiyin::TAIYIN_ARCSEC_TO_RAD / 1000.0;
         expect_near(parsed[0].jd_utc, 2441684.5, 0.0, "sample 0 jd_utc", &failures);
         expect_near(parsed[0].dut1_seconds, 0.8084178, 0.0, "sample 0 dut1", &failures);
         expect_near(parsed[0].xp_rad, 0.120733 * taiyin::TAIYIN_ARCSEC_TO_RAD, 1e-20, "sample 0 xp", &failures);
         expect_near(parsed[0].yp_rad, 0.136966 * taiyin::TAIYIN_ARCSEC_TO_RAD, 1e-20, "sample 0 yp", &failures);
         expect_near(parsed[0].lod_seconds, 0.0, 0.0, "sample 0 lod", &failures);
-        expect_near(parsed[0].dx_rad, 0.143 * taiyin::TAIYIN_ARCSEC_TO_RAD / 1000.0, 1e-20, "sample 0 dx", &failures);
-        expect_near(parsed[0].dy_rad, 0.137 * taiyin::TAIYIN_ARCSEC_TO_RAD / 1000.0, 1e-20, "sample 0 dy", &failures);
+        // USNO columns 166–185 contain B dX/dY (mas). The distinct values
+        // 0.143000/0.137000 before them are B polar motion, in arcseconds.
+        expect_near(parsed[0].dx_rad, -18.637 * mas_to_rad, 1e-20, "sample 0 Bulletin B dX", &failures);
+        expect_near(parsed[0].dy_rad, -3.667 * mas_to_rad, 1e-20, "sample 0 Bulletin B dY", &failures);
 
         expect_near(parsed[1].jd_utc, 2441685.5, 0.0, "sample 1 jd_utc", &failures);
         expect_near(parsed[1].dut1_seconds, 0.8056163, 0.0, "sample 1 dut1", &failures);
         expect_near(parsed[1].lod_seconds, 3.5563e-3, 1e-15, "sample 1 lod", &failures);
-        expect_near(parsed[1].dx_rad, 0.141 * taiyin::TAIYIN_ARCSEC_TO_RAD / 1000.0, 1e-20, "sample 1 dx", &failures);
-        expect_near(parsed[1].dy_rad, 0.134 * taiyin::TAIYIN_ARCSEC_TO_RAD / 1000.0, 1e-20, "sample 1 dy", &failures);
+        expect_near(parsed[1].dx_rad, -18.636 * mas_to_rad, 1e-20, "sample 1 Bulletin B dX", &failures);
+        expect_near(parsed[1].dy_rad, -3.571 * mas_to_rad, 1e-20, "sample 1 Bulletin B dY", &failures);
+
+        const EarthOrientationTable table = {parsed, 2};
+        EarthOrientationSample midpoint = {};
+        expect_true(interpolate_earth_orientation(&table, 2441685.0, &midpoint),
+            "interpolate published dX/dY pair", &failures);
+        expect_near(midpoint.dx_rad, -18.6365 * mas_to_rad, 1e-20, "middle dX", &failures);
+        expect_near(midpoint.dy_rad, -3.619 * mas_to_rad, 1e-20, "middle dY", &failures);
+    }
+
+    // Short Bulletin A records and partially populated pairs are common.
+    {
+        const std::string first = sample_finals2000a_text().substr(0, 185);
+        const double mas_to_rad = taiyin::TAIYIN_ARCSEC_TO_RAD / 1000.0;
+        auto check_pair = [&](const std::string& line, double dx_mas, double dy_mas, const char* label) {
+            EarthOrientationSample value = {};
+            size_t count = 0;
+            expect_true(parse_finals2000a_table(line.c_str(), static_cast<int>(line.size()), &value, 1, &count)
+                && count == 1, label, &failures);
+            expect_near(value.dx_rad, dx_mas * mas_to_rad, 1e-20, label, &failures);
+            expect_near(value.dy_rad, dy_mas * mas_to_rad, 1e-20, label, &failures);
+        };
+        check_pair(first.substr(0, 125), -0.766, -0.720, "short Bulletin A dX/dY");
+        std::string incomplete = first;
+        incomplete.replace(175, 10, 10, ' ');
+        check_pair(incomplete, -0.766, -0.720, "partial B uses complete A, no mixed pair");
+        incomplete.replace(116, 9, 9, ' ');
+        check_pair(incomplete, 0.0, 0.0, "neither pair complete leaves correction disabled");
+        std::string zeros = first;
+        zeros.replace(165, 20, "     0.000     0.000");
+        check_pair(zeros, 0.0, 0.0, "valid zero B pair overrides A");
     }
 
     // Test 2: Interpolation at midpoint
@@ -260,6 +293,9 @@ int main() {
         expect_near(table.samples[0].dut1_seconds, 0.8084178, 0.0, "builtin first dut1", &failures);
         expect_near(table.samples[0].xp_rad, 0.120733 * taiyin::TAIYIN_ARCSEC_TO_RAD, 1e-20, "builtin first xp", &failures);
         expect_near(table.samples[0].yp_rad, 0.136966 * taiyin::TAIYIN_ARCSEC_TO_RAD, 1e-20, "builtin first yp", &failures);
+        const double mas_to_rad = taiyin::TAIYIN_ARCSEC_TO_RAD / 1000.0;
+        expect_near(table.samples[0].dx_rad, -18.637 * mas_to_rad, 1e-20, "builtin first Bulletin B dX", &failures);
+        expect_near(table.samples[0].dy_rad, -3.667 * mas_to_rad, 1e-20, "builtin first Bulletin B dY", &failures);
 
         destroy_earth_orientation_table(&table);
     }

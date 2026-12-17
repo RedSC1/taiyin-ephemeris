@@ -28,13 +28,16 @@ struct FastApparentOptions {
     bool include_output_frame_velocity;
     bool true_position;
     const FastApparentCorrectionEpochSample* correction_sample;
+    // Per-epoch station offset, only for a direct two-body evaluation.
+    const CartesianState* observer_offset;
 
     FastApparentOptions() noexcept
         : frame(FAST_APPARENT_TRUE_EQUATOR_OF_DATE),
           with_velocity(false),
           include_output_frame_velocity(true),
           true_position(false),
-          correction_sample(nullptr) {}
+          correction_sample(nullptr),
+          observer_offset(nullptr) {}
 };
 
 struct FastApparentBody2State {

@@ -47,12 +47,7 @@ bool resolve_ut_from_tt(
     if (!out_jd_ut || !split_julian_date_is_finite(jd_tt)) return false;
     SplitJulianDate jd_ut = jd_tt;
     for (int i = 0; i < 8; ++i) {
-        const double delta_t = dispatch::eval_delta_t_with_ephemeris_correction(
-            context.delta_t_model_id,
-            context.ephemeris_family_id,
-            jd_ut,
-            nullptr,
-            nullptr);
+        const double delta_t = native_context_delta_t_seconds(context, jd_ut);
         if (!std::isfinite(delta_t)) return false;
         const SplitJulianDate next = jd_tt - delta_t / SECONDS_PER_DAY;
         if (!split_julian_date_is_finite(next)) return false;
@@ -149,12 +144,7 @@ Status calc_equation_of_time_ut(
     if (!context || !out || !split_julian_date_is_finite(jd_ut)) {
         return fail_solar_time(diagnostic, TAIYIN_ERROR_INVALID_ARGUMENT);
     }
-    const double delta_t = dispatch::eval_delta_t_with_ephemeris_correction(
-        context->delta_t_model_id,
-        context->ephemeris_family_id,
-        jd_ut,
-        nullptr,
-        nullptr);
+    const double delta_t = native_context_delta_t_seconds(*context, jd_ut);
     if (!std::isfinite(delta_t)) {
         return fail_solar_time(diagnostic, TAIYIN_ERROR_UNSUPPORTED);
     }

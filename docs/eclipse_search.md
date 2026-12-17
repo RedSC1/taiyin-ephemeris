@@ -352,14 +352,14 @@ Sun/Moon geometry, and observer visibility model for a geographic longitude,
 latitude, and height. The final contact and greatest-eclipse refinements do not
 call the archived compatibility implementation.
 
-The local solar solver clears any precomputed topocentric offset before forming
-the apparent Sun/Moon pair. It solves light time in solar-system barycentric
-coordinates with Earth at reception, then applies the configured annual
-aberration once using Earth's barycentric velocity. The geographic site offset
-is subtracted once for the local geometry. The default corrections are not
-reapplied to the resulting topocentric vectors.
+The local solar solver clears any precomputed topocentric offset. The fast
+probe and Besselian seeds use geocentric geometry. Final circumstances,
+greatest eclipse, and contact refinements instead use the site's barycentric
+position at reception for light time. Apparent directions get one aberration
+correction using the site's full barycentric velocity, including Earth's
+rotation; no separate diurnal correction is added afterward.
 
-Local search scans global solar-eclipse candidates first, then uses an observer-local probe table to decide whether the observer may see the eclipse. Contact times use a Besselian local scalar as a seed and are refined with topocentric apparent geometry. This covers cases where greatest eclipse is below the horizon, but a partial eclipse is still visible at sunrise or sunset.
+Local search scans global solar-eclipse candidates first, then uses an observer-local probe table to decide whether the observer may see the eclipse. A fixed-event solve starts from a Besselian local seed. Both can reuse a station fit for greatest eclipse and the initial contact brackets; when that fit is unavailable, contact seeds come from the ordinary Besselian scalar. All final contacts use topocentric apparent geometry. This covers cases where greatest eclipse is below the horizon, but a partial eclipse is still visible at sunrise or sunset.
 
 Local results include:
 
@@ -517,6 +517,14 @@ By default, eclipse calculation uses the built-in apparent-position route. Light
 
 `TAIYIN_ECLIPSE_TRUEPOS` is not a "more accurate" switch; it changes the model convention. When set, eclipse geometry uses geometric true positions and disables apparent corrections such as light-time, aberration, deflection, and Shapiro delay. It is useful for model experiments, debugging, and regression tests. Public almanac comparisons should usually use the default apparent-position route.
 
+The native solver automatically uses a nine-point position fit for eligible
+circular-limb global solar searches and global lunar calculations that request
+contacts. Local solar searches and fixed-event solves can reuse one station-specific fit for the
+maximum and the initial C1–C4 brackets; the final local contacts are refined
+against the ephemeris. This does not change rise/set visibility or local lunar
+eclipses. Requests that collect diagnostics or track the ephemeris source keep
+the ordinary per-evaluation path, as do TLL1 calculations. No speed flag is needed.
+
 Single-correction eclipse switches such as astrometric-only, no-aberration, or no-deflection are not part of this public API yet. Add them only after the solar, lunar, local, Besselian, and correction-window paths can all consume the same semantics.
 
 ## Shadow Models
@@ -583,8 +591,8 @@ functions accept the same `LocalEclipseVisibility` enum:
 
 The explicit solar search returns both `geometric` (unclipped contacts)
 and `visibility` (visible contacts), plus the visible maximum time when
-there is one. The explicit lunar search keeps the global contact times,
-computed with barycentric light time, and reports site visibility flags.
+there is one. Both lunar searches keep the same global contact times,
+computed with barycentric light time, and report site visibility flags.
 The original searches keep their behavior: solar skips invisible events;
 lunar can return them with visibility flags clear.
 
@@ -603,11 +611,16 @@ solve_solar_eclipse_at(...)
 solve_solar_eclipse_at_ut(...)
 search_next_solar_eclipse_tt(...)
 search_next_solar_eclipse_ut(...)
+search_first_solar_eclipses_tt(...)
 search_solar_eclipses_tt(...)
 search_solar_eclipses_ut(...)
 ```
 
 Global results describe whether the lunar shadow reaches Earth and when the global event reaches maximum. They do not provide observer-local visibility.
+
+If you only need the first few eclipses, use `search_first_solar_eclipses_tt`
+to scan `(start, end]` once and stop when the requested number is reached.
+If fewer eclipses match, it succeeds and returns the number found.
 
 ### Local Solar Eclipses
 

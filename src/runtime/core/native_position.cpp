@@ -615,7 +615,8 @@ Status resolve_ut1_time_scales(
         && cache.ut1_dispatch_generation == dispatch_generation
         && cache.jd_ut1 == jd_ut1
         && cache.delta_t_model_id == context.delta_t_model_id
-        && cache.ephemeris_family_id == context.ephemeris_family_id
+        && cache.ephemeris_family_id == native_context_delta_t_family_id(context)
+        && cache.lunar_tidal_acceleration == context.lunar_tidal_acceleration
         && cache.tdb_model_id == context.model_context.tdb_model_id) {
         *out_delta_t_seconds = cache.delta_t_seconds;
         *out_jd_tt = cache.ut1_jd_tt;
@@ -623,12 +624,7 @@ Status resolve_ut1_time_scales(
         return TAIYIN_STATUS_OK;
     }
 
-    const double delta_t_seconds = dispatch::eval_delta_t_with_ephemeris_correction(
-        context.delta_t_model_id,
-        context.ephemeris_family_id,
-        jd_ut1,
-        0,
-        0);
+    const double delta_t_seconds = native_context_delta_t_seconds(context, jd_ut1);
     SplitJulianDate jd_tt;
     if (!std::isfinite(delta_t_seconds)
         || !ut1_to_tt_split_jd(jd_ut1, delta_t_seconds, &jd_tt)) {
@@ -643,7 +639,8 @@ Status resolve_ut1_time_scales(
     cache.ut1_dispatch_generation = dispatch_generation;
     cache.jd_ut1 = jd_ut1;
     cache.delta_t_model_id = context.delta_t_model_id;
-    cache.ephemeris_family_id = context.ephemeris_family_id;
+    cache.ephemeris_family_id = native_context_delta_t_family_id(context);
+    cache.lunar_tidal_acceleration = context.lunar_tidal_acceleration;
     cache.tdb_model_id = context.model_context.tdb_model_id;
     cache.delta_t_seconds = delta_t_seconds;
     cache.ut1_jd_tt = jd_tt;
@@ -686,7 +683,8 @@ Status resolve_utc_time_scales(
         && cache.allow_utc_out_of_range_estimate == context.allow_utc_out_of_range_estimate
         && cache.utc_tdb_model_id == context.model_context.tdb_model_id
         && cache.utc_delta_t_model_id == context.delta_t_model_id
-        && cache.utc_ephemeris_family_id == context.ephemeris_family_id
+        && cache.utc_ephemeris_family_id == native_context_delta_t_family_id(context)
+        && cache.utc_lunar_tidal_acceleration == context.lunar_tidal_acceleration
         && cache.eop_table == eop_table) {
         *out_scales = cache.utc_scales;
         *out_diagnostic = cache.utc_diagnostic;
@@ -704,12 +702,7 @@ Status resolve_utc_time_scales(
         return TAIYIN_STATUS_OK;
     }
 
-    TimeScaleOptions options;
-    options.allow_utc_out_of_range_estimate = context.allow_utc_out_of_range_estimate;
-    options.tdb_model_id = context.model_context.tdb_model_id;
-    options.delta_t_model_id = context.delta_t_model_id;
-    options.ephemeris_family_id = context.ephemeris_family_id;
-    options.leap_second_table = builtin_leap_second_table();
+    const TimeScaleOptions options = native_context_time_scale_options(context);
     PreciseTimeScales scales;
     TimeScaleDiagnostic time_diagnostic;
     if (!make_time_scales_from_utc(
@@ -736,7 +729,8 @@ Status resolve_utc_time_scales(
     cache.allow_utc_out_of_range_estimate = context.allow_utc_out_of_range_estimate;
     cache.utc_tdb_model_id = context.model_context.tdb_model_id;
     cache.utc_delta_t_model_id = context.delta_t_model_id;
-    cache.utc_ephemeris_family_id = context.ephemeris_family_id;
+    cache.utc_ephemeris_family_id = options.ephemeris_family_id;
+    cache.utc_lunar_tidal_acceleration = context.lunar_tidal_acceleration;
     cache.eop_table = eop_table;
     cache.utc_scales = scales;
     cache.utc_diagnostic = time_diagnostic;
@@ -865,7 +859,7 @@ Status calc_position_tdb_once(
     eval_context.result_flags = result_flags;
     eval_context.source_tracker = ctx.source_tracker;
 
-    const int ephemeris_origin_id = ctx.center_id;
+    const int ephemeris_origin_id = runtime_apparent_origin(ctx.center_id, apparent_flags);
 
     RuntimeCompiledBlockData target_data;
     target_data.context = eval_context;

@@ -1,6 +1,8 @@
 #ifndef TAIYIN_RUNTIME_RUNTIME_STATE_BLOCK_ADAPTER_H
 #define TAIYIN_RUNTIME_RUNTIME_STATE_BLOCK_ADAPTER_H
 
+#include "taiyin/apparent_position.h"
+#include "taiyin/body_id.h"
 #include "taiyin/internal/ephemeris_block.h"
 #include "taiyin/runtime/ephemeris_engine.h"
 #include "taiyin/status.h"
@@ -11,6 +13,13 @@ struct SourceSwitchTracker;
 namespace runtime {
 
 struct NativeEphemerisStateCache;
+
+// Equal-epoch relative geometry can use any common origin. Light propagation
+// compares two epochs, and aberration needs the receiver's barycentric velocity.
+inline int runtime_apparent_origin(int geometric_origin, uint32_t apparent_flags) noexcept {
+    return (apparent_flags & (TAIYIN_APPARENT_LIGHT_TIME | TAIYIN_APPARENT_ABERRATION)) != 0u
+        ? TAIYIN_BODY_SSB : geometric_origin;
+}
 
 struct RuntimeStateEvalContext {
     EphemerisEngine* service;

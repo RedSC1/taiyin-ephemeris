@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
@@ -53,6 +54,22 @@ bool parse_double_field(const char* line, int line_size, int offset, int length,
     return true;
 }
 
+bool parse_cip_offset_pair_mas(
+    const char* line, int line_size, int x_offset, int y_offset, int width,
+    double* dx_mas, double* dy_mas
+) noexcept {
+    double dx = 0.0;
+    double dy = 0.0;
+    if (!parse_double_field(line, line_size, x_offset, width, &dx)
+        || !parse_double_field(line, line_size, y_offset, width, &dy)
+        || !std::isfinite(dx) || !std::isfinite(dy)) {
+        return false;
+    }
+    *dx_mas = dx;
+    *dy_mas = dy;
+    return true;
+}
+
 bool parse_finals2000a_line(const char* line, int line_size, EarthOrientationSample* sample) noexcept {
     if (!sample || line_size < 86) {
         return false;
@@ -71,9 +88,11 @@ bool parse_finals2000a_line(const char* line, int line_size, EarthOrientationSam
     }
     double dx_mas = 0.0;
     double dy_mas = 0.0;
-    if (line_size >= 156) {
-        parse_double_field(line, line_size, 136, 10, &dx_mas);
-        parse_double_field(line, line_size, 146, 10, &dy_mas);
+    // USNO readme.finals2000A (1-based): B dX/dY are columns 166–175
+    // and 176–185. Columns 135–154 are B polar motion, in arcseconds.
+    // Use whole pairs: B final data, then A, then no CIP correction.
+    if (!parse_cip_offset_pair_mas(line, line_size, 165, 175, 10, &dx_mas, &dy_mas)) {
+        parse_cip_offset_pair_mas(line, line_size, 97, 116, 9, &dx_mas, &dy_mas);
     }
     sample->jd_utc = mjd + MJD_TO_JD_OFFSET;
     sample->dut1_seconds = dut1_seconds;

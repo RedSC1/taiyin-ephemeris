@@ -261,6 +261,81 @@ solar-specific terms.
 Unknown apparent flags, Delta-T model IDs, and ephemeris-family IDs are rejected
 instead of silently selecting a fallback.
 
+### Lunar tidal acceleration
+
+The default Delta-T model adjusts its pre-1953 estimate when the context
+explicitly identifies a supported ephemeris family. If no family is set,
+explicitly choosing the built-in semi-analytical route (ID `3`) selects
+the DE441 time convention. Loading a file or using that same built-in source
+as a per-target fallback under route AUTO does not change the time convention.
+
+```c
+taiyin_context_set_delta_t_model(context,
+    TAIYIN_DELTA_T_ESTIMATED_DEFAULT, TAIYIN_EPHEMERIS_FAMILY_DE441);
+
+/* Optional: restore the unadjusted estimate, or select an explicit value. */
+taiyin_context_set_lunar_tidal_acceleration(context, TAIYIN_LUNAR_TIDAL_UNADJUSTED, 0.0);
+taiyin_context_set_lunar_tidal_acceleration(context, TAIYIN_LUNAR_TIDAL_EXPLICIT, -25.936);
+/* Restore the default, family-based selection. */
+taiyin_context_set_lunar_tidal_acceleration(context, TAIYIN_LUNAR_TIDAL_FROM_EPHEMERIS_FAMILY, 0.0);
+```
+
+To choose a named preset independently of the ephemeris family or route,
+use `taiyin_context_set_lunar_tidal_acceleration_model`. For example:
+
+```c
+/* Choose the built-in DE441 tidal value without changing the source. */
+taiyin_context_set_lunar_tidal_acceleration_model(context, TAIYIN_LUNAR_TIDAL_MODEL_DE441);
+
+/* Or register a custom preset once and choose it on any context. */
+const int32_t my_tide = TAIYIN_LUNAR_TIDAL_MODEL_CUSTOM_START + 12;
+if (taiyin_register_lunar_tidal_acceleration(my_tide, -25.88) >= 0) {
+    taiyin_context_set_lunar_tidal_acceleration_model(context, my_tide);
+}
+```
+
+The C++ equivalents are `dispatch::register_lunar_tidal_acceleration`
+and `runtime::native_context_set_lunar_tidal_acceleration_model`.
+Custom IDs start at 1000, require a finite value and cannot be reused.
+Selecting a preset copies its value into the context; subsequent calculations
+do not look it up. This is an explicit override. Restore family-based
+selection with `TAIYIN_LUNAR_TIDAL_FROM_EPHEMERIS_FAMILY`. Unknown preset IDs
+are rejected without changing the context.
+
+These are reference lunar accelerations in arcseconds per Julian century
+squared, not parameters used to propagate the Moon's position:
+
+| Explicitly selected ephemeris family | Automatic value |
+| --- | ---: |
+| DE200 | −23.8946 |
+| DE245 | −25.625 |
+| DE403, DE404 | −25.580 |
+| DE405, DE406 | −25.826 |
+| DE421, DE422 | −25.85 |
+| DE430 | −25.82 |
+| DE431 | −25.80 |
+| DE441, or the explicitly selected built-in semi-analytical route with no family override | −25.936 |
+| DE440, DE442, otherwise unknown | Unadjusted |
+
+Reference conventions: [Swiss Ephemeris 3](https://github.com/aloistr/swisseph3/blob/main/swephexp.h#L421-L439)
+(including the shared DE421/DE422 value), [IERS Technical Note 34, table 5](https://www.iers.org/SharedDocs/Publikationen/EN/IERS/Publications/tn/TechnNote34/tn34_097.pdf#page=16)
+(DE245), and the [JPL DE430/DE431 report](https://ilrs.cddis.eosdis.nasa.gov/docs/2014/196C.pdf#page=15).
+No distinct DE440/DE442 reference value is assumed here. Taiyin chooses
+the same UT1-to-TT convention for the built-in DE441-calibrated planetary
+and lunar series as for DE441. The lunar series uses an ELP/MPP02
+DE405-variant basis; the time convention is a choice for the calibrated
+source, not a measurement of its intrinsic tidal acceleration.
+See [coefficient provenance](ephemeris_provenance.md).
+
+Both the ancient parabola and the historical spline are adjusted relative
+to their own reference accelerations. The annual series from 1953 onward,
+precise EOP conversion, and ephemeris state at a fixed TT/TDB are unchanged.
+`TAIYIN_DELTA_T_ESTIMATED_DE441` remains a compatibility preset that selects
+DE441 in the family-based mode. Explicit and unadjusted settings take
+precedence. C++ custom Delta-T models are not changed by the built-in tide
+setting; an explicitly bound C++ correction still overrides automatic
+selection for its model/family pair.
+
 UTC and UT1 entry points have fixed meanings. A `*_ut` entry interprets its
 split Julian date as UT1 and uses the context's Delta-T model to derive TT/TDB;
 it does not consult EOP data. A `*_utc` entry interprets a civil calendar

@@ -430,6 +430,8 @@ Eclipse-specific options 在高 32 位：
 
 `TAIYIN_ECLIPSE_TRUEPOS` 不是“更高精度”开关，而是模型切换。设置后，eclipse geometry 使用 geometric true positions，并关闭 light-time、aberration、deflection 和 Shapiro delay 等 apparent 修正。它适合模型实验、debug 和 regression tests；通常公开历书应使用默认 apparent-position 路线。
 
+原生求解器会自动在适合的圆月缘全球日食和需要接触时刻的全球月食计算中使用九点位置拟合。地方日食无论是搜索还是按已知日期求解，都可以用同一条站心轨迹精修食甚并寻找 C1–C4 括区，最后仍用星历精修接触时刻。升落可见性和地方月食不变；TLL1、带诊断或星历来源追踪的计算继续走原路径。不需要快慢开关。
+
 Astrometric-only、no-aberration、no-deflection 这类单项 eclipse 修正开关目前还不是公开 API。只有等 solar、lunar、local、Besselian 和 correction-window 路径都能消费同一套语义之后，再把这些 flags 放开。
 
 ## 月影模型
@@ -477,11 +479,15 @@ solve_solar_eclipse_at(...)
 solve_solar_eclipse_at_ut(...)
 search_next_solar_eclipse_tt(...)
 search_next_solar_eclipse_ut(...)
+search_first_solar_eclipses_tt(...)
 search_solar_eclipses_tt(...)
 search_solar_eclipses_ut(...)
 ```
 
 全球结果描述月影是否到达地球，以及全球事件何时达到最大。它不提供观测者地方可见性。
+
+只需要前几场时，用 `search_first_solar_eclipses_tt` 一次扫描 `(start, end]`，
+找到指定场数就停；不足指定场数也正常返回已找到的结果，不用反复调用 `search_next_*`。
 
 ### 地方日食
 

@@ -1,15 +1,24 @@
+#include "taiyin/angle.h"
 #include "taiyin/apparent_position.h"
 #include "taiyin/body_id.h"
+#include "taiyin/corrections.h"
 #include "taiyin/lunar_limb_tll1.h"
 #include "taiyin/runtime/eclipse_search.h"
 #include "taiyin/runtime/native_context.h"
 #include "taiyin/runtime/runtime.h"
+#include "../src/runtime/eclipse/local_solar_profile_scout.h"
 
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
 #include <vector>
+
+namespace taiyin {
+namespace runtime {
+double angular_separation_rad(const double a[3], const double b[3]) noexcept;
+}
+}
 
 namespace {
 
@@ -84,6 +93,50 @@ bool contact_matches_oracle(
 int main() {
     using namespace taiyin;
     using namespace taiyin::runtime;
+
+    {
+        const double sun[] = {1.5e8, 0., 0.};
+        const double moon[] = {4e5, 4e-5, 0.};
+        const double opposite[] = {-4e5, 4e-5, 0.};
+        const double zero[] = {0., 0., 0.};
+        if (!(std::fabs(angular_separation_rad(sun, moon) - 1e-10) <= 1e-18)
+            || !(std::fabs(angular_separation_rad(sun, opposite) - (TAIYIN_PI - 1e-10)) <= 1e-15)
+            || !std::isnan(angular_separation_rad(sun, zero))) {
+            return fail("local solar angular separation must resolve nearly aligned rays");
+        }
+    }
+
+    {
+        using namespace local_solar_profile;
+        const auto anchor = split_jd(2460409.25);
+        const auto loader = [&](SplitJulianDate t, ScoutRays* rays) -> Status {
+            const double seconds = (t - anchor) * kDay;
+            for (int i = 0; i < 2; ++i) {
+                rays->equatorial[i][0] = 400000.0 + seconds * seconds * 1e-7;
+                rays->equatorial[i][1] = seconds * 1e-4;
+                rays->equatorial[i][2] = 10.0;
+                for (int axis = 0; axis < 3; ++axis) rays->body[i][axis] = rays->equatorial[i][axis];
+            }
+            return TAIYIN_STATUS_OK;
+        };
+        ScoutRays rays, exact;
+        const auto epoch = anchor + 53.0 / kDay;
+        ScoutGrid smooth(anchor);
+        auto st = smooth.at(epoch, loader, &rays);
+        loader(epoch, &exact);
+        if (st != TAIYIN_STATUS_OK || std::fabs(rays.body[1][0] - exact.body[1][0]) > 1e-8) {
+            return fail("profile scout must reproduce a smooth quadratic ray", st);
+        }
+        const auto discontinuity = [&](SplitJulianDate t, ScoutRays* rays) -> Status {
+            loader(t, rays);
+            if ((t - anchor) * kDay > 40.0) rays->body[0][1] += 1.0;
+            return TAIYIN_STATUS_OK;
+        };
+        ScoutGrid jump(anchor);
+        if (jump.at(epoch, discontinuity, &rays) != TAIYIN_ERROR_UNSUPPORTED) {
+            return fail("profile scout must reject a discontinuous ray stencil");
+        }
+    }
 
     const std::string root = repository_root();
     const std::string ephemeris_root = root + "/data/ephemerides/opm2/major-bodies/600y";
@@ -611,6 +664,34 @@ int main() {
             || std::fabs(corrected_polygon_comparison->longitude_deg
                 - circular_polygon_comparison->longitude_deg) > 1.0e-7);
     if (!route_polygon_changed) return fail("lunar limb did not change route polygons");
+
+    // The April 2023 hybrid used to fail near the annular/total transition
+    // on several different grids with this same DE441 and Kaguya data.
+    NativeCalcContext hybrid_context = global_solar_context;
+    native_context_set_geocentric_observer(&hybrid_context, TAIYIN_BODY_EARTH, TAIYIN_BODY_SSB);
+    native_context_set_route_rule(&hybrid_context, TAIYIN_EPHEMERIS_ROUTE_OPM2);
+    native_context_set_delta_t_model(&hybrid_context, dispatch::DELTA_T_ESTIMATED_DEFAULT,
+        dispatch::EPHEMERIS_FAMILY_DE441);
+    hybrid_context.apparent_options.deflection_model_id = TAIYIN_DEFLECTION_MODEL_ERFA;
+    hybrid_context.model_context.tdb_model_id = dispatch::TDB_FAST_PERIODIC;
+    hybrid_context.model_context.precession_model_id = dispatch::PRECESSION_VONDRAK2011;
+    hybrid_context.model_context.nutation_model_id = dispatch::NUTATION_IAU2000B;
+    hybrid_context.eclipse_moon_radius_model_id = dispatch::ECLIPSE_MOON_MEAN;
+    for (size_t samples : {256u, 512u, 513u, 1024u}) {
+        SolarEclipseRouteProductSummary summary{};
+        size_t count = 0;
+        status = compute_solar_eclipse_route_map_product_tt_with_options(
+            &hybrid_context, SplitJulianDate(2460054, 0.68), TAIYIN_ECLIPSE_LUNAR_LIMB_CORRECTION,
+            samples, nullptr, 0, &count, &summary, &diagnostic);
+        if (status != TAIYIN_STATUS_OK
+            || count == 0
+            || (summary.flags & TAIYIN_SOLAR_ROUTE_PRODUCT_HAS_CORE_POLYGON) == 0u
+            || (summary.flags & TAIYIN_SOLAR_ROUTE_PRODUCT_CROSSES_ANTIMERIDIAN) == 0u) {
+            std::printf("2023 hybrid route sample count=%zu\n", samples);
+            return fail("hybrid TLL1 route map", status);
+        }
+    }
+
     SolarEclipseResultUt corrected_global_solar;
     status = solve_solar_eclipse_at_ut(
         &global_solar_context,
@@ -722,6 +803,11 @@ int main() {
     status = solve_local_solar_eclipse_at_ut(
         &solar_context, split_jd(2460409.262231433), corrected_flags, &corrected_solar, &diagnostic);
     if (status != TAIYIN_STATUS_OK) return fail("corrected local solar eclipse", status);
+    if (corrected_solar.maximum_jd_ut != circular_solar.maximum_jd_ut
+        || corrected_solar.contact_jd_ut[TAIYIN_LOCAL_SOLAR_CONTACT_GREATEST]
+            != corrected_solar.maximum_jd_ut) {
+        return fail("TLL1 retains the circular maximum inside its contact interval");
+    }
     if ((corrected_solar.kind & TAIYIN_ECLIPSE_TOTAL) == 0u
         || !contact_differences_are_plausible(
             circular_solar.contact_jd_ut,

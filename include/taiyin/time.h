@@ -82,6 +82,28 @@ struct PreciseTimeScales {
     double delta_t_seconds;
 };
 
+enum class LunarTidalAccelerationMode : int32_t {
+    FromEphemerisFamily = 0,
+    Unadjusted = 1,
+    Explicit = 2,
+};
+
+struct LunarTidalAcceleration {
+    LunarTidalAccelerationMode mode;
+    double arcsec_per_century2;
+
+    constexpr LunarTidalAcceleration(
+        LunarTidalAccelerationMode mode_value = LunarTidalAccelerationMode::FromEphemerisFamily,
+        double value = 0.0
+    ) noexcept : mode(mode_value), arcsec_per_century2(value) {}
+
+    bool operator==(const LunarTidalAcceleration& other) const noexcept {
+        return mode == other.mode
+            && (mode != LunarTidalAccelerationMode::Explicit
+                || arcsec_per_century2 == other.arcsec_per_century2);
+    }
+};
+
 struct TimeScaleOptions {
     // Strict by default. When enabled, an unresolved UTC civil instant is
     // treated as approximate UT1 and converted with the Delta-T model.
@@ -90,6 +112,7 @@ struct TimeScaleOptions {
     int delta_t_model_id;
     int ephemeris_family_id;
     const LeapSecondTable* leap_second_table;
+    LunarTidalAcceleration lunar_tidal_acceleration;
 };
 
 struct TimeScaleDiagnostic {
@@ -182,6 +205,13 @@ SplitJulianDate operator-(const SplitJulianDate& jd, double days) noexcept;
 double operator-(const SplitJulianDate& lhs, const SplitJulianDate& rhs) noexcept;
 
 double estimated_delta_t_seconds_for_decimal_year(double year_decimal) noexcept;
+// The historical pieces are adjusted to the DE441 lunar-acceleration convention.
+// The annual table and the future extrapolation are identical to the default.
+double estimated_delta_t_de441_seconds_for_decimal_year(double year_decimal) noexcept;
+double estimated_delta_t_seconds_for_tidal_acceleration(
+    double year_decimal,
+    double arcsec_per_century2
+) noexcept;
 double estimated_delta_t_seconds_from_ut1_jd(double jd_ut1) noexcept;
 double estimated_delta_t_seconds_from_tt_jd(double jd_tt) noexcept;
 double estimated_delta_t_seconds_from_ut1_jd(

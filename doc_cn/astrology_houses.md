@@ -83,6 +83,15 @@ calc_sidereal_houses_ut(&context, jd_ut, TAIYIN_HOUSE_SYSTEM_WHOLE_SIGN,
 若要算考虑黄纬的几何落宫，仍传**回归黄道**坐标。C ABI 对应
 `taiyin_calc_sidereal_houses_ut()` 和 `taiyin_calc_sidereal_houses_tt()`，结果结构不变。
 
+使用 `calc_sidereal_houses_tt_ex()` / `calc_sidereal_houses_ut_ex()` 可以选择
+[其他参考面](astrology_sidereal.md#恒星黄道参考面)。`ECL_T0`、`SSY_PLANE` 需要提供
+参考历元；`ECL_DATE`、J2000 和传统模式在 C++ 中传无效 split-JD `(0, NAN)`，C ABI
+传 `NULL`。新入口算不了指定宫制就报错，不回退；旧入口行为不变。
+
+固定平面用目标黄道和当日真赤道的有向交线求辅助 ARMC 与黄赤交角，再用原分宫公式。
+结果的 `armc_rad` 是辅助 ARMC。与 Rust、Swiss 一样，固定平面的整宫先在辅助坐标中
+对齐星座，再平移零点，因此输出宫头不一定是 30° 的整数倍。
+
 ## 连续宫头弧位置
 
 ```cpp

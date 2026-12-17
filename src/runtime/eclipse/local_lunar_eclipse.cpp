@@ -6,6 +6,7 @@
 #include "runtime/visibility/visibility_search_internal.h"
 
 #include "runtime/eclipse/eclipse_time.h"
+#include "runtime/eclipse/lunar_eclipse_trial.h"
 
 #include "taiyin/angle.h"
 #include "taiyin/body_id.h"
@@ -463,13 +464,14 @@ Status search_next_local_lunar_eclipse_ut(
     NativeCalcContext local;
     Status st = native_context_copy_geocentric_with_observer(*context, &local);
     if (st != TAIYIN_STATUS_OK) return st;
-    st = search_next_lunar_eclipse_ut(
+    st = search_next_lunar_eclipse_using_ut(
         &local,
         jd_start_ut,
         kind_filter,
         global_flags,
         &global,
-        diagnostic);
+        diagnostic,
+        false);
     if (st != TAIYIN_STATUS_OK) return st;
 
     return compute_local_lunar_eclipse_visibility_ut(
@@ -502,13 +504,14 @@ Status search_next_local_lunar_eclipse_tt(
     NativeCalcContext local;
     Status st = native_context_copy_geocentric_with_observer(*context, &local);
     if (st != TAIYIN_STATUS_OK) return st;
-    st = search_next_lunar_eclipse_tt(
+    st = search_next_lunar_eclipse_using_tt(
         &local,
         jd_start_tt,
         kind_filter,
         global_flags,
         &global,
-        diagnostic);
+        diagnostic,
+        false);
     if (st != TAIYIN_STATUS_OK) return st;
 
     return compute_local_lunar_eclipse_visibility_tt(
@@ -538,16 +541,15 @@ static Status search_next_local_lunar_eclipse_with_visibility_impl(
         if (st != TAIYIN_STATUS_OK) return st;
     }
     NativeCalcContext local;
-    // Use the same barycentric light-time geometry as the global solver.
-    // The legacy local searches retain their geocentric light-time origin.
-    Status st = native_context_copy_geocentric_with_observer(*context, &local, TAIYIN_BODY_SSB);
+    // The visibility filter must not change the global timing model.
+    Status st = native_context_copy_geocentric_with_observer(*context, &local);
     if (st != TAIYIN_STATUS_OK) return st;
     const uint64_t global_flags = local_lunar_global_flags(flags);
     const bool backward = (flags & TAIYIN_ECLIPSE_BACKWARD) != 0u;
     for (int i = 0; i < 100000; ++i) {
         LunarEclipseResult global;
-        st = search_next_lunar_eclipse_tt(
-            &local, cursor, kind_filter, global_flags, &global, diagnostic);
+        st = search_next_lunar_eclipse_using_tt(
+            &local, cursor, kind_filter, global_flags, &global, diagnostic, false);
         if (st != TAIYIN_STATUS_OK) return st;
         const SplitJulianDate tt = global.maximum_jd_tt;
         if (backward ? !(tt < cursor) : !(tt > cursor)) return TAIYIN_EPHEMERIS_ERROR_EVAL_FAILED;

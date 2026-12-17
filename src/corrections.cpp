@@ -657,7 +657,7 @@ bool solve_light_time_multi_shapiro_iteration(
 
 struct MultiShapiroVelocityTerms {
     double radius_sum_rate_term;
-    double target_radius_rate_term;
+    double emission_radius_rate_term;
     double distance_derivative_sum;
 };
 
@@ -681,7 +681,7 @@ bool accumulate_multi_shapiro_velocity_terms(
     }
     MultiShapiroVelocityTerms terms;
     terms.radius_sum_rate_term = 0.0;
-    terms.target_radius_rate_term = 0.0;
+    terms.emission_radius_rate_term = 0.0;
     terms.distance_derivative_sum = 0.0;
     for (int i = 0; i < deflector_count; ++i) {
         const double schwarzschild_radius_au =
@@ -726,11 +726,13 @@ bool accumulate_multi_shapiro_velocity_terms(
         const double observer_radius_speed = vector3_dot(observer_unit, observer_velocity);
         const double target_radius_speed = vector3_dot(target_unit, target_velocity);
         terms.radius_sum_rate_term += delay_radius_sum_derivative * (observer_radius_speed + target_radius_speed);
-        terms.target_radius_rate_term += delay_radius_sum_derivative * target_radius_speed;
+        // The deflector sample is at emission in BOTH endpoint radii.
+        terms.emission_radius_rate_term += delay_radius_sum_derivative
+            * (target_radius_speed - vector3_dot(observer_unit, deflector_velocity));
         terms.distance_derivative_sum += delay_distance_derivative;
     }
     if (!std::isfinite(terms.radius_sum_rate_term)
-        || !std::isfinite(terms.target_radius_rate_term)
+        || !std::isfinite(terms.emission_radius_rate_term)
         || !std::isfinite(terms.distance_derivative_sum)) {
         return false;
     }
@@ -843,7 +845,7 @@ bool solve_light_time_multi_shapiro_position_velocity(
     const double denominator = 1.0
         + light_time_days_per_au * target_speed_along_direction
         + terms.distance_derivative_sum * target_speed_along_direction
-        + terms.target_radius_rate_term;
+        + terms.emission_radius_rate_term;
     if (std::fabs(denominator) <= LIGHT_TIME_DENOMINATOR_EPSILON) {
         return false;
     }
@@ -872,7 +874,7 @@ bool solve_light_time_multi_shapiro_position_velocity(
 
 struct MultiShapiroAccelerationTerms {
     double distance_derivative_sum;
-    double target_radius_rate_term;
+    double emission_radius_rate_term;
     double radius_acceleration_term;
     double curvature_term;
 };
@@ -907,7 +909,7 @@ bool accumulate_multi_shapiro_acceleration_terms(
     }
     MultiShapiroAccelerationTerms terms;
     terms.distance_derivative_sum = 0.0;
-    terms.target_radius_rate_term = 0.0;
+    terms.emission_radius_rate_term = 0.0;
     terms.radius_acceleration_term = 0.0;
     terms.curvature_term = 0.0;
     for (int i = 0; i < deflector_count; ++i) {
@@ -932,8 +934,11 @@ bool accumulate_multi_shapiro_acceleration_terms(
             return false;
         }
         const Vector3 observer_position = vector3_subtract(observer_primary_relative_position_au, deflector_position);
-        const Vector3 observer_velocity = vector3_subtract(observer_primary_relative_velocity_au_per_day, deflector_velocity);
-        const Vector3 observer_acceleration = vector3_subtract(observer_primary_relative_acceleration_au_per_day2, deflector_acceleration);
+        const Vector3 observer_velocity = vector3_subtract(
+            observer_primary_relative_velocity_au_per_day, vector3_scale(deflector_velocity, alpha));
+        const Vector3 observer_acceleration = vector3_subtract(
+            observer_primary_relative_acceleration_au_per_day2,
+            vector3_scale(deflector_acceleration, alpha * alpha));
         const Vector3 target_position = vector3_subtract(target_primary_relative_position_au, deflector_position);
         const Vector3 target_velocity = vector3_subtract(target_primary_relative_velocity_au_per_day, deflector_velocity);
         const Vector3 target_acceleration = vector3_subtract(target_primary_relative_acceleration_au_per_day2, deflector_acceleration);
@@ -969,14 +974,15 @@ bool accumulate_multi_shapiro_acceleration_terms(
         const double radius_sum_acceleration_without_tau_ddot = observer_radius_acceleration
             + target_radius_acceleration_by_emission_time * alpha * alpha;
         terms.distance_derivative_sum += partials.distance_derivative;
-        terms.target_radius_rate_term += partials.radius_sum_derivative * target_radius_speed;
+        terms.emission_radius_rate_term += partials.radius_sum_derivative
+            * (target_radius_speed - vector3_dot(observer_unit, deflector_velocity));
         terms.radius_acceleration_term += partials.radius_sum_derivative * radius_sum_acceleration_without_tau_ddot;
         terms.curvature_term += partials.radius_sum_second_derivative * radius_sum_rate * radius_sum_rate
             + 2.0 * partials.radius_sum_distance_derivative * radius_sum_rate * distance_rate_au_per_day
             + partials.distance_second_derivative * distance_rate_au_per_day * distance_rate_au_per_day;
     }
     if (!std::isfinite(terms.distance_derivative_sum)
-        || !std::isfinite(terms.target_radius_rate_term)
+        || !std::isfinite(terms.emission_radius_rate_term)
         || !std::isfinite(terms.radius_acceleration_term)
         || !std::isfinite(terms.curvature_term)) {
         return false;
@@ -1704,7 +1710,7 @@ bool solve_light_time_acceleration_with_multi_shapiro(
 
     const double denominator = 1.0
         + (light_time_days_per_au + terms.distance_derivative_sum) * target_speed_along_direction
-        + terms.target_radius_rate_term;
+        + terms.emission_radius_rate_term;
     if (std::fabs(denominator) <= LIGHT_TIME_DENOMINATOR_EPSILON) {
         return false;
     }

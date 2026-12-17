@@ -767,6 +767,45 @@ int main() {
             | TAIYIN_APPARENT_DEFLECTION;
         // The catalog is still empty: these anchors are built in.
         test_new_ayanamsha_presets(apparent_native, &failures);
+        {
+            NativeCalcContext projected_native = apparent_native;
+            projected_native.model_context.precession_model_id = dispatch::PRECESSION_IAU2006;
+            projected_native.model_context.nutation_model_id = dispatch::NUTATION_IAU2000A;
+            NativeCalcContext tropical_native = projected_native;
+            tropical_native.model_context.precession_model_id = dispatch::PRECESSION_IAU1976;
+            const auto tt = split_jd(2460409.25);
+            const auto model = TAIYIN_SIDEREAL_AYANAMSHA_LAHIRI;
+            const uint64_t policy = TAIYIN_SIDEREAL_REFERENCE_ECL_DATE
+                | TAIYIN_SIDEREAL_USE_REFERENCE_PRECESSION;
+            const uint64_t output = TAIYIN_NATIVE_POSITION_SPEED | TAIYIN_NATIVE_POSITION_RADIANS;
+            SiderealPosition position;
+            expect_status(astrology::calc_sidereal_position_tt(&projected_native, model,
+                TAIYIN_BODY_SUN, tt, output | policy, &position, nullptr),
+                TAIYIN_STATUS_OK, "calculate ECL_DATE Sun with reference precession", &failures);
+            double offset = NAN;
+            double tropical[6] = {};
+            expect_status(astrology::calc_ayanamsha_tt(&projected_native, model, tt, policy, &offset),
+                TAIYIN_STATUS_OK, "query the same ECL_DATE offset", &failures);
+            expect_status(runtime::calc_position_tt(&tropical_native, TAIYIN_BODY_SUN, tt,
+                output, tropical, nullptr), TAIYIN_STATUS_OK, "tropical Sun in the reference model", &failures);
+            expect_near(normalize_signed_radians(position.sidereal_longitude_rad + offset - tropical[0]),
+                0.0, 2e-12, "ECL_DATE rotates the tropical longitude by the public offset", &failures);
+            expect_near(position.latitude_rad, tropical[1], 2e-12,
+                "ECL_DATE does not change the planet's latitude", &failures);
+            SiderealPosition before;
+            SiderealPosition after;
+            constexpr double step = 0.001;
+            expect_status(astrology::calc_sidereal_position_tt(&projected_native, model,
+                TAIYIN_BODY_SUN, tt - step, policy, &before, nullptr),
+                TAIYIN_STATUS_OK, "ECL_DATE position before the rate sample", &failures);
+            expect_status(astrology::calc_sidereal_position_tt(&projected_native, model,
+                TAIYIN_BODY_SUN, tt + step, policy, &after, nullptr),
+                TAIYIN_STATUS_OK, "ECL_DATE position after the rate sample", &failures);
+            expect_near(position.sidereal_longitude_rate_rad_per_day,
+                normalize_signed_radians(after.sidereal_longitude_rad - before.sidereal_longitude_rad)
+                    / (2.0 * step),
+                5e-8, "ECL_DATE rate includes the moving zero point", &failures);
+        }
         TestSiderealContext apparent_sidereal = sidereal;
         apparent_sidereal.native_context = &apparent_native;
         apparent_sidereal.sidereal_flags = 0u;

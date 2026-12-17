@@ -615,12 +615,7 @@ taiyin_call_result TAIYIN_C_CALL taiyin_make_time_scales_from_utc(
         || (diagnostic && !taiyin_c_internal::valid_struct(diagnostic))) {
         return taiyin_c_internal::pack_call_result(taiyin_c_internal::invalid_argument());
     }
-    taiyin::TimeScaleOptions options = taiyin::default_time_scale_options();
-    options.allow_utc_out_of_range_estimate =
-        context->value.allow_utc_out_of_range_estimate;
-    options.tdb_model_id = context->value.model_context.tdb_model_id;
-    options.delta_t_model_id = context->value.delta_t_model_id;
-    options.ephemeris_family_id = context->value.ephemeris_family_id;
+    const taiyin::TimeScaleOptions options = taiyin::runtime::native_context_time_scale_options(context->value);
     taiyin::PreciseTimeScales value;
     taiyin::TimeScaleDiagnostic cpp_diagnostic;
     const bool ok = taiyin::make_time_scales_from_utc(
@@ -650,12 +645,7 @@ taiyin_call_result TAIYIN_C_CALL taiyin_make_split_time_scales_from_utc(
         || (diagnostic && !taiyin_c_internal::valid_struct(diagnostic))) {
         return taiyin_c_internal::pack_call_result(taiyin_c_internal::invalid_argument());
     }
-    taiyin::TimeScaleOptions options = taiyin::default_time_scale_options();
-    options.allow_utc_out_of_range_estimate =
-        context->value.allow_utc_out_of_range_estimate;
-    options.tdb_model_id = context->value.model_context.tdb_model_id;
-    options.delta_t_model_id = context->value.delta_t_model_id;
-    options.ephemeris_family_id = context->value.ephemeris_family_id;
+    const taiyin::TimeScaleOptions options = taiyin::runtime::native_context_time_scale_options(context->value);
     taiyin::PreciseTimeScales value;
     taiyin::TimeScaleDiagnostic cpp_diagnostic;
     const taiyin::CalendarDateTime cpp_datetime =

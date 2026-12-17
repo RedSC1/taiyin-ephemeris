@@ -1,11 +1,13 @@
 #include "runtime/eclipse/solar_eclipse_direct_solver.h"
 #include "runtime/eclipse/solar_eclipse_besselian_solver.h"
+#include "runtime/apparent/fast_apparent.h"
 
 #include "taiyin/apparent_position.h"
 #include "taiyin/body_id.h"
 #include "taiyin/corrections.h"
 #include "taiyin/dispatch.h"
 #include "taiyin/runtime/native_context.h"
+#include "taiyin/runtime/native_position.h"
 #include "taiyin/runtime/runtime.h"
 
 #include <algorithm>
@@ -68,9 +70,72 @@ int main() {
 
     const taiyin::runtime::NativeCalcContext context = make_context();
     const uint64_t flags = taiyin::runtime::TAIYIN_ECLIPSE_INCLUDE_CONTACTS;
-    // 2024-04-08 Dallas: an exaggerated precomputed site offset must not
-    // leak into the pair, and the Earth-centered light-time formula moves
-    // C4 by about 40 ms even though both routes classify this as total.
+    {
+        using namespace taiyin;
+        using namespace taiyin::runtime;
+        NativeCalcContext test = context;
+        const SplitJulianDate tt(2460409, 0.26);
+        SplitJulianDate tdb;
+        if (!add_seconds_to_split_jd(tt, dispatch::eval_tdb(test.model_context.tdb_model_id, tt, nullptr), &tdb)
+            || native_context_set_route_rule(&test, TAIYIN_EPHEMERIS_ROUTE_OPM2) != TAIYIN_STATUS_OK) {
+            return 1;
+        }
+        FastApparentOptions options;
+        options.with_velocity = true;
+        for (bool shapiro : {false, true}) {
+            if (shapiro && native_context_enable_shapiro_delay(&test, 0) != TAIYIN_STATUS_OK) return 1;
+            FastApparentBody2State pair;
+            if (eval_fast_apparent_body_2_tdb(&test, tdb, tt, TAIYIN_BODY_MOON,
+                    TAIYIN_BODY_SUN, options, &pair, nullptr) != TAIYIN_STATUS_OK) {
+                return 1;
+            }
+            const CartesianState fast[] = {pair.body_0, pair.body_1};
+            const int bodies[] = {TAIYIN_BODY_MOON, TAIYIN_BODY_SUN};
+            for (size_t i = 0; i < 2; ++i) {
+                double native[6] = {};
+                const uint32_t request_flags = TAIYIN_NATIVE_POSITION_XYZ
+                    | TAIYIN_NATIVE_POSITION_EQUATORIAL | TAIYIN_NATIVE_POSITION_SPEED;
+                if (calc_position_tt(&test, bodies[i], tt, request_flags, native, nullptr) != TAIYIN_STATUS_OK
+                    || vector3_norm(vector3_subtract(fast[i].position_au, {native[0], native[1], native[2]})) > 5e-12
+                    || vector3_norm(vector3_subtract(fast[i].velocity_au_per_day, {native[3], native[4], native[5]})) > 5e-11) {
+                    std::printf("FAIL: fast vs native solar/lunar position or velocity, Shapiro=%d body=%d\n",
+                        shapiro, bodies[i]);
+                    return 1;
+                }
+            }
+        }
+    }
+    {
+        using namespace taiyin;
+        using namespace taiyin::runtime;
+        NativeCalcContext lunar = context;
+        if (native_context_set_observer_location(&lunar,
+                native_observer_location_degrees(-74.006, 40.7128, 10.0)) != TAIYIN_STATUS_OK
+            || native_context_set_route_rule(&lunar, TAIYIN_EPHEMERIS_ROUTE_OPM2) != TAIYIN_STATUS_OK) {
+            return 1;
+        }
+        const SplitJulianDate start(2460747, 0.5); // 2025 March total eclipse
+        LocalLunarEclipseResult legacy;
+        LocalLunarEclipseResult inclusive;
+        if (search_next_local_lunar_eclipse_tt(&lunar, start, TAIYIN_ECLIPSE_TOTAL, flags, &legacy, nullptr)
+                != TAIYIN_STATUS_OK
+            || search_next_local_lunar_eclipse_tt_with_visibility(&lunar, start, TAIYIN_ECLIPSE_TOTAL,
+                flags, LocalEclipseVisibility::IncludeInvisible, &inclusive, nullptr) != TAIYIN_STATUS_OK
+            || seconds_between(legacy.maximum_jd_tt, inclusive.maximum_jd_tt) > 1e-6) {
+            std::printf("FAIL: local lunar visibility policy changed the maximum\n");
+            return 1;
+        }
+        for (size_t i = 0; i < TAIYIN_LUNAR_ECLIPSE_CONTACT_COUNT; ++i) {
+            if (!split_julian_date_is_finite(legacy.contact_jd_tt[i])
+                || !split_julian_date_is_finite(inclusive.contact_jd_tt[i])
+                || seconds_between(legacy.contact_jd_tt[i], inclusive.contact_jd_tt[i]) > 1e-6) {
+                std::printf("FAIL: local lunar visibility policy changed contact %zu\n", i);
+                return 1;
+            }
+        }
+    }
+    // Dallas 2024: both input origins give the same contacts, and a stale
+    // offset must not replace or be added to the requested observing site.
     {
         using namespace taiyin;
         using namespace taiyin::runtime;
@@ -92,10 +157,23 @@ int main() {
         const SplitJulianDate seed(2460409, 0.28);
         LocalSolarEclipseResult local;
         const Status status = solve_local_solar_eclipse_at_tt(&solar, seed, flags, &local, nullptr);
+        NativeCalcContext ssb = solar;
+        if (native_context_set_geocentric_observer(&ssb, TAIYIN_BODY_EARTH, TAIYIN_BODY_SSB) != TAIYIN_STATUS_OK
+            || native_context_set_observer_location(&ssb,
+                native_observer_location_degrees(-96.797, 32.7767, 131.0)) != TAIYIN_STATUS_OK) {
+            return 1;
+        }
+        LocalSolarEclipseResult reference;
+        LocalSolarEclipseCircumstances contact;
+        const SplitJulianDate c4 = local.contact_jd_tt[TAIYIN_LOCAL_SOLAR_CONTACT_C4];
         if (status != TAIYIN_STATUS_OK || (local.kind & TAIYIN_ECLIPSE_TOTAL) == 0
-            || !split_julian_date_is_finite(local.contact_jd_tt[TAIYIN_LOCAL_SOLAR_CONTACT_C4])
-            || std::fabs((local.contact_jd_tt[TAIYIN_LOCAL_SOLAR_CONTACT_C4] - seed) * 86400.0
-                         - 4836.803267456) > 0.001) {
+            || !split_julian_date_is_finite(c4)
+            || solve_local_solar_eclipse_at_tt(&ssb, seed, flags, &reference, nullptr) != TAIYIN_STATUS_OK
+            || std::fabs(c4 - reference.contact_jd_tt[TAIYIN_LOCAL_SOLAR_CONTACT_C4]) > 1e-10
+            || std::fabs(local.maximum_jd_tt - reference.maximum_jd_tt) > 1e-10
+            || compute_local_solar_circumstances_tt(&ssb, c4, &contact, nullptr) != TAIYIN_STATUS_OK
+            || std::fabs(contact.center_separation_deg
+                - contact.sun_angular_radius_deg - contact.moon_angular_radius_deg) > 1e-8) {
             std::printf("FAIL: local solar barycentric light time / site offset (status=%d)\n", status);
             return 1;
         }
@@ -109,14 +187,21 @@ int main() {
         if (native_context_set_route_rule(&solar, TAIYIN_EPHEMERIS_ROUTE_OPM2) != TAIYIN_STATUS_OK) {
             return 1;
         }
-        SolarEclipseResult current;
+        SolarEclipseResult old_path;
         const auto status = solve_solar_eclipse_direct_for_meeus_k(
-            &solar, 171, flags, 0, true, true, &current, nullptr);
+            &solar, 171, flags, 0, true, true, &old_path, nullptr);
+        SolarEclipseResult current;
+        const auto public_status = search_next_solar_eclipse_tt(
+            &solar, SplitJulianDate(2456600, 0.0), 0, flags, &current, nullptr);
         if (status != TAIYIN_STATUS_OK
+            || public_status != TAIYIN_STATUS_OK
+            || current.kind != old_path.kind
             || current.kind != (TAIYIN_ECLIPSE_HYBRID | TAIYIN_ECLIPSE_CENTRAL)
+            || seconds_between(current.maximum_jd_tt, old_path.maximum_jd_tt) > 0.02
             || !split_julian_date_is_finite(current.contact_jd_tt[TAIYIN_SOLAR_ECLIPSE_CONTACT_C1])
             || !split_julian_date_is_finite(current.contact_jd_tt[TAIYIN_SOLAR_ECLIPSE_CONTACT_C4])) {
-            std::printf("FAIL: 2013-11-03 default solar model status=%d kind=%u\n", status, current.kind);
+            std::printf("FAIL: 2013-11-03 default solar model status=%d kind=%u; old status=%d kind=%u\n",
+                public_status, current.kind, status, old_path.kind);
             return 1;
         }
         SolarEclipseResult filtered;

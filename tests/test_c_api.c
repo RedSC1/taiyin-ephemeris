@@ -905,6 +905,78 @@ int main(int argc, char** argv) {
     }
 
     {
+        taiyin_context* tidal = NULL;
+        const int32_t custom_tide = TAIYIN_LUNAR_TIDAL_MODEL_CUSTOM_START + 121;
+        taiyin_calendar_datetime utc;
+        taiyin_precise_time_scales scales;
+        taiyin_split_precise_time_scales split_scales;
+        taiyin_time_scale_diagnostic diagnostic;
+        taiyin_calendar_datetime_init(&utc);
+        taiyin_precise_time_scales_init(&scales);
+        taiyin_split_precise_time_scales_init(&split_scales);
+        taiyin_time_scale_diagnostic_init(&diagnostic);
+        utc.year = 1800;
+        utc.month = 1;
+        utc.day = 1;
+        if (taiyin_context_clone(context, &tidal) < 0
+            || taiyin_context_set_allow_utc_out_of_range_estimate(tidal, 1) < 0
+            || taiyin_context_set_delta_t_model(tidal, TAIYIN_DELTA_T_ESTIMATED_DEFAULT,
+                    TAIYIN_EPHEMERIS_FAMILY_DE441) < 0
+            || taiyin_make_time_scales_from_utc(tidal, &utc, &scales, &diagnostic) < 0
+            || diagnostic.route != TAIYIN_TIME_ROUTE_ESTIMATED_DELTA_T
+            || fabs(scales.delta_t_seconds - 18.622448672448) > 1e-10
+            || taiyin_context_set_lunar_tidal_acceleration(tidal, TAIYIN_LUNAR_TIDAL_UNADJUSTED, 0.0) < 0
+            || taiyin_make_time_scales_from_utc(tidal, &utc, &scales, &diagnostic) < 0
+            || fabs(scales.delta_t_seconds - 18.367) > 1e-10
+            || taiyin_context_set_lunar_tidal_acceleration(tidal, TAIYIN_LUNAR_TIDAL_EXPLICIT, -26.0) < 0
+            || taiyin_call_result_status(taiyin_context_set_lunar_tidal_acceleration(
+                    tidal, TAIYIN_LUNAR_TIDAL_EXPLICIT, NAN)) != TAIYIN_ERROR_INVALID_ARGUMENT
+            || taiyin_call_result_status(taiyin_context_set_lunar_tidal_acceleration(
+                    tidal, 999, 0.0)) != TAIYIN_ERROR_INVALID_ARGUMENT
+            || taiyin_make_split_time_scales_from_utc(tidal, &utc, &split_scales, &diagnostic) < 0
+            || fabs(split_scales.delta_t_seconds - 18.76338587104) > 1e-10
+            || taiyin_context_set_lunar_tidal_acceleration(
+                    tidal, TAIYIN_LUNAR_TIDAL_FROM_EPHEMERIS_FAMILY, 0.0) < 0
+            || taiyin_make_time_scales_from_utc(tidal, &utc, &scales, &diagnostic) < 0
+            || fabs(scales.delta_t_seconds - 18.622448672448) > 1e-10
+            || taiyin_context_set_delta_t_model(tidal, TAIYIN_DELTA_T_ESTIMATED_DEFAULT,
+                    TAIYIN_EPHEMERIS_FAMILY_DE442) < 0
+            || taiyin_make_time_scales_from_utc(tidal, &utc, &scales, &diagnostic) < 0
+            || fabs(scales.delta_t_seconds - 18.367) > 1e-10) {
+            taiyin_context_destroy(tidal);
+            taiyin_context_destroy(context);
+            return fail("historical tidal configuration must control UTC estimation");
+        }
+        if (taiyin_context_set_lunar_tidal_acceleration_model(tidal, TAIYIN_LUNAR_TIDAL_MODEL_DE441) < 0
+            || taiyin_make_time_scales_from_utc(tidal, &utc, &scales, &diagnostic) < 0
+            || diagnostic.ephemeris_family_id != TAIYIN_EPHEMERIS_FAMILY_DE442
+            || fabs(scales.delta_t_seconds - 18.622448672448) > 1e-10
+            || taiyin_register_lunar_tidal_acceleration(custom_tide, -26.0) < 0
+            || taiyin_call_result_status(taiyin_register_lunar_tidal_acceleration(custom_tide, -25.0))
+                != TAIYIN_ERROR_INVALID_ARGUMENT
+            || taiyin_context_set_lunar_tidal_acceleration_model(tidal, custom_tide) < 0
+            || taiyin_call_result_status(taiyin_context_set_lunar_tidal_acceleration_model(tidal, custom_tide + 1))
+                != TAIYIN_ERROR_INVALID_ARGUMENT
+            || taiyin_make_split_time_scales_from_utc(tidal, &utc, &split_scales, &diagnostic) < 0
+            || fabs(split_scales.delta_t_seconds - 18.76338587104) > 1e-10) {
+            taiyin_context_destroy(tidal);
+            taiyin_context_destroy(context);
+            return fail("independent built-in and registered tidal profiles via C ABI");
+        }
+        utc.year = 2020;
+        if (taiyin_make_time_scales_from_utc(tidal, &utc, &scales, &diagnostic) < 0
+            || taiyin_context_set_lunar_tidal_acceleration(tidal, TAIYIN_LUNAR_TIDAL_EXPLICIT, -23.0) < 0
+            || taiyin_make_split_time_scales_from_utc(tidal, &utc, &split_scales, &diagnostic) < 0
+            || diagnostic.route != TAIYIN_TIME_ROUTE_PRECISE_UTC_EOP
+            || scales.delta_t_seconds != split_scales.delta_t_seconds) {
+            taiyin_context_destroy(tidal);
+            taiyin_context_destroy(context);
+            return fail("tidal configuration must not affect precise EOP");
+        }
+        taiyin_context_destroy(tidal);
+    }
+
+    {
         taiyin_context* configured = NULL;
         taiyin_astro_model_config models;
         taiyin_apparent_config apparent;
@@ -939,7 +1011,7 @@ int main(int argc, char** argv) {
                 < 0
             || taiyin_context_set_delta_t_model(
                     configured,
-                    TAIYIN_DELTA_T_ESTIMATED_DEFAULT,
+                    TAIYIN_DELTA_T_ESTIMATED_DE441,
                     TAIYIN_EPHEMERIS_FAMILY_DE441)
                 < 0
             || taiyin_context_set_refraction_model(
@@ -1659,6 +1731,25 @@ int main(int argc, char** argv) {
             || sidereal.ascendant_rad != previous_asc) {
             taiyin_context_destroy(context);
             return fail("sidereal house calculation accepted a fixed reference plane or changed output");
+        }
+        const taiyin_split_julian_date reference = {2451545, 0.25};
+        if (taiyin_calc_sidereal_houses_tt_ex(context, &jd_2460409,
+                TAIYIN_C_HOUSE_SYSTEM_EQUAL, TAIYIN_C_AYANAMSHA_LAHIRI,
+                TAIYIN_C_SIDEREAL_REFERENCE_ECL_T0, &reference, &sidereal) < 0
+            || !(fabs(sidereal.cusp_longitude_rad[0] - sidereal.ascendant_rad) < 1e-12)
+            || taiyin_calc_sidereal_houses_ut_ex(context, &jd_2460409,
+                TAIYIN_C_HOUSE_SYSTEM_EQUAL, TAIYIN_C_AYANAMSHA_LAHIRI,
+                TAIYIN_C_SIDEREAL_REFERENCE_ECL_DATE, NULL, &sidereal) < 0) {
+            taiyin_context_destroy(context);
+            return fail("projected sidereal house cusps C ABI failed");
+        }
+        const double projected_asc = sidereal.ascendant_rad;
+        if (taiyin_call_result_status(taiyin_calc_sidereal_houses_tt_ex(context, &jd_2460409,
+                TAIYIN_C_HOUSE_SYSTEM_EQUAL, TAIYIN_C_AYANAMSHA_LAHIRI,
+                TAIYIN_C_SIDEREAL_REFERENCE_ECL_T0, NULL, &sidereal)) != TAIYIN_ERROR_INVALID_ARGUMENT
+            || sidereal.ascendant_rad != projected_asc) {
+            taiyin_context_destroy(context);
+            return fail("projected house error accepted missing epoch or modified C output");
         }
         taiyin_house_position_result_init(&position);
         if (taiyin_calc_house_position_from_ecliptic(

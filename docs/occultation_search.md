@@ -151,7 +151,7 @@ Search is forward by default. Set `TAIYIN_OCCULTATION_SEARCH_BACKWARD` to find t
 
 Set `TAIYIN_OCCULTATION_SEARCH_ONE_CANDIDATE` to probe only the first lunar-passage candidate around `jd_start_ut`. If that candidate is not an occultation or does not match the requested filters, the function returns `TAIYIN_EVENT_ERROR_NOT_FOUND` and fills `candidate_jd_ut`, `next_search_jd_ut`, and `candidate_count` so a caller-managed scanner can continue from the suggested next start.
 
-Set `TAIYIN_OCCULTATION_LUNAR_LIMB_CORRECTION` to replace the smooth lunar radius with the direction-dependent TLL1 silhouette for final event classification and contact times. Candidate generation and minimum-separation search remain on the smooth model. The smooth event solution seeds a corrected-residual contact scan; the solver brackets each corrected root, attempts finite-difference Newton steps only when they remain inside the bracket and reduce the residual, and otherwise falls back to safeguarded secant/bisection. A globally loaded TLL1 model is required, otherwise the search returns `TAIYIN_ERROR_UNSUPPORTED`. Loading a model without this flag does not change results.
+Set `TAIYIN_OCCULTATION_LUNAR_LIMB_CORRECTION` to replace the smooth lunar radius with the direction-dependent TLL1 silhouette for final event classification and contact times. Candidate generation and minimum-separation search remain on the smooth model. Within the existing ±10-minute peak window, the TLL1 search subdivides rapid lunar position-angle changes and refines separate overlap-margin peaks before choosing the maximum. With an explicit OPM2 route and supported models, a cubic fit of smooth apparent geometry can shortlist peaks; the terrain grid itself is not fitted. Withheld epochs check the interpolation, and competing peaks are refined using the original ephemeris. A source switch, failed validation, or an ambiguous graze uses the full-geometry scan with the same source and models. The contact solver still brackets each corrected root, attempts finite-difference Newton steps only when they remain inside the bracket and reduce the residual, and otherwise uses safeguarded secant/bisection. A globally loaded TLL1 model is required, otherwise the search returns `TAIYIN_ERROR_UNSUPPORTED`. Loading a model without this flag does not change results.
 
 Type filter bits restrict which classified events are accepted. Without filter bits, any lunar occultation type is accepted. With one or more filter bits, the search only returns an event whose final `type_flags` intersects the selected filters; otherwise normal search continues to the next candidate. In one-candidate mode, a filter mismatch stops after that candidate.
 
@@ -306,7 +306,10 @@ current event/window, the field is left as `NaN`.
 
 `center_line_path` samples the same center-line intersection between
 `center_line_begin_jd_ut` and `center_line_end_jd_ut` with a fixed-size summary
-array. `center_line_*_longitude_deg`, `center_line_*_latitude_deg`, and
+array. The start and end are Earth-limb tangencies: the time search brackets
+the axis's signed limb clearance, and each endpoint uses the double root of
+the line-ellipsoid equation rather than the last sampled intersection.
+`center_line_*_longitude_deg`, `center_line_*_latitude_deg`, and
 `center_line_path_distance_km` summarize that sampled center line. This is a
 center-line path product, not a full visibility polygon or north/south limit
 product. Noncentral occultations have no center-line ground path, so

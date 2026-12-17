@@ -2,6 +2,7 @@
 #define TAIYIN_DISPATCH_H
 
 #include "coordinates.h"
+#include "status.h"
 #include "vector3.h"
 
 #include <cstddef>
@@ -9,6 +10,7 @@
 
 namespace taiyin {
 class SplitJulianDate;
+struct LunarTidalAcceleration;
 
 namespace dispatch {
 
@@ -95,14 +97,44 @@ enum FrameRouteId {
 
 enum DeltaTModelId {
     DELTA_T_ESTIMATED_DEFAULT = 0,
+    // Compatibility preset: use DE441 in automatic mode, regardless of family ID.
+    DELTA_T_ESTIMATED_DE441 = 1,
     DELTA_T_CUSTOM_START = 1000,
 };
 
 enum EphemerisFamilyId {
     EPHEMERIS_FAMILY_UNKNOWN = 0,
-    EPHEMERIS_FAMILY_DE441 = 441,
+    EPHEMERIS_FAMILY_DE200 = 200,
+    EPHEMERIS_FAMILY_DE245 = 245,
+    EPHEMERIS_FAMILY_DE403 = 403,
+    EPHEMERIS_FAMILY_DE404 = 404,
+    EPHEMERIS_FAMILY_DE405 = 405,
+    EPHEMERIS_FAMILY_DE406 = 406,
+    EPHEMERIS_FAMILY_DE421 = 421,
+    EPHEMERIS_FAMILY_DE422 = 422,
+    EPHEMERIS_FAMILY_DE430 = 430,
     EPHEMERIS_FAMILY_DE431 = 431,
+    EPHEMERIS_FAMILY_DE440 = 440,
+    EPHEMERIS_FAMILY_DE441 = 441,
+    EPHEMERIS_FAMILY_DE442 = 442,
     EPHEMERIS_FAMILY_CUSTOM_START = 1000,
+};
+
+// Built-in profile IDs use the corresponding JPL release number. Selecting
+// one explicitly does not change the configured ephemeris family or route.
+enum LunarTidalAccelerationModelId {
+    LUNAR_TIDAL_MODEL_DE200 = EPHEMERIS_FAMILY_DE200,
+    LUNAR_TIDAL_MODEL_DE245 = EPHEMERIS_FAMILY_DE245,
+    LUNAR_TIDAL_MODEL_DE403 = EPHEMERIS_FAMILY_DE403,
+    LUNAR_TIDAL_MODEL_DE404 = EPHEMERIS_FAMILY_DE404,
+    LUNAR_TIDAL_MODEL_DE405 = EPHEMERIS_FAMILY_DE405,
+    LUNAR_TIDAL_MODEL_DE406 = EPHEMERIS_FAMILY_DE406,
+    LUNAR_TIDAL_MODEL_DE421 = EPHEMERIS_FAMILY_DE421,
+    LUNAR_TIDAL_MODEL_DE422 = EPHEMERIS_FAMILY_DE422,
+    LUNAR_TIDAL_MODEL_DE430 = EPHEMERIS_FAMILY_DE430,
+    LUNAR_TIDAL_MODEL_DE431 = EPHEMERIS_FAMILY_DE431,
+    LUNAR_TIDAL_MODEL_DE441 = EPHEMERIS_FAMILY_DE441,
+    LUNAR_TIDAL_MODEL_CUSTOM_START = 1000,
 };
 
 enum DeltaTEphemerisCorrectionId {
@@ -374,6 +406,22 @@ double eval_delta_t_with_ephemeris_correction(
     const void* delta_t_data,
     const void* correction_data
 );
+double eval_delta_t_with_ephemeris_correction(
+    int delta_t_model_id,
+    int ephemeris_family_id,
+    const SplitJulianDate& jd_ut,
+    const void* delta_t_data,
+    const void* correction_data,
+    const LunarTidalAcceleration& acceleration
+);
+
+// Returns false (without modifying out) when no family-specific value is known.
+bool ephemeris_family_lunar_tidal_acceleration(int family_id, double* out) noexcept;
+// Registers an immutable, process-wide value. The ID must be custom and
+// unused, and the acceleration finite (arcseconds per Julian century squared).
+Status register_lunar_tidal_acceleration(int model_id, double arcsec_per_century2) noexcept;
+// Looks up a built-in or registered profile, leaving out unchanged on failure.
+bool find_lunar_tidal_acceleration(int model_id, double* out) noexcept;
 
 // --- Aberration ---
 

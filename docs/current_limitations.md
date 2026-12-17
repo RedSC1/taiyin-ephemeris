@@ -257,7 +257,7 @@ incomplete or belong in a separate compatibility/extension package:
 ```text
 Swiss-shaped C API / Python API, global state, error strings, file-path semantics
 exact Swiss flag interactions for TRUEPOS/NOABERR/NOGDEFL/TOPOCTR/HELCTR/BARYCTR/SIDEREAL
-Swiss body IDs, fixed-star names/aliases, asteroid file conventions, and hypothetical bodies
+Swiss body IDs, fixed-star names/aliases, asteroid file conventions, and other hypothetical bodies
 the astrology extension provides fourteen typed house systems, mean and true lunar
 nodes, Delaunay-mean and osculating lunar apogees, and a small typed sidereal
 baseline (Fagan/Bradley, Lahiri, Raman, Krishnamurti, True Chitra, True Revati,
@@ -270,6 +270,9 @@ complete lunar occultation region/path products, local rise/set intervals during
 complete eclipse/occultation attr-style output and all Swiss local circumstance fields
 Swiss-compatible refraction, solar-disk light-deflection, radius constants, and empirical magnitude conventions
 ```
+
+The eight Hamburg hypothetical planets are available as an
+[opt-in TKC1 catalog](../extras/hamburg-neely/README.md), with Taiyin-local IDs.
 
 Near-term work should not start by cloning SwissEph's full surface. The safer
 sequence is:

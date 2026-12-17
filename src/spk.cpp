@@ -21,6 +21,28 @@ const int DAF_RECORD_BYTES = 1024;
 const double SPK_ACCELERATION_STEP_DAYS = 1e-3;
 const int SPK_TYPE21_MAX_TERMS = 25;
 
+bool add_spk_split_seconds(const SplitJulianDate& origin, double seconds, SplitJulianDate* out) noexcept {
+    if (!std::isfinite(seconds)) return false;
+    const double remainder = std::fmod(seconds, SECONDS_PER_DAY);
+    const double days = std::round((seconds - remainder) / SECONDS_PER_DAY);
+    SplitJulianDate whole_day;
+    // Never add a large day offset to a small fraction in one double.
+    return normalize_split_julian_date(origin.day_number, days, &whole_day)
+        && normalize_split_julian_date(whole_day.day_number,
+            origin.day_fraction + remainder / SECONDS_PER_DAY, out);
+}
+
+double type21_et_offset_seconds(
+    const SplitJulianDate* jd_tdb, double end_et, double et_seconds
+) noexcept {
+    if (!jd_tdb) return et_seconds - end_et;
+    SplitJulianDate end;
+    if (!add_spk_split_seconds(SPLIT_JD_J2000, end_et, &end)) {
+        return std::numeric_limits<double>::quiet_NaN();
+    }
+    return days_between_split_jd(end, *jd_tdb) * SECONDS_PER_DAY;
+}
+
 double precise_et_offset_seconds(
     const SplitJulianDate* jd_tdb,
     double epoch_et_seconds,
@@ -40,7 +62,8 @@ bool et_interval_contains_time(
     double start_et_seconds,
     double end_et_seconds,
     double fallback_et_seconds,
-    const SplitJulianDate* jd_tdb
+    const SplitJulianDate* jd_tdb,
+    bool exact_et = false
 ) noexcept {
     if (!std::isfinite(start_et_seconds) || !std::isfinite(end_et_seconds)
         || end_et_seconds < start_et_seconds) {
@@ -54,21 +77,29 @@ bool et_interval_contains_time(
     if (!split_julian_date_is_finite(*jd_tdb)) return false;
     SplitJulianDate start_jd;
     SplitJulianDate end_jd;
-    if (!add_seconds_to_split_jd(SPLIT_JD_J2000, start_et_seconds, &start_jd)
-        || !add_seconds_to_split_jd(SPLIT_JD_J2000, end_et_seconds, &end_jd)) {
+    const auto add = exact_et ? add_spk_split_seconds : add_seconds_to_split_jd;
+    if (!add(SPLIT_JD_J2000, start_et_seconds, &start_jd)
+        || !add(SPLIT_JD_J2000, end_et_seconds, &end_jd)) {
         return false;
     }
     return *jd_tdb >= start_jd && *jd_tdb <= end_jd;
 }
 
+template <class Segment>
+bool segment_contains_time(const Segment& segment, double et_seconds, const SplitJulianDate* jd_tdb) noexcept {
+    return et_interval_contains_time(segment.start_et_seconds, segment.end_et_seconds,
+        et_seconds, jd_tdb, segment.spk_type == 20 || segment.spk_type == 21);
+}
+
 bool fixed_record_boundary_jd(
-    double init_et_seconds,
+    const SplitJulianDate& initial_epoch,
     double interval_seconds,
     int record_index,
+    bool exact_et,
     SplitJulianDate* out
 ) noexcept {
     if (!out
-        || !std::isfinite(init_et_seconds)
+        || !split_julian_date_is_finite(initial_epoch)
         || !std::isfinite(interval_seconds)
         || interval_seconds <= 0.0
         || record_index < 0) {
@@ -76,22 +107,19 @@ bool fixed_record_boundary_jd(
     }
     const double record_offset_seconds =
         static_cast<double>(record_index) * interval_seconds;
-    SplitJulianDate initial_epoch;
+    const auto add = exact_et ? add_spk_split_seconds : add_seconds_to_split_jd;
     return std::isfinite(record_offset_seconds)
-        && add_seconds_to_split_jd(
-            SPLIT_JD_J2000, init_et_seconds, &initial_epoch)
-        && add_seconds_to_split_jd(
+        && add(
             initial_epoch, record_offset_seconds, out);
 }
 
-}  // namespace
-
-bool select_spk_fixed_record_index(
+bool select_fixed_record_index(
     double init_et_seconds,
     double interval_seconds,
     int record_count,
     double fallback_et_seconds,
     const SplitJulianDate* jd_tdb,
+    const SplitJulianDate* exact_init,
     int* out_record_index
 ) noexcept {
     if (!out_record_index
@@ -120,10 +148,16 @@ bool select_spk_fixed_record_index(
 
     // The scalar ET estimate can lose the fractional part at distant epochs.
     // Correct it by comparing Split-JD values against exact record boundaries.
+    SplitJulianDate initial_epoch;
+    if (exact_init) {
+        initial_epoch = *exact_init;
+    } else if (!add_seconds_to_split_jd(SPLIT_JD_J2000, init_et_seconds, &initial_epoch)) {
+        return false;
+    }
     while (record_index > 0) {
         SplitJulianDate record_start;
         if (!fixed_record_boundary_jd(
-                init_et_seconds, interval_seconds, record_index,
+                initial_epoch, interval_seconds, record_index, exact_init != nullptr,
                 &record_start)) {
             return false;
         }
@@ -133,7 +167,7 @@ bool select_spk_fixed_record_index(
     while (record_index < record_count - 1) {
         SplitJulianDate record_end;
         if (!fixed_record_boundary_jd(
-                init_et_seconds, interval_seconds, record_index + 1,
+                initial_epoch, interval_seconds, record_index + 1, exact_init != nullptr,
                 &record_end)) {
             return false;
         }
@@ -143,6 +177,20 @@ bool select_spk_fixed_record_index(
 
     *out_record_index = record_index;
     return true;
+}
+
+}  // namespace
+
+bool select_spk_fixed_record_index(
+    double init_et_seconds,
+    double interval_seconds,
+    int record_count,
+    double fallback_et_seconds,
+    const SplitJulianDate* jd_tdb,
+    int* out_record_index
+) noexcept {
+    return select_fixed_record_index(init_et_seconds, interval_seconds, record_count,
+        fallback_et_seconds, jd_tdb, nullptr, out_record_index);
 }
 
 bool spk_fixed_record_scaled_time(
@@ -210,6 +258,7 @@ struct SpkType20Directory {
     double distance_scale_km;
     double time_scale_seconds;
     double init_et_seconds;
+    SplitJulianDate init_jd;
     double interval_seconds;
     int record_size_doubles;
     int record_count;
@@ -218,6 +267,7 @@ struct SpkType20Directory {
         : distance_scale_km(0.0),
           time_scale_seconds(0.0),
           init_et_seconds(0.0),
+          init_jd(),
           interval_seconds(0.0),
           record_size_doubles(0),
           record_count(0) {}
@@ -609,7 +659,15 @@ bool read_spk_type20_directory(const SpkKernel& kernel, const SpkSegment& segmen
         return false;
     }
 
-    directory.init_et_seconds = (init_jd_integer + init_jd_fraction - JD_J2000) * SECONDS_PER_DAY;
+    // INITJD and INITFR are separate DAF fields; adding them as a full
+    // double JD moves the entire record grid at fractional start dates.
+    SplitJulianDate initial_day;
+    if (std::floor(init_jd_integer) != init_jd_integer
+        || !split_julian_date_from_double(init_jd_integer, &initial_day)
+        || !add_days_to_split_jd(initial_day, init_jd_fraction, &directory.init_jd)) {
+        return false;
+    }
+    directory.init_et_seconds = days_between_split_jd(SPLIT_JD_J2000, directory.init_jd) * SECONDS_PER_DAY;
     directory.interval_seconds = interval_days * SECONDS_PER_DAY;
     if (!valid_type20_directory_for_segment(segment, directory)) {
         return false;
@@ -619,21 +677,35 @@ bool read_spk_type20_directory(const SpkKernel& kernel, const SpkSegment& segmen
     return true;
 }
 
+// Record layouts are checked before evaluating their coefficients. Uncached
+// records still contain DAF bytes; the compiled pool already holds native
+// doubles decoded when the block was loaded.
+double spk_record_word(const uint8_t* bytes, size_t index) noexcept {
+    double word = 0.0;
+    read_f64_le(bytes + index * 8, 8, 0, &word);
+    return word;
+}
+
+double spk_record_word(const double* words, size_t index) noexcept {
+    return words[index];
+}
+
+template <typename Word>
 bool eval_chebyshev_record(
     int spk_type,
-    const uint8_t* record_data,
-    size_t size_bytes,
+    const Word* record,
+    int record_size_doubles,
     double et_seconds,
     const SplitJulianDate* jd_tdb,
     bool compute_velocity,
-    CartesianState* out
+    CartesianState* out,
+    bool compute_acceleration
 ) noexcept {
-    if (!record_data || !out || size_bytes < 24 || size_bytes % 8 != 0) {
+    if (!record || !out || record_size_doubles < 3) {
         return false;
     }
 
     const int component_count = chebyshev_component_count_for_type(spk_type);
-    const int record_size_doubles = static_cast<int>(size_bytes / 8);
     const int coefficient_count = component_count == 0 ? 0 : (record_size_doubles - 2) / component_count;
     if (component_count == 0
         || coefficient_count <= 0
@@ -642,11 +714,9 @@ bool eval_chebyshev_record(
         return false;
     }
 
-    double midpoint = 0.0;
-    double radius = 0.0;
-    if (!read_f64_le(record_data, size_bytes, 0, &midpoint)
-        || !read_f64_le(record_data, size_bytes, 8, &radius)
-        || !std::isfinite(midpoint)
+    const double midpoint = spk_record_word(record, 0);
+    const double radius = spk_record_word(record, 1);
+    if (!std::isfinite(midpoint)
         || !std::isfinite(radius)
         || radius <= 0.0) {
         return false;
@@ -658,6 +728,9 @@ bool eval_chebyshev_record(
         return false;
     }
 
+    const bool type3 = spk_type == 3;
+    const bool need_first = type3 ? compute_acceleration : compute_velocity || compute_acceleration;
+    const bool need_second = !type3 && compute_acceleration;
     double p_terms[128];
     double v_terms[128];
     double a_terms[128];
@@ -672,33 +745,35 @@ bool eval_chebyshev_record(
     const double doubled_time = 2.0 * scaled_time;
     for (int i = 2; i < coefficient_count; ++i) {
         p_terms[i] = doubled_time * p_terms[i - 1] - p_terms[i - 2];
-        v_terms[i] = 2.0 * p_terms[i - 1] + doubled_time * v_terms[i - 1] - v_terms[i - 2];
-        a_terms[i] = 4.0 * v_terms[i - 1] + doubled_time * a_terms[i - 1] - a_terms[i - 2];
+        if (need_first) {
+            v_terms[i] = 2.0 * p_terms[i - 1] + doubled_time * v_terms[i - 1] - v_terms[i - 2];
+        }
+        if (need_second) {
+            a_terms[i] = 4.0 * v_terms[i - 1] + doubled_time * a_terms[i - 1] - a_terms[i - 2];
+        }
     }
 
     double components[6] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
     double derivatives[6] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
     double second_derivatives[3] = { 0.0, 0.0, 0.0 };
-    const size_t coefficients_offset = 16;
-    for (int component = 0; component < component_count; ++component) {
+    const int used_components = type3 && (compute_velocity || compute_acceleration) ? 6 : 3;
+    for (int component = 0; component < used_components; ++component) {
+        // Type 3 stores velocity as its own series; its derivative is
+        // acceleration. Type 2 differentiates the position series.
+        const bool sum_first = type3 ? (compute_acceleration && component >= 3) : compute_velocity;
         double position_sum = 0.0;
         double velocity_sum = 0.0;
         double acceleration_sum = 0.0;
-        const size_t axis_offset = coefficients_offset + static_cast<size_t>(component) * coefficient_count * 8;
+        const size_t axis_offset = 2 + static_cast<size_t>(component) * coefficient_count;
         for (int i = 0; i < coefficient_count; ++i) {
-            double coefficient = 0.0;
-            if (!read_f64_le(record_data, size_bytes, axis_offset + static_cast<size_t>(i) * 8, &coefficient)) {
-                return false;
-            }
+            const double coefficient = spk_record_word(record, axis_offset + i);
             position_sum += coefficient * p_terms[i];
-            velocity_sum += coefficient * v_terms[i];
-            acceleration_sum += coefficient * a_terms[i];
+            if (sum_first) velocity_sum += coefficient * v_terms[i];
+            if (need_second) acceleration_sum += coefficient * a_terms[i];
         }
         components[component] = position_sum;
-        derivatives[component] = velocity_sum / radius;
-        if (component < 3) {
-            second_derivatives[component] = acceleration_sum / (radius * radius);
-        }
+        if (sum_first) derivatives[component] = velocity_sum / radius;
+        if (need_second) second_derivatives[component] = acceleration_sum / (radius * radius);
     }
 
     out->position_au.x = components[0] / TAIYIN_AU_KM;
@@ -719,7 +794,9 @@ bool eval_chebyshev_record(
         out->velocity_au_per_day.y = 0.0;
         out->velocity_au_per_day.z = 0.0;
     }
-    if (spk_type == 3) {
+    if (!compute_acceleration) {
+        out->acceleration_au_per_day2 = Vector3();
+    } else if (spk_type == 3) {
         out->acceleration_au_per_day2.x = derivatives[3] * SECONDS_PER_DAY * SECONDS_PER_DAY / TAIYIN_AU_KM;
         out->acceleration_au_per_day2.y = derivatives[4] * SECONDS_PER_DAY * SECONDS_PER_DAY / TAIYIN_AU_KM;
         out->acceleration_au_per_day2.z = derivatives[5] * SECONDS_PER_DAY * SECONDS_PER_DAY / TAIYIN_AU_KM;
@@ -731,21 +808,21 @@ bool eval_chebyshev_record(
     return true;
 }
 
+template <typename Word>
 bool eval_type20_record(
-    const uint8_t* record_data,
-    size_t size_bytes,
-    double et_seconds,
-    const SplitJulianDate* jd_tdb,
+    const Word* record,
+    int record_size_doubles,
+    const SplitJulianDate& jd_tdb,
     const SpkType20Directory& directory,
     int record_index,
     bool compute_velocity,
-    CartesianState* out
+    CartesianState* out,
+    bool compute_acceleration
 ) noexcept {
-    if (!record_data || !out || size_bytes < 48 || size_bytes % 8 != 0 || record_index < 0) {
+    if (!record || !out || record_size_doubles < 6 || record_index < 0) {
         return false;
     }
 
-    const int record_size_doubles = static_cast<int>(size_bytes / 8);
     const int coefficient_count = (record_size_doubles - 3) / 3;
     if (record_size_doubles != directory.record_size_doubles
         || coefficient_count <= 0
@@ -755,15 +832,13 @@ bool eval_type20_record(
     }
 
     const double radius_seconds = 0.5 * directory.interval_seconds;
-    double scaled_time = 0.0;
-    if (!spk_fixed_record_scaled_time(
-            directory.init_et_seconds,
-            directory.interval_seconds,
-            record_index,
-            et_seconds,
-            jd_tdb,
-            &scaled_time)
-        || scaled_time < -1.0 - 1e-12
+    SplitJulianDate midpoint;
+    if (!add_spk_split_seconds(directory.init_jd,
+            (record_index + 0.5) * directory.interval_seconds, &midpoint)) {
+        return false;
+    }
+    const double scaled_time = days_between_split_jd(midpoint, jd_tdb) * SECONDS_PER_DAY / radius_seconds;
+    if (!std::isfinite(scaled_time) || scaled_time < -1.0 - 1e-12
         || scaled_time > 1.0 + 1e-12) {
         return false;
     }
@@ -779,12 +854,14 @@ bool eval_type20_record(
     }
 
     double derivative_terms[128];
-    derivative_terms[0] = 0.0;
-    if (coefficient_count > 1) {
-        derivative_terms[1] = 1.0;
-    }
-    for (int i = 2; i < coefficient_count; ++i) {
-        derivative_terms[i] = 2.0 * terms[i - 1] + doubled_time * derivative_terms[i - 1] - derivative_terms[i - 2];
+    if (compute_acceleration) {
+        derivative_terms[0] = 0.0;
+        if (coefficient_count > 1) {
+            derivative_terms[1] = 1.0;
+        }
+        for (int i = 2; i < coefficient_count; ++i) {
+            derivative_terms[i] = 2.0 * terms[i - 1] + doubled_time * derivative_terms[i - 1] - derivative_terms[i - 2];
+        }
     }
 
     double terms_at_zero[129];
@@ -816,27 +893,24 @@ bool eval_type20_record(
     double velocity_km_per_second[3] = { 0.0, 0.0, 0.0 };
     double acceleration_km_per_second2[3] = { 0.0, 0.0, 0.0 };
     for (int axis = 0; axis < 3; ++axis) {
-        const size_t coefficients_offset = static_cast<size_t>(axis) * coefficient_count * 8u;
+        // Each NAIF Type 20 axis has its own velocity terms followed by its
+        // midpoint position (the constant of integration).
+        const size_t coefficients_offset = static_cast<size_t>(axis) * (coefficient_count + 1);
         double velocity_sum = 0.0;
         double acceleration_sum = 0.0;
         double position_integral_sum = 0.0;
         for (int i = 0; i < coefficient_count; ++i) {
-            double coefficient = 0.0;
-            if (!read_f64_le(record_data, size_bytes, coefficients_offset + static_cast<size_t>(i) * 8u, &coefficient)) {
-                return false;
-            }
-            velocity_sum += coefficient * terms[i];
-            acceleration_sum += coefficient * derivative_terms[i];
+            const double coefficient = spk_record_word(record, coefficients_offset + i);
+            if (compute_velocity) velocity_sum += coefficient * terms[i];
+            if (compute_acceleration) acceleration_sum += coefficient * derivative_terms[i];
             position_integral_sum += coefficient * integrals[i];
         }
 
-        double midpoint_position_scaled = 0.0;
-        const size_t midpoint_offset = static_cast<size_t>(3 * coefficient_count + axis) * 8u;
-        if (!read_f64_le(record_data, size_bytes, midpoint_offset, &midpoint_position_scaled)) {
-            return false;
+        const double midpoint_position_scaled = spk_record_word(record, coefficients_offset + coefficient_count);
+        if (compute_velocity) velocity_km_per_second[axis] = velocity_sum * velocity_scale_km_per_second;
+        if (compute_acceleration) {
+            acceleration_km_per_second2[axis] = acceleration_sum * velocity_scale_km_per_second / radius_seconds;
         }
-        velocity_km_per_second[axis] = velocity_sum * velocity_scale_km_per_second;
-        acceleration_km_per_second2[axis] = acceleration_sum * velocity_scale_km_per_second / radius_seconds;
         position_km[axis] =
             midpoint_position_scaled * directory.distance_scale_km
             + radius_seconds * velocity_scale_km_per_second * position_integral_sum;
@@ -863,16 +937,19 @@ bool eval_type20_record(
 bool eval_type21_record(
     double et_seconds,
     const SplitJulianDate* jd_tdb,
-    const std::vector<double>& record,
+    const double* record,
+    size_t record_words,
     int maxdim,
+    bool compute_velocity,
     CartesianState* out
 ) noexcept {
-    if (!out || maxdim <= 0 || maxdim > SPK_TYPE21_MAX_TERMS || record.size() < static_cast<size_t>(4 * maxdim + 11)) {
+    if (!out || !record || maxdim <= 0 || maxdim > SPK_TYPE21_MAX_TERMS
+        || record_words < static_cast<size_t>(4 * maxdim + 11)) {
         return false;
     }
 
     const double tl = record[0];
-    const double delta = precise_et_offset_seconds(jd_tdb, tl, et_seconds);
+    const double delta = type21_et_offset_seconds(jd_tdb, tl, et_seconds);
     if (!std::isfinite(delta)) {
         return false;
     }
@@ -953,17 +1030,19 @@ bool eval_type21_record(
         position_km[axis] = refpos[axis] + delta * (refvel[axis] + delta * sum);
     }
 
-    for (int j = 1; j <= jx; ++j) {
-        w[j + ks - 1] = fc[j] * w[j + ks1 - 1] - wc[j - 1] * w[j + ks - 1];
-    }
-    ks = ks - 1;
-
-    for (int axis = 0; axis < 3; ++axis) {
-        double sum = 0.0;
-        for (int j = kq[axis]; j >= 1; --j) {
-            sum += dt[j - 1][axis] * w[j + ks - 1];
+    if (compute_velocity) {
+        for (int j = 1; j <= jx; ++j) {
+            w[j + ks - 1] = fc[j] * w[j + ks1 - 1] - wc[j - 1] * w[j + ks - 1];
         }
-        velocity_km_per_second[axis] = refvel[axis] + delta * sum;
+        ks = ks - 1;
+
+        for (int axis = 0; axis < 3; ++axis) {
+            double sum = 0.0;
+            for (int j = kq[axis]; j >= 1; --j) {
+                sum += dt[j - 1][axis] * w[j + ks - 1];
+            }
+            velocity_km_per_second[axis] = refvel[axis] + delta * sum;
+        }
     }
 
     out->position_au.x = position_km[0] / TAIYIN_AU_KM;
@@ -978,6 +1057,60 @@ bool eval_type21_record(
     return true;
 }
 
+struct SpkType21Directory {
+    int maxdim;
+    int count;
+    int record_words;
+    int epoch_address;
+    int directory_count;
+};
+
+bool read_spk_type21_directory(
+    const SpkKernel& kernel, const SpkSegment& segment, SpkType21Directory* out
+) noexcept {
+    double maxdim = 0.0;
+    double count = 0.0;
+    if (!read_daf_double_at_address(kernel, segment.end_address - 1, &maxdim)
+        || !read_daf_double_at_address(kernel, segment.end_address, &count)
+        || !double_to_positive_int(maxdim, &out->maxdim)
+        || !double_to_positive_int(count, &out->count)
+        || maxdim != out->maxdim || count != out->count
+        || out->maxdim > SPK_TYPE21_MAX_TERMS) {
+        return false;
+    }
+    out->record_words = 4 * out->maxdim + 11;
+    out->directory_count = out->count / 100;
+    const int64_t record_words = static_cast<int64_t>(out->record_words) * out->count;
+    const int64_t expected = record_words + out->count + out->directory_count + 2;
+    if (expected != static_cast<int64_t>(segment.end_address) - segment.start_address + 1) {
+        return false;
+    }
+    out->epoch_address = segment.start_address + static_cast<int>(record_words);
+    return true;
+}
+
+// Return the zero-based insertion point of ET among the record end epochs.
+// The equality case belongs to the record that ends here, not the next one.
+bool lower_type21_epoch(
+    const double* epochs,
+    size_t count,
+    double et_seconds,
+    const SplitJulianDate* jd_tdb,
+    size_t* out_index
+) noexcept {
+    size_t lo = 0;
+    size_t hi = count;
+    while (lo < hi) {
+        const size_t mid = lo + (hi - lo) / 2;
+        const double dt = type21_et_offset_seconds(jd_tdb, epochs[mid], et_seconds);
+        if (!std::isfinite(dt)) return false;
+        if (dt > 0.0) lo = mid + 1;
+        else hi = mid;
+    }
+    *out_index = lo;
+    return true;
+}
+
 bool eval_spk_segment_type21(
     const SpkKernel& kernel,
     const SpkSegment& segment,
@@ -987,91 +1120,45 @@ bool eval_spk_segment_type21(
     CartesianState* out
 ) noexcept {
     if (!out || segment.spk_type != 21
-        || !et_interval_contains_time(
-            segment.start_et_seconds,
-            segment.end_et_seconds,
-            et_seconds,
-            jd_tdb)) {
+        || !segment_contains_time(segment, et_seconds, jd_tdb)) {
         return false;
     }
 
-    double maxdim_double = 0.0;
-    double entry_count_double = 0.0;
-    if (!read_daf_double_at_address(kernel, segment.end_address - 1, &maxdim_double)
-        || !read_daf_double_at_address(kernel, segment.end_address, &entry_count_double)) {
-        return false;
-    }
-    int maxdim = 0;
-    int entry_count = 0;
-    if (!double_to_positive_int(maxdim_double, &maxdim)
-        || !double_to_positive_int(entry_count_double, &entry_count)
-        || maxdim > SPK_TYPE21_MAX_TERMS) {
+    SpkType21Directory directory;
+    if (!read_spk_type21_directory(kernel, segment, &directory)) {
         return false;
     }
 
-    const int dlsize = 4 * maxdim + 11;
-    const int epoch_dir_count = entry_count / 100;
-    int search_first = 1;
-    int search_last = entry_count;
-    if (epoch_dir_count >= 1) {
+    size_t block = 0;
+    if (directory.directory_count != 0) {
         std::vector<double> epoch_dir;
-        if (!read_daf_doubles_at_address(kernel, segment.end_address - epoch_dir_count - 1, epoch_dir_count, &epoch_dir)) {
+        if (!read_daf_doubles_at_address(kernel, directory.epoch_address + directory.count,
+                directory.directory_count, &epoch_dir)
+            || !lower_type21_epoch(epoch_dir.data(), epoch_dir.size(), et_seconds, jd_tdb, &block)) {
             return false;
         }
-        bool found = false;
-        int i = 1;
-        for (; i <= epoch_dir_count; ++i) {
-            if (epoch_dir[static_cast<size_t>(i - 1)] > et_seconds) {
-                found = true;
-                break;
-            }
-        }
-        if (found) {
-            search_last = i * 100;
-            search_first = (i - 1) * 100 + 1;
-        } else {
-            search_first = epoch_dir_count * 100 + 1;
-        }
-        if (search_last > entry_count) {
-            search_last = entry_count;
-        }
     }
+    const int first_record = static_cast<int>(block) * 100;
+    const int block_count = std::min(directory.count - first_record, 100);
 
     std::vector<double> epoch_table;
-    if (!read_daf_doubles_at_address(kernel, segment.start_address + entry_count * dlsize, entry_count, &epoch_table)) {
+    size_t index_in_block = 0;
+    if (block_count <= 0
+        || !read_daf_doubles_at_address(kernel, directory.epoch_address + first_record, block_count, &epoch_table)
+        || !lower_type21_epoch(epoch_table.data(), epoch_table.size(), et_seconds, jd_tdb, &index_in_block)
+        || index_in_block >= epoch_table.size()) {
         return false;
-    }
-
-    int record_index = search_last;
-    bool found = false;
-    for (int i = search_first; i <= search_last; ++i) {
-        if (epoch_table[static_cast<size_t>(i - 1)] > et_seconds) {
-            record_index = i;
-            found = true;
-            break;
-        }
-    }
-    if (!found) {
-        record_index = search_last;
     }
 
     std::vector<double> record;
-    const int record_start = segment.start_address + (record_index - 1) * dlsize;
-    if (!read_daf_doubles_at_address(kernel, record_start, dlsize, &record)) {
+    const int index = first_record + static_cast<int>(index_in_block);
+    const int record_start = segment.start_address + index * directory.record_words;
+    if (!read_daf_doubles_at_address(kernel, record_start, directory.record_words, &record)) {
         return false;
     }
 
-    CartesianState state;
-    if (!eval_type21_record(et_seconds, jd_tdb, record, maxdim, &state)) {
-        return false;
-    }
-    if (!compute_velocity) {
-        state.velocity_au_per_day.x = 0.0;
-        state.velocity_au_per_day.y = 0.0;
-        state.velocity_au_per_day.z = 0.0;
-    }
-    *out = state;
-    return true;
+    return eval_type21_record(
+        et_seconds, jd_tdb, record.data(), record.size(), directory.maxdim, compute_velocity, out);
 }
 
 void subtract_state(const CartesianState& lhs, const CartesianState& rhs, CartesianState* out) noexcept {
@@ -1384,18 +1471,6 @@ bool select_fixed_record_window(
     return true;
 }
 
-int find_type21_record_index(const double* epoch_table, int entry_count, double et_seconds) noexcept {
-    if (!epoch_table || entry_count <= 0) {
-        return 0;
-    }
-    for (int i = 1; i <= entry_count; ++i) {
-        if (epoch_table[static_cast<size_t>(i - 1)] > et_seconds) {
-            return i;
-        }
-    }
-    return entry_count;
-}
-
 bool compile_spk_segment_type2_or_3(
     const SpkKernel& kernel,
     const SpkSegment& segment,
@@ -1494,6 +1569,7 @@ bool compile_spk_segment_type20(
     compiled.interval_seconds = directory.interval_seconds;
     compiled.distance_scale_km = directory.distance_scale_km;
     compiled.time_scale_seconds = directory.time_scale_seconds;
+    compiled.type20_init_jd = directory.init_jd;
 
     const int start_address = segment.start_address + first_record_index * directory.record_size_doubles;
     const size_t copy_count =
@@ -1513,39 +1589,34 @@ bool compile_spk_segment_type21(
     double required_end_et_seconds,
     SpkEphemerisData* out
 ) noexcept {
-    double maxdim_double = 0.0;
-    double entry_count_double = 0.0;
-    if (!read_daf_double_at_address(kernel, segment.end_address - 1, &maxdim_double)
-        || !read_daf_double_at_address(kernel, segment.end_address, &entry_count_double)) {
+    SpkType21Directory directory;
+    if (!read_spk_type21_directory(kernel, segment, &directory)) {
         return false;
     }
 
-    int maxdim = 0;
-    int entry_count = 0;
-    if (!double_to_positive_int(maxdim_double, &maxdim)
-        || !double_to_positive_int(entry_count_double, &entry_count)
-        || maxdim > SPK_TYPE21_MAX_TERMS) {
-        return false;
-    }
-
-    const int dlsize = 4 * maxdim + 11;
     std::vector<double> epoch_table;
-    if (!read_daf_doubles_at_address(kernel, segment.start_address + entry_count * dlsize, entry_count, &epoch_table)) {
+    if (!read_daf_doubles_at_address(kernel, directory.epoch_address, directory.count, &epoch_table)
+        || epoch_table.back() < segment.end_et_seconds) {
         return false;
+    }
+    double last_epoch = -std::numeric_limits<double>::infinity();
+    for (const double epoch : epoch_table) {
+        if (!std::isfinite(epoch) || epoch <= last_epoch) return false;
+        last_epoch = epoch;
     }
 
     const double start_et_seconds =
         segment.start_et_seconds > required_start_et_seconds ? segment.start_et_seconds : required_start_et_seconds;
     const double end_et_seconds =
         segment.end_et_seconds < required_end_et_seconds ? segment.end_et_seconds : required_end_et_seconds;
-    int first_record_index = find_type21_record_index(&epoch_table[0], entry_count, start_et_seconds);
-    int last_record_index = find_type21_record_index(&epoch_table[0], entry_count, end_et_seconds);
-    if (first_record_index <= 0 || last_record_index <= 0) {
-        return false;
-    }
-    if (last_record_index < first_record_index) {
-        last_record_index = first_record_index;
-    }
+    const double* epochs = epoch_table.data();
+    const double* epochs_end = epochs + directory.count;
+    const int first = static_cast<int>(std::lower_bound(epochs, epochs_end, start_et_seconds) - epochs);
+    const int last = static_cast<int>(std::lower_bound(epochs, epochs_end, end_et_seconds) - epochs);
+    // The compile window uses scalar ET. Retain adjacent records so a
+    // split-JD query on either side of an exact tag can still select it.
+    const int first_record_index = std::max(0, first - 1);
+    const int last_record_index = std::min(directory.count - 1, last + 1);
 
     SpkCompiledSegment compiled;
     compiled.start_et_seconds = segment.start_et_seconds;
@@ -1555,12 +1626,12 @@ bool compile_spk_segment_type21(
     compiled.frame_id = segment.frame_id;
     compiled.spk_type = segment.spk_type;
     compiled.record_count = last_record_index - first_record_index + 1;
-    compiled.record_size_doubles = dlsize;
-    compiled.first_record_index = first_record_index - 1;
-    compiled.type21_maxdim = maxdim;
-    compiled.type21_entry_count = entry_count;
+    compiled.record_size_doubles = directory.record_words;
+    compiled.first_record_index = first_record_index;
+    compiled.type21_maxdim = directory.maxdim;
+    compiled.type21_entry_count = directory.count;
 
-    const int record_start_address = segment.start_address + (first_record_index - 1) * dlsize;
+    const int record_start_address = segment.start_address + first_record_index * directory.record_words;
     const size_t record_doubles =
         static_cast<size_t>(compiled.record_count) * static_cast<size_t>(compiled.record_size_doubles);
     if (!append_daf_doubles(kernel, record_start_address, record_doubles, &out->double_pool, &compiled.record_offset)) {
@@ -1570,11 +1641,11 @@ bool compile_spk_segment_type21(
     compiled.type21_epoch_table_offset = out->double_pool.size();
     out->double_pool.insert(out->double_pool.end(), epoch_table.begin(), epoch_table.end());
 
-    compiled.type21_epoch_dir_count = entry_count / 100;
+    compiled.type21_epoch_dir_count = directory.directory_count;
     if (compiled.type21_epoch_dir_count > 0) {
         if (!append_daf_doubles(
                 kernel,
-                segment.end_address - compiled.type21_epoch_dir_count - 1,
+                directory.epoch_address + directory.count,
                 static_cast<size_t>(compiled.type21_epoch_dir_count),
                 &out->double_pool,
                 &compiled.type21_epoch_dir_offset)) {
@@ -1677,11 +1748,7 @@ const SpkCompiledSegment* find_compiled_spk_segment(
         const SpkCompiledSegment& segment = data.segments[i];
         if (segment.target_id == target_id
             && segment.center_id == center_id
-            && et_interval_contains_time(
-                segment.start_et_seconds,
-                segment.end_et_seconds,
-                et_seconds,
-                jd_tdb)) {
+            && segment_contains_time(segment, et_seconds, jd_tdb)) {
             return &segment;
         }
     }
@@ -1694,24 +1761,24 @@ bool eval_compiled_spk_segment(
     double et_seconds,
     const SplitJulianDate* jd_tdb,
     bool compute_velocity,
-    CartesianState* out
+    CartesianState* out,
+    bool compute_acceleration
 ) noexcept {
-    if (!out || !et_interval_contains_time(
-            segment.start_et_seconds,
-            segment.end_et_seconds,
-            et_seconds,
-            jd_tdb)) {
-        return false;
-    }
-
+    // The caller has already selected a covering segment.
     if (segment.spk_type == 21) {
-        if (!pool_has_range(data, segment.type21_epoch_table_offset, static_cast<size_t>(segment.type21_entry_count))) {
+        if (segment.type21_entry_count <= 0 || segment.record_size_doubles <= 0
+            || !pool_has_range(data, segment.type21_epoch_table_offset, static_cast<size_t>(segment.type21_entry_count))) {
             return false;
         }
         const double* epoch_table = &data.double_pool[segment.type21_epoch_table_offset];
-        const int record_index = find_type21_record_index(epoch_table, segment.type21_entry_count, et_seconds);
-        const int local_index = record_index - 1 - segment.first_record_index;
-        if (record_index <= 0 || local_index < 0 || local_index >= segment.record_count) {
+        size_t record_index = 0;
+        if (!lower_type21_epoch(epoch_table, static_cast<size_t>(segment.type21_entry_count),
+                et_seconds, jd_tdb, &record_index)
+            || record_index >= static_cast<size_t>(segment.type21_entry_count)) {
+            return false;
+        }
+        const int local_index = static_cast<int>(record_index) - segment.first_record_index;
+        if (local_index < 0 || local_index >= segment.record_count) {
             return false;
         }
         const size_t record_offset =
@@ -1719,21 +1786,9 @@ bool eval_compiled_spk_segment(
         if (!pool_has_range(data, record_offset, static_cast<size_t>(segment.record_size_doubles))) {
             return false;
         }
-        std::vector<double> record(
-            data.double_pool.begin() + static_cast<std::vector<double>::difference_type>(record_offset),
-            data.double_pool.begin() + static_cast<std::vector<double>::difference_type>(record_offset + segment.record_size_doubles));
-        CartesianState state;
-        if (!eval_type21_record(
-                et_seconds, jd_tdb, record, segment.type21_maxdim, &state)) {
-            return false;
-        }
-        if (!compute_velocity) {
-            state.velocity_au_per_day.x = 0.0;
-            state.velocity_au_per_day.y = 0.0;
-            state.velocity_au_per_day.z = 0.0;
-        }
-        *out = state;
-        return true;
+        return eval_type21_record(
+            et_seconds, jd_tdb, data.double_pool.data() + record_offset,
+            static_cast<size_t>(segment.record_size_doubles), segment.type21_maxdim, compute_velocity, out);
     }
 
     if (segment.spk_type != 2 && segment.spk_type != 3 && segment.spk_type != 20) {
@@ -1745,12 +1800,21 @@ bool eval_compiled_spk_segment(
 
     int record_index = 0;
     const int total_record_count = segment.first_record_index + segment.record_count;
-    if (!select_spk_fixed_record_index(
+    const bool type20 = segment.spk_type == 20;
+    SplitJulianDate scalar_type20_epoch;
+    if (type20 && !jd_tdb) {
+        if (!add_spk_split_seconds(SPLIT_JD_J2000, et_seconds, &scalar_type20_epoch)) {
+            return false;
+        }
+        jd_tdb = &scalar_type20_epoch;
+    }
+    if (!select_fixed_record_index(
             segment.init_et_seconds,
             segment.interval_seconds,
             total_record_count,
             et_seconds,
             jd_tdb,
+            type20 ? &segment.type20_init_jd : nullptr,
             &record_index)) {
         return false;
     }
@@ -1766,25 +1830,25 @@ bool eval_compiled_spk_segment(
         return false;
     }
 
-    std::vector<uint8_t> record(record_doubles * sizeof(double));
-    std::memcpy(&record[0], &data.double_pool[record_offset], record.size());
+    const double* record = data.double_pool.data() + record_offset;
 
-    if (segment.spk_type == 20) {
+    if (type20) {
         SpkType20Directory directory;
         directory.distance_scale_km = segment.distance_scale_km;
         directory.time_scale_seconds = segment.time_scale_seconds;
         directory.init_et_seconds = segment.init_et_seconds;
+        directory.init_jd = segment.type20_init_jd;
         directory.interval_seconds = segment.interval_seconds;
         directory.record_size_doubles = segment.record_size_doubles;
         directory.record_count = segment.first_record_index + segment.record_count;
         return eval_type20_record(
-            &record[0], record.size(), et_seconds, jd_tdb, directory,
-            record_index, compute_velocity, out);
+            record, segment.record_size_doubles, *jd_tdb, directory,
+            record_index, compute_velocity, out, compute_acceleration);
     }
 
     return eval_chebyshev_record(
-        segment.spk_type, &record[0], record.size(), et_seconds, jd_tdb,
-        compute_velocity, out);
+        segment.spk_type, record, segment.record_size_doubles, et_seconds, jd_tdb,
+        compute_velocity, out, compute_acceleration);
 }
 
 bool eval_compiled_direct_state(
@@ -1794,12 +1858,13 @@ bool eval_compiled_direct_state(
     double et_seconds,
     const SplitJulianDate* jd_tdb,
     bool compute_velocity,
-    CartesianState* out
+    CartesianState* out,
+    bool compute_acceleration
 ) noexcept {
     const SpkCompiledSegment* segment = find_compiled_spk_segment(
         data, target_id, center_id, et_seconds, jd_tdb);
     return segment && eval_compiled_spk_segment(
-        data, *segment, et_seconds, jd_tdb, compute_velocity, out);
+        data, *segment, et_seconds, jd_tdb, compute_velocity, out, compute_acceleration);
 }
 
 bool compiled_path_contains_node(const std::vector<SpkPathStep>& steps, int node_id) noexcept {
@@ -1839,11 +1904,7 @@ bool find_compiled_spk_path(
         const int current_id = queue[cursor].node_id;
         for (size_t i = 0; i < data.segments.size(); ++i) {
             const SpkCompiledSegment& segment = data.segments[i];
-            if (!et_interval_contains_time(
-                    segment.start_et_seconds,
-                    segment.end_et_seconds,
-                    et_seconds,
-                    jd_tdb)) {
+            if (!segment_contains_time(segment, et_seconds, jd_tdb)) {
                 continue;
             }
 
@@ -1894,13 +1955,30 @@ bool eval_compiled_relative_state(
     double et_seconds,
     const SplitJulianDate* jd_tdb,
     bool compute_velocity,
-    CartesianState* out
+    CartesianState* out,
+    bool compute_acceleration
 ) noexcept {
     if (!out) {
         return false;
     }
     if (target_id == center_id) {
         *out = CartesianState();
+        return true;
+    }
+
+    // A one-edge path wins the graph search regardless of other edges.
+    // Take the first covering edge in the same order (including reversed
+    // edges). A failure to evaluate that edge is not a reason to change routes.
+    for (const auto& segment : data.segments) {
+        const bool forward = segment.target_id == target_id && segment.center_id == center_id;
+        const bool reversed = segment.target_id == center_id && segment.center_id == target_id;
+        if ((!forward && !reversed) || !segment_contains_time(segment, et_seconds, jd_tdb)) continue;
+        CartesianState edge;
+        if (!eval_compiled_spk_segment(data, segment, et_seconds, jd_tdb, compute_velocity,
+                &edge, compute_acceleration)) return false;
+        *out = CartesianState();
+        if (reversed) subtract_state_in_place(out, edge);
+        else add_state_in_place(out, edge);
         return true;
     }
 
@@ -1921,7 +1999,8 @@ bool eval_compiled_relative_state(
                 et_seconds,
                 jd_tdb,
                 compute_velocity,
-                &edge_state)) {
+                &edge_state,
+                compute_acceleration)) {
             return false;
         }
         if (step.edge_reversed) {
@@ -1978,7 +2057,7 @@ bool finite_difference_spk_acceleration(
                 jd_tdb_to_et_seconds(before_jd),
                 &before_jd,
                 true,
-                &before)
+                &before, false)
             || !eval_compiled_relative_state(
                 data,
                 data.target_id,
@@ -1986,7 +2065,7 @@ bool finite_difference_spk_acceleration(
                 jd_tdb_to_et_seconds(after_jd),
                 &after_jd,
                 true,
-                &after)) {
+                &after, false)) {
             return false;
         }
         const double scale = 1.0 / (2.0 * dt);
@@ -2012,7 +2091,7 @@ bool finite_difference_spk_acceleration(
                 jd_tdb_to_et_seconds(jd_tdb),
                 &jd_tdb,
                 true,
-                &current)
+                &current, false)
             || !eval_compiled_relative_state(
                 data,
                 data.target_id,
@@ -2020,7 +2099,7 @@ bool finite_difference_spk_acceleration(
                 jd_tdb_to_et_seconds(after_jd),
                 &after_jd,
                 true,
-                &after)) {
+                &after, false)) {
             return false;
         }
         const double scale = 1.0 / dt;
@@ -2046,7 +2125,7 @@ bool finite_difference_spk_acceleration(
                 jd_tdb_to_et_seconds(before_jd),
                 &before_jd,
                 true,
-                &before)
+                &before, false)
             || !eval_compiled_relative_state(
                 data,
                 data.target_id,
@@ -2054,7 +2133,7 @@ bool finite_difference_spk_acceleration(
                 jd_tdb_to_et_seconds(jd_tdb),
                 &jd_tdb,
                 true,
-                &current)) {
+                &current, false)) {
             return false;
         }
         const double scale = 1.0 / dt;
@@ -2418,7 +2497,7 @@ bool calc_spk_position_void(const SplitJulianDate& jd_tdb, const void* data, Vec
             jd_tdb_to_et_seconds(jd_tdb),
             &jd_tdb,
             false,
-            &state)) {
+            &state, false)) {
         return false;
     }
     *out = state.position_au;
@@ -2440,10 +2519,31 @@ bool calc_spk_velocity_void(const SplitJulianDate& jd_tdb, const void* data, Vec
             jd_tdb_to_et_seconds(jd_tdb),
             &jd_tdb,
             true,
-            &state)) {
+            &state, false)) {
         return false;
     }
     *out = state.velocity_au_per_day;
+    return true;
+}
+
+bool calc_spk_position_velocity_void(
+    const SplitJulianDate& jd_tdb, const void* data,
+    Vector3* position, Vector3* velocity
+) noexcept {
+    const SpkEphemerisData* spk_data = static_cast<const SpkEphemerisData*>(data);
+    if (!position || !velocity || !spk_data || !split_julian_date_is_finite(jd_tdb)
+        || split_days_from_double(jd_tdb, spk_data->jd_tdb_start) < 0.0
+        || split_days_from_double(jd_tdb, spk_data->jd_tdb_end) > 0.0) {
+        return false;
+    }
+    CartesianState state;
+    if (!eval_compiled_relative_state(
+            *spk_data, spk_data->target_id, spk_data->center_id,
+            jd_tdb_to_et_seconds(jd_tdb), &jd_tdb, true, &state, false)) {
+        return false;
+    }
+    *position = state.position_au;
+    *velocity = state.velocity_au_per_day;
     return true;
 }
 
@@ -2464,8 +2564,8 @@ bool calc_spk_acceleration_void(const SplitJulianDate& jd_tdb, const void* data,
             spk_data->center_id,
             jd_tdb_to_et_seconds(jd_tdb),
             &jd_tdb,
-            true,
-            &state)) {
+            false,
+            &state, true)) {
         return false;
     }
     *out = state.acceleration_au_per_day2;
@@ -2508,6 +2608,7 @@ bool compile_spk_ephemeris_block_from_source(
     out->format = EphemerisBlockFormat::Spk;
     out->position = calc_spk_position_void;
     out->velocity = calc_spk_velocity_void;
+    out->position_velocity = calc_spk_position_velocity_void;
     out->acceleration = compiled_spk_data_supports_acceleration(data)
         ? calc_spk_acceleration_void
         : 0;
@@ -2548,6 +2649,7 @@ bool compile_spk_ephemeris_block_from_kernel(
     out->format = EphemerisBlockFormat::Spk;
     out->position = calc_spk_position_void;
     out->velocity = calc_spk_velocity_void;
+    out->position_velocity = calc_spk_position_velocity_void;
     out->acceleration = compiled_spk_data_supports_acceleration(data)
         ? calc_spk_acceleration_void
         : 0;
@@ -2596,7 +2698,7 @@ bool calc_spk_state(const SplitJulianDate& jd_tdb, const SpkEphemerisData* data,
     const double et_seconds = jd_tdb_to_et_seconds(jd_tdb);
     if (!eval_compiled_relative_state(
             *data, data->target_id, data->center_id, et_seconds, &jd_tdb,
-            true, out)) {
+            true, out, true)) {
         return false;
     }
     if (compiled_spk_data_has_type21(*data)) {
@@ -2652,11 +2754,7 @@ const SpkSegment* find_spk_segment(
         if (segment.target_id == target_id
             && segment.center_id == center_id
             && spk_segment_is_supported(segment)
-            && et_interval_contains_time(
-                segment.start_et_seconds,
-                segment.end_et_seconds,
-                et_seconds,
-                &jd_tdb)) {
+            && segment_contains_time(segment, et_seconds, &jd_tdb)) {
             return &segment;
         }
     }
@@ -2696,11 +2794,7 @@ bool eval_spk_segment(
     bool compute_velocity,
     CartesianState* out
 ) noexcept {
-    if (!out || !et_interval_contains_time(
-            segment.start_et_seconds,
-            segment.end_et_seconds,
-            et_seconds,
-            jd_tdb)) {
+    if (!out || !segment_contains_time(segment, et_seconds, jd_tdb)) {
         return false;
     }
     if (segment.spk_type == 21) {
@@ -2712,22 +2806,22 @@ bool eval_spk_segment(
         if (!read_spk_type20_directory(kernel, segment, &directory)) {
             return false;
         }
-        if (!et_interval_contains_time(
-                directory.init_et_seconds,
-                directory.init_et_seconds
-                    + directory.interval_seconds * directory.record_count,
-                et_seconds,
-                jd_tdb)) {
-            return false;
+        SplitJulianDate scalar_epoch;
+        if (!jd_tdb) {
+            if (!add_spk_split_seconds(SPLIT_JD_J2000, et_seconds, &scalar_epoch)) {
+                return false;
+            }
+            jd_tdb = &scalar_epoch;
         }
 
         int record_index = 0;
-        if (!select_spk_fixed_record_index(
+        if (!select_fixed_record_index(
                 directory.init_et_seconds,
                 directory.interval_seconds,
                 directory.record_count,
                 et_seconds,
                 jd_tdb,
+                &directory.init_jd,
                 &record_index)) {
             return false;
         }
@@ -2743,8 +2837,8 @@ bool eval_spk_segment(
             return false;
         }
         return eval_type20_record(
-            &record[0], record.size(), et_seconds, jd_tdb, directory,
-            record_index, compute_velocity, out);
+            record.data(), directory.record_size_doubles, *jd_tdb, directory,
+            record_index, compute_velocity, out, true);
     }
     if (segment.spk_type != 2 && segment.spk_type != 3) {
         return false;
@@ -2785,8 +2879,8 @@ bool eval_spk_segment(
         return false;
     }
     return eval_chebyshev_record(
-        segment.spk_type, &record[0], record.size(), et_seconds, jd_tdb,
-        compute_velocity, out);
+        segment.spk_type, record.data(), directory.record_size_doubles, et_seconds, jd_tdb,
+        compute_velocity, out, true);
 }
 
 bool eval_spk_relative_state(

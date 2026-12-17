@@ -18,10 +18,6 @@ const double RANGE_EPS_DAYS = 1e-9;
 const int DEFAULT_ECCENTRIC_ANOMALY_MAX_ITERATIONS = 32;
 const double DEFAULT_ECCENTRIC_ANOMALY_TOLERANCE_RAD = 1e-14;
 
-bool finite_ordered_range(double start, double end) noexcept {
-    return std::isfinite(start) && std::isfinite(end) && end >= start;
-}
-
 double normalize_angle(double angle) noexcept {
     double result = std::fmod(angle, TAIYIN_TWO_PI);
     if (result > TAIYIN_PI) {
@@ -33,8 +29,7 @@ double normalize_angle(double angle) noexcept {
 }
 
 bool is_valid_element(const KeplerElements& element) noexcept {
-    return finite_ordered_range(element.jd_tdb_start, element.jd_tdb_end)
-        && element.jd_tdb_end > element.jd_tdb_start
+    return element.jd_tdb_start < element.jd_tdb_end
         && std::isfinite(element.epoch_jd_tdb)
         && std::isfinite(element.mu_au3_day2)
         && std::isfinite(element.semi_major_axis_au)
@@ -118,11 +113,16 @@ double days_from_kepler_epoch(const SplitJulianDate& jd, double epoch_jd) noexce
     return days_between_split_jd(epoch, jd);
 }
 
+bool kepler_range_contains(const SplitJulianDate& jd, double start, double end) noexcept {
+    const double infinity = std::numeric_limits<double>::infinity();
+    return (start == -infinity || days_from_kepler_epoch(jd, start) >= 0.0)
+        && (end == infinity || days_from_kepler_epoch(jd, end) <= 0.0);
+}
+
 const KeplerElements* find_element(const SplitJulianDate& jd_tdb, const KeplerEphemerisData* data) noexcept {
     const KeplerElements* elements = data->get_elements();
     for (size_t i = 0; i < data->element_count; ++i) {
-        if (days_from_kepler_epoch(jd_tdb, elements[i].jd_tdb_start) >= 0.0
-            && days_from_kepler_epoch(jd_tdb, elements[i].jd_tdb_end) <= 0.0) {
+        if (kepler_range_contains(jd_tdb, elements[i].jd_tdb_start, elements[i].jd_tdb_end)) {
             return &elements[i];
         }
     }
@@ -141,8 +141,7 @@ bool eval_kepler_orbital_basis(
         || !out_eccentric_anomaly
         || !out_one_minus_e_cos_e
         || !split_julian_date_is_finite(jd_tdb)
-        || days_from_kepler_epoch(jd_tdb, data->jd_tdb_start) < 0.0
-        || days_from_kepler_epoch(jd_tdb, data->jd_tdb_end) > 0.0) {
+        || !kepler_range_contains(jd_tdb, data->jd_tdb_start, data->jd_tdb_end)) {
         return false;
     }
 
@@ -365,7 +364,9 @@ bool compile_kepler_ephemeris_data(
     double jd_tdb_end,
     KeplerEphemerisData** out
 ) noexcept {
-    if (!elements || element_count == 0 || !out || !finite_ordered_range(jd_tdb_start, jd_tdb_end)) {
+    if (!elements || element_count == 0 || !out
+        || !(jd_tdb_start < jd_tdb_end
+            || (std::isfinite(jd_tdb_start) && jd_tdb_start == jd_tdb_end))) {
         return false;
     }
     *out = 0;
@@ -477,8 +478,7 @@ bool calc_kepler_state(
     if (!data || !out || !split_julian_date_is_finite(jd_tdb) || eccentric_anomaly_max_iterations <= 0 || eccentric_anomaly_tolerance_rad <= 0.0) {
         return false;
     }
-    if (days_from_kepler_epoch(jd_tdb, data->jd_tdb_start) < 0.0
-        || days_from_kepler_epoch(jd_tdb, data->jd_tdb_end) > 0.0) {
+    if (!kepler_range_contains(jd_tdb, data->jd_tdb_start, data->jd_tdb_end)) {
         return false;
     }
 

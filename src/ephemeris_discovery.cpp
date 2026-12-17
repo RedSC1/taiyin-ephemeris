@@ -22,6 +22,10 @@ namespace taiyin {
 namespace internal {
 namespace {
 
+double fixed_span_boundary(const EphemerisCachePolicy& grid, int64_t index) noexcept {
+    return grid.origin_jd + static_cast<double>(index) * grid.span_days;
+}
+
 bool collect_file_paths_recursive(const std::string& root, std::vector<std::string>* out) {
     if (!out) {
         return false;
@@ -73,11 +77,11 @@ bool cache_bucket_id_for_jd(
 ) noexcept {
     if (!out_bucket_id
         || !split_julian_date_is_finite(jd_tdb)
-        || !std::isfinite(source.jd_tdb_start)
-        || !std::isfinite(source.jd_tdb_end)
-        || source.jd_tdb_end <= source.jd_tdb_start
-        || days_between_split_jd_and_double(jd_tdb, source.jd_tdb_start) > 0.0
-        || days_between_split_jd_and_double(jd_tdb, source.jd_tdb_end) <= 0.0) {
+        || !ephemeris_coverage_is_valid(source.format, source.jd_tdb_start, source.jd_tdb_end)
+        || (std::isfinite(source.jd_tdb_start)
+            && days_between_split_jd_and_double(jd_tdb, source.jd_tdb_start) > 0.0)
+        || (std::isfinite(source.jd_tdb_end)
+            && days_between_split_jd_and_double(jd_tdb, source.jd_tdb_end) <= 0.0)) {
         return false;
     }
 
@@ -98,26 +102,42 @@ bool cache_bucket_id_for_jd(
         return true;
     }
 
-    const double bucket_days = source.cache_policy.span_days;
-    if (!std::isfinite(source.cache_policy.origin_jd)
-        || !std::isfinite(bucket_days)
-        || bucket_days <= 0.0) {
+    const EphemerisCachePolicy& grid = source.cache_policy;
+    if (!std::isfinite(grid.origin_jd)
+        || !std::isfinite(grid.span_days)
+        || grid.span_days <= 0.0) {
         return false;
     }
-    const double bucket_double = std::floor(
-        -days_between_split_jd_and_double(jd_tdb, source.cache_policy.origin_jd)
-            / bucket_days);
-    if (!std::isfinite(bucket_double)
-        || bucket_double < static_cast<double>(source.cache_policy.first_index)
-        || bucket_double >= static_cast<double>(source.cache_policy.first_index)
-            + static_cast<double>(source.cache_policy.count)
-        || bucket_double < static_cast<double>(std::numeric_limits<int>::min())
-        || bucket_double > static_cast<double>(std::numeric_limits<int>::max())) {
+    const double estimate = std::floor(
+        -days_between_split_jd_and_double(jd_tdb, grid.origin_jd) / grid.span_days);
+    const int min_bucket = std::numeric_limits<int>::min();
+    const int max_bucket = std::numeric_limits<int>::max();
+    if (!std::isfinite(estimate)
+        || estimate < static_cast<double>(min_bucket) - 1.0
+        || estimate > static_cast<double>(max_bucket) + 1.0) {
         return false;
     }
 
-    const int bucket_id = static_cast<int>(bucket_double);
-    *out_bucket_id = bucket_id;
+    // The broad JD offset can round to the seam before division. Use the
+    // unchanged split request and the same boundaries as the compiled bucket.
+    int64_t bucket = static_cast<int64_t>(estimate);
+    double to_start = days_between_split_jd_and_double(jd_tdb, fixed_span_boundary(grid, bucket));
+    double to_end = days_between_split_jd_and_double(jd_tdb, fixed_span_boundary(grid, bucket + 1));
+    if (to_start > 0.0) {
+        to_end = to_start;
+        --bucket;
+        to_start = days_between_split_jd_and_double(jd_tdb, fixed_span_boundary(grid, bucket));
+    } else if (to_end <= 0.0) {
+        to_start = to_end;
+        ++bucket;
+        to_end = days_between_split_jd_and_double(jd_tdb, fixed_span_boundary(grid, bucket + 1));
+    }
+    if (!(to_start <= 0.0 && to_end > 0.0)
+        || bucket < min_bucket || bucket > max_bucket || bucket < grid.first_index
+        || static_cast<uint64_t>(bucket) - static_cast<uint64_t>(grid.first_index) >= grid.count) {
+        return false;
+    }
+    *out_bucket_id = static_cast<int>(bucket);
     return true;
 }
 
@@ -147,8 +167,8 @@ bool make_cache_bucket_descriptor_for_jd(
 
     const EphemerisCachePolicy& grid = source.cache_policy;
     const double bucket_days = grid.span_days;
-    double bucket_start = grid.origin_jd + static_cast<double>(bucket_id) * bucket_days;
-    double bucket_end = bucket_start + bucket_days;
+    double bucket_start = fixed_span_boundary(grid, bucket_id);
+    double bucket_end = fixed_span_boundary(grid, static_cast<int64_t>(bucket_id) + 1);
     if (source.format == EphemerisBlockFormat::Opm2 && source.cache_policy.kind == CacheNaturalSegment) {
         // Both sides of each interior seam must use the same rounded GRID
         // boundary. The first and last bucket use the file's EPHE bounds.

@@ -5,6 +5,7 @@
 #include "taiyin/internal/ephemeris_catalog.h"
 #include "taiyin/internal/ephemeris_file_loader.h"
 #include "taiyin/internal/spk_catalog_discovery.h"
+#include "taiyin/physical_constants.h"
 #include "taiyin/time.h"
 #include "taiyin/internal/spk.h"
 #include "taiyin/dispatch.h"
@@ -329,6 +330,253 @@ void expect_less(double actual, double limit, const char* label) {
     if (!(actual < limit)) {
         std::fprintf(stderr, "%s too large: actual %.17g limit %.17g\n", label, actual, limit);
         assert(false);
+    }
+}
+
+void require_spk_test(bool ok, const char* label) {
+    if (!ok) {
+        std::fprintf(stderr, "SPK regression: %s\n", label);
+        std::abort();
+    }
+}
+
+// Cached and uncached evaluators can differ in the last few bits when the
+// compiler fuses multiply-adds differently. This absolute budget is tiny
+// relative to the synthetic records and far tighter than a wrong record.
+constexpr double kSpkFixtureRoundoff = 1e-17;
+
+std::vector<uint8_t> spk_fixture(int kind, double start, double end, const std::vector<double>& words) {
+    const int first_word = 385;
+    const int free_word = first_word + static_cast<int>(words.size());
+    std::vector<uint8_t> bytes((3072 + words.size() * 8 + 1023) / 1024 * 1024, 0);
+    const auto write_int = [&](size_t offset, int val) {
+        for (int i = 0; i < 4; ++i) bytes[offset + i] = static_cast<uint8_t>(static_cast<uint32_t>(val) >> (i * 8));
+    };
+    const auto write_float = [&](size_t offset, double val) {
+        uint64_t bits = 0;
+        std::memcpy(&bits, &val, sizeof(bits));
+        for (int i = 0; i < 8; ++i) bytes[offset + i] = static_cast<uint8_t>(bits >> (i * 8));
+    };
+    std::memcpy(bytes.data(), "DAF/SPK ", 8);
+    std::memcpy(bytes.data() + 88, "LTL-IEEE", 8);
+    write_int(8, 2);
+    write_int(12, 6);
+    write_int(76, 2);
+    write_int(80, 2);
+    write_int(84, free_word);
+    write_float(1024 + 16, 1.0);
+    write_float(1024 + 24, start);
+    write_float(1024 + 32, end);
+    write_int(1024 + 40, 4);
+    write_int(1024 + 48, 1);
+    write_int(1024 + 52, kind);
+    write_int(1024 + 56, first_word);
+    write_int(1024 + 60, free_word - 1);
+    for (size_t i = 0; i < words.size(); ++i) write_float(3072 + 8 * i, words[i]);
+    return bytes;
+}
+
+void check_cached_chebyshev_records() {
+    using namespace taiyin;
+    using namespace taiyin::internal;
+    for (const int kind : {2, 3}) {
+        // Three one-day records with distinguishable position and velocity
+        // coefficients. The cache only needs the last two records.
+        std::vector<double> words;
+        for (int i = 0; i < 3; ++i) {
+            words.insert(words.end(), {(i + 0.5) * kSecondsPerDay, 0.5 * kSecondsPerDay,
+                100.0 + 20.0 * i, 2.0, 1.0, -200.0, -4.0, 2.0, 300.0, 6.0, 3.0});
+            if (kind == 3) {
+                words.insert(words.end(), {0.125 + i, 0.25, 0.125, -0.5, 0.0, 0.25, 0.75, -0.25, 0.5});
+            }
+        }
+        words.insert(words.end(), {0.0, kSecondsPerDay, kind == 2 ? 11.0 : 20.0, 3.0});
+        const auto file = spk_fixture(kind, 0.0, 3 * kSecondsPerDay, words);
+        SpkKernel* kernel = nullptr;
+        SpkEphemerisData* compiled = nullptr;
+        require_spk_test(compile_spk_kernel_from_memory(file.data(), file.size(), &kernel),
+            "open Chebyshev fixture");
+        require_spk_test(compile_spk_ephemeris_data_from_kernel(*kernel, 4, 0, JD_J2000 + 1.25,
+            JD_J2000 + 2.75, &compiled), "compile a window crossing the second record boundary");
+        StorageEphemerisBlock storage;
+        CompiledEphemerisBlock block;
+        require_spk_test(compile_spk_ephemeris_block_from_kernel(*kernel, 4, 0, JD_J2000 + 1.25,
+            JD_J2000 + 2.75, &storage)
+            && get_compiled_block_from_storage(&storage, 4, &block)
+            && block.position_velocity, "cached SPK exposes one position/velocity callback");
+        const SplitJulianDate seam = SPLIT_JD_J2000 + 2.0;
+        for (double dt : {-1e-6, 0.0, 1e-6}) {
+            const auto t = seam + dt / kSecondsPerDay;
+            const double et = days_between_split_jd(SPLIT_JD_J2000, t) * kSecondsPerDay;
+            const auto* segment = find_spk_segment(*kernel, 4, 0, t);
+            CartesianState direct, cached;
+            require_spk_test(segment && eval_spk_segment(*kernel, *segment, et, &t, true, &direct),
+                "evaluate uncached Chebyshev record");
+            require_spk_test(calc_spk_state(t, compiled, &cached), "evaluate cached Chebyshev record");
+            require_spk_test(max_position_diff_au(direct, cached) < kSpkFixtureRoundoff
+                && max_velocity_diff_au_per_day(direct, cached) < kSpkFixtureRoundoff
+                && max_vector_diff(direct.acceleration_au_per_day2,
+                    cached.acceleration_au_per_day2) < kSpkFixtureRoundoff,
+                "cached Type 2/3 matches the original record before, at and after its boundary");
+            const double expected_x = dt < 0.0 ? 123.0 : 139.0;
+            require_spk_test(std::fabs(cached.position_au.x * TAIYIN_AU_KM - expected_x) < 1e-8,
+                "exact boundary uses the right record");
+            const uint32_t p = EPHEMERIS_BLOCK_COMPONENT_POSITION;
+            const uint32_t v = EPHEMERIS_BLOCK_COMPONENT_VELOCITY;
+            const uint32_t a = EPHEMERIS_BLOCK_COMPONENT_ACCELERATION;
+            for (const uint32_t fields : {p, p | v, v, a, p | v | a}) {
+                CartesianState selected;
+                require_spk_test(eval_compiled_ephemeris_block_components(t, &block, fields, &selected),
+                    "evaluate only requested SPK components");
+                const auto matches = [](bool requested, Vector3 actual, Vector3 full) {
+                    return requested ? max_vector_diff(actual, full) < kSpkFixtureRoundoff
+                        : actual.x == 0.0 && actual.y == 0.0 && actual.z == 0.0;
+                };
+                require_spk_test(matches(fields & p, selected.position_au, cached.position_au)
+                    && matches(fields & v, selected.velocity_au_per_day, cached.velocity_au_per_day)
+                    && matches(fields & a, selected.acceleration_au_per_day2, cached.acceleration_au_per_day2),
+                    "SPK component callback matches the full evaluation and clears other fields");
+            }
+        }
+        destroy_storage_ephemeris_block(&storage);
+        spk_ephemeris_data_destroy(compiled);
+        spk_kernel_destroy(kernel);
+    }
+}
+
+void check_cached_direct_edge_priority() {
+    using namespace taiyin;
+    using namespace taiyin::internal;
+    SpkEphemerisData data;
+    data.target_id = 4;
+    data.center_id = 0;
+    data.jd_tdb_start = JD_J2000;
+    data.jd_tdb_end = JD_J2000 + 1.0;
+    const auto add_edge = [&](int target, int center, double end, double x) {
+        SpkCompiledSegment segment;
+        segment.target_id = target;
+        segment.center_id = center;
+        segment.spk_type = 2;
+        segment.end_et_seconds = end;
+        segment.interval_seconds = kSecondsPerDay;
+        segment.record_count = 1;
+        segment.record_size_doubles = 5;
+        segment.record_offset = data.double_pool.size();
+        data.double_pool.insert(data.double_pool.end(),
+            {0.5 * kSecondsPerDay, 0.5 * kSecondsPerDay, x, 0.0, 0.0});
+        data.segments.push_back(segment);
+    };
+    add_edge(4, 3, kSecondsPerDay, 200.0);
+    add_edge(3, 0, kSecondsPerDay, 300.0);       // Earlier, but indirect.
+    add_edge(0, 4, 0.5 * kSecondsPerDay, 10.0); // Earlier covering direct edge, reversed.
+    add_edge(4, 0, kSecondsPerDay, 20.0);
+    const auto check = [&](double offset, double expected) {
+        CartesianState state;
+        require_spk_test(calc_spk_state(SPLIT_JD_J2000 + offset, &data, &state)
+            && std::fabs(state.position_au.x * TAIYIN_AU_KM - expected) < 1e-12,
+            "SPK direct edge preserves the original shortest-path priority");
+    };
+    check(0.25, -10.0);
+    check(0.5, -10.0);
+    check(0.75, 20.0);
+    data.segments[2].record_offset = data.double_pool.size();
+    CartesianState state;
+    require_spk_test(!calc_spk_state(SPLIT_JD_J2000 + 0.25, &data, &state),
+        "failed selected SPK direct edge does not retry another path");
+}
+
+void check_type20_layout_and_split_epoch() {
+    using namespace taiyin;
+    using namespace taiyin::internal;
+    // Distinct components detect any attempt to read all midpoint positions
+    // from the end. The discontinuity distinguishes the two record choices.
+    const SplitJulianDate init(3000000, 0.123456789);
+    const double start = days_between_split_jd(SPLIT_JD_J2000, init) * kSecondsPerDay;
+    const auto file = spk_fixture(20, start - 0.001, start + 2 * kSecondsPerDay + 0.001, {
+        1, 2, 3, 100, -2, -3, 4, 20, 0.5, 0, 0, 300,
+        1, 2, 3, 200, -2, -3, 4, 40, 0.5, 0, 0, 600,
+        1000, kSecondsPerDay, 3000000, 0.123456789, 1, 12, 2,
+    });
+    SpkKernel* kernel = nullptr;
+    require_spk_test(compile_spk_kernel_from_memory(file.data(), file.size(), &kernel), "open Type 20 fixture");
+    SpkEphemerisData* compiled = nullptr;
+    require_spk_test(compile_spk_ephemeris_data_from_kernel(*kernel, 4, 0, 3000000.25, 3000001.75,
+        &compiled), "compile Type 20 fixture");
+    const auto check = [&](const SplitJulianDate& tt, double expected_x, bool midpoint) {
+        const SpkSegment* s = find_spk_segment(*kernel, 4, 0, tt);
+        double et = days_between_split_jd(SPLIT_JD_J2000, tt) * kSecondsPerDay;
+        CartesianState direct, cached;
+        require_spk_test(s && eval_spk_segment(*kernel, *s, et, &tt, true, &direct), "evaluate direct Type 20");
+        require_spk_test(calc_spk_state(tt, compiled, &cached), "evaluate compiled Type 20");
+        require_spk_test(max_position_diff_au(direct, cached) < kSpkFixtureRoundoff
+            && max_velocity_diff_au_per_day(direct, cached) < kSpkFixtureRoundoff
+            && max_vector_diff(direct.acceleration_au_per_day2,
+                cached.acceleration_au_per_day2) < kSpkFixtureRoundoff,
+            "Type 20 direct/compiled agree");
+        require_spk_test(std::fabs(direct.position_au.x * TAIYIN_AU_KM - expected_x) < 1e-6, "Type 20 position X");
+        if (midpoint) {
+            require_spk_test(std::fabs(direct.position_au.y * TAIYIN_AU_KM - 20000) < 1e-9
+                && std::fabs(direct.position_au.z * TAIYIN_AU_KM - 300000) < 1e-9, "Type 20 midpoint Y/Z");
+            require_spk_test(std::fabs(direct.velocity_au_per_day.y * TAIYIN_AU_KM + 6000) < 1e-9, "Type 20 velocity scale");
+            require_spk_test(std::fabs(direct.acceleration_au_per_day2.x * TAIYIN_AU_KM - 4000) < 1e-9,
+                "Type 20 acceleration scale");
+        }
+    };
+    check(init + 0.5, 100000.0, true);
+    // +/- one microsecond is smaller than the scalar ET ULP here.
+    const SplitJulianDate seam = init + 1.0;
+    check(seam - 1e-6 / kSecondsPerDay, 100500.0, false);
+    check(seam, 200500.0, false);
+    check(seam + 1e-6 / kSecondsPerDay, 200500.0, false);
+    spk_ephemeris_data_destroy(compiled);
+    spk_kernel_destroy(kernel);
+}
+
+void check_type21_epoch_tags() {
+    using namespace taiyin;
+    using namespace taiyin::internal;
+    const int maxdim = 15;
+    const int words = 4 * maxdim + 11;
+    const double base = (7000000.0 - JD_J2000) * kSecondsPerDay;
+    for (const int count : {100, 101}) {
+        std::vector<double> payload(static_cast<size_t>(count) * words, 0.0);
+        for (int i = 0; i < count; ++i) {
+            double* record = payload.data() + i * words;
+            record[0] = base + (i + 1) * 864.0;
+            record[maxdim + 1] = (i + 1) * 1000.0;
+            record[maxdim + 4] = (i + 1) * 0.125;  // Nonzero Y velocity, distinct in each record.
+            record[4 * maxdim + 7] = 2.0;
+            for (int j = 0; j < 3; ++j) record[4 * maxdim + 8 + j] = 1.0;
+        }
+        for (int i = 1; i <= count; ++i) payload.push_back(base + i * 864.0);
+        payload.push_back(base + 86400.0);  // epoch directory: record 100
+        payload.push_back(maxdim);
+        payload.push_back(count);
+        const auto file = spk_fixture(21, base, base + count * 864.0, payload);
+        SpkKernel* kernel = nullptr;
+        require_spk_test(compile_spk_kernel_from_memory(file.data(), file.size(), &kernel), "open Type 21 fixture");
+        SpkEphemerisData* compiled = nullptr;
+        require_spk_test(compile_spk_ephemeris_data_from_kernel(*kernel, 4, 0, 7000000.5,
+            count == 101 ? 7000001.005 : 7000001.0, &compiled), "compile Type 21 fixture");
+        const auto check = [&](const SplitJulianDate& tt, double x) {
+            const double et = days_between_split_jd(SPLIT_JD_J2000, tt) * kSecondsPerDay;
+            const SpkSegment* s = find_spk_segment(*kernel, 4, 0, tt);
+            CartesianState direct, cached;
+            require_spk_test(s && eval_spk_segment(*kernel, *s, et, &tt, true, &direct), "evaluate Type 21 split tag");
+            require_spk_test(std::fabs(direct.position_au.x * TAIYIN_AU_KM - x) < 1e-8, "Type 21 direct record choice");
+            require_spk_test(calc_spk_state(tt, compiled, &cached), "evaluate Type 21 compiled tag");
+            require_spk_test(max_position_diff_au(cached, direct) < kSpkFixtureRoundoff
+                && max_velocity_diff_au_per_day(cached, direct) < kSpkFixtureRoundoff,
+                "Type 21 compiled record choice");
+        };
+        const SplitJulianDate tag(7000001, 0.0);
+        check(tag - 1e-6 / kSecondsPerDay, 100000.0);
+        check(tag, 100000.0);
+        if (count == 101) {
+            check(tag + 1e-6 / kSecondsPerDay, 101000.0);
+        }
+        spk_ephemeris_data_destroy(compiled);
+        spk_kernel_destroy(kernel);
     }
 }
 
@@ -962,6 +1210,10 @@ int main() {
     const double jd = 2451600.0;
     check_split_jd_segment_boundary_selection();
     check_split_jd_record_boundary_selection();
+    check_cached_chebyshev_records();
+    check_cached_direct_edge_priority();
+    check_type20_layout_and_split_epoch();
+    check_type21_epoch_tags();
     check_spk_ephemeris_block_range_gate();
     check_de441_mars_baked_geometric_oracle();
     check_de441_mars_horizons_apparent_oracle();

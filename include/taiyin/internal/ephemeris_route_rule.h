@@ -16,6 +16,7 @@ struct EphemerisRouteRule {
     uint64_t order;
     bool allow_non_de_spk_auxiliary;
     bool allow_builtin_semi_analytic_auxiliary;
+    bool allow_heliocentric_kepler_auxiliary;
     std::string description;
 
     EphemerisRouteRule() noexcept
@@ -25,6 +26,7 @@ struct EphemerisRouteRule {
           order(0),
           allow_non_de_spk_auxiliary(false),
           allow_builtin_semi_analytic_auxiliary(false),
+          allow_heliocentric_kepler_auxiliary(false),
           description() {}
 };
 
@@ -49,7 +51,8 @@ public:
         int priority,
         const char* description,
         bool allow_non_de_spk_auxiliary = false,
-        bool allow_builtin_semi_analytic_auxiliary = false
+        bool allow_builtin_semi_analytic_auxiliary = false,
+        bool allow_heliocentric_kepler_auxiliary = false
     ) noexcept;
     const std::vector<EphemerisRouteRule>& rules() const noexcept;
     size_t method_count() const noexcept;

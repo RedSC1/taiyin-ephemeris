@@ -1318,9 +1318,8 @@ bool Runtime::get_registered_data_sources(
                 item.flags = flags;
                 item.source = source;
                 item.item_count = 1u;
-                if (std::isfinite(descriptor.jd_tdb_start)
-                    && std::isfinite(descriptor.jd_tdb_end)
-                    && descriptor.jd_tdb_end > descriptor.jd_tdb_start) {
+                if (internal::ephemeris_coverage_is_valid(
+                        descriptor.format, descriptor.jd_tdb_start, descriptor.jd_tdb_end)) {
                     item.flags |= TAIYIN_RUNTIME_DATA_SOURCE_HAS_COVERAGE;
                     item.jd_start = descriptor.jd_tdb_start;
                     item.jd_end = descriptor.jd_tdb_end;
@@ -1332,9 +1331,8 @@ bool Runtime::get_registered_data_sources(
 
             RegisteredDataSource& item = (*out)[existing->second];
             ++item.item_count;
-            if (std::isfinite(descriptor.jd_tdb_start)
-                && std::isfinite(descriptor.jd_tdb_end)
-                && descriptor.jd_tdb_end > descriptor.jd_tdb_start) {
+            if (internal::ephemeris_coverage_is_valid(
+                    descriptor.format, descriptor.jd_tdb_start, descriptor.jd_tdb_end)) {
                 if ((item.flags
                         & TAIYIN_RUNTIME_DATA_SOURCE_HAS_COVERAGE) == 0u) {
                     item.flags |= TAIYIN_RUNTIME_DATA_SOURCE_HAS_COVERAGE;
@@ -1814,8 +1812,10 @@ bool Runtime::reset_default_route_rules() noexcept {
                 named_de_rules[i].source_id,
                 internal::SPK_METHOD_ID,
                 named_de_rules[i].priority,
-                "recognized JPL DE SPK with satellite auxiliaries",
-                true);
+                "recognized JPL DE SPK with satellite and heliocentric Kepler auxiliaries",
+                /*allow_non_de_spk_auxiliary=*/true,
+                /*allow_builtin_semi_analytic_auxiliary=*/false,
+                /*allow_heliocentric_kepler_auxiliary=*/true);
         }
         for (size_t i = 0;
              rules_ok

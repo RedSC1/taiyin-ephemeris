@@ -585,5 +585,32 @@ int main() {
         expect_near(estimated.delta_t_seconds, taiyin::estimated_delta_t_seconds_from_ut1_jd(estimated.jd_ut1), 0.0, "estimated aggregate delta t", &failures);
     }
 
+    {
+        const auto de441 = &taiyin::estimated_delta_t_de441_seconds_for_decimal_year;
+        // Published baseline values adjusted from -26.0 (parabola) or
+        // -25.82 (updated historical spline) to DE441's -25.936.
+        expect_near(de441(-1000.0), 25376.76722423501, 1e-9, "DE441 ancient parabola", &failures);
+        expect_near(de441(-820.0), 22237.81989967564, 1e-9, "DE441 start of early bridge", &failures);
+        expect_near(de441(-720.0), 20447.47080356269, 1e-9, "DE441 end of early bridge", &failures);
+        expect_near(de441(0.0), 10481.71044940205, 1e-9, "DE441 historical spline", &failures);
+        expect_near(de441(1800.0), 18.622448672448, 1e-9, "DE441 late historical spline", &failures);
+
+        const double boundaries[] = {-820.0, -720.0, 1950.0, 1953.0};
+        for (double y : boundaries) {
+            const double value = de441(y);
+            expect_near(de441(y - 1e-8), value, 1e-6, "DE441 left join value", &failures);
+            expect_near(de441(y + 1e-8), value, 1e-6, "DE441 right join value", &failures);
+            const double h = 1e-4;
+            const double left_rate = (3.0 * value - 4.0 * de441(y - h) + de441(y - 2.0*h)) / (2.0*h);
+            const double right_rate = (-3.0 * value + 4.0 * de441(y + h) - de441(y + 2.0*h)) / (2.0*h);
+            expect_near(left_rate, right_rate, 1e-6, "DE441 join slope", &failures);
+        }
+        expect_near(de441(1953.0), 30.0, 0.0, "DE441 preserves first annual value", &failures);
+        for (double y = 1953.0; y <= 2200.0; y += 0.25) {
+            expect_near(de441(y), taiyin::estimated_delta_t_seconds_for_decimal_year(y),
+                0.0, "DE441 preserves annual data and future model", &failures);
+        }
+    }
+
     return failures == 0 ? 0 : 1;
 }

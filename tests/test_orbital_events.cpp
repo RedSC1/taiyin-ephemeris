@@ -1,5 +1,6 @@
 #include "taiyin/angle.h"
 #include "taiyin/body_id.h"
+#include "taiyin/dispatch.h"
 #include "taiyin/physical_constants.h"
 #include "taiyin/runtime/native_context.h"
 #include "taiyin/runtime/native_position.h"
@@ -69,17 +70,17 @@ void expect_near(
     expect_near(actual - expected, 0.0, tolerance, label, failures);
 }
 
-std::string packaged_data_root() {
+std::string major_body_data_root() {
     const char* root = std::getenv("TAIYIN_REPO_ROOT");
     if (root && root[0] != '\0') {
-        return std::string(root) + "/data/ephemerides/opm2/major-bodies/600y";
+        return std::string(root) + "/data/ephemerides/opm2/major-bodies";
     }
-    return "../data/ephemerides/opm2/major-bodies/600y";
+    return "../data/ephemerides/opm2/major-bodies";
 }
 
 bool initialize_runtime(int* failures) {
     taiyin::runtime::EphemerisRuntimeConfig config;
-    const std::string path = packaged_data_root();
+    const std::string path = major_body_data_root() + "/600y";
     const char* paths[] = { path.c_str() };
     config.source_paths = paths;
     config.source_path_count = 1;
@@ -167,6 +168,63 @@ double reference_plane_z(
         taiyin::split_julian_date_to_double(jd_ut),
         reference_frame_id,
         failures);
+}
+
+void test_mars_node_stagnation(int* failures) {
+    using namespace taiyin;
+    using namespace taiyin::runtime;
+
+    const std::string path = major_body_data_root() + "/de442-full";
+    const char* paths[] = {path.c_str()};
+    EphemerisRuntimeConfig config;
+    config.source_paths = paths;
+    config.source_path_count = 1;
+    config.load_packaged_data = false;
+    config.load_builtin_eop = false;
+    config.strict_discovery = true;
+    const bool ready = initialize_global_ephemeris_runtime(config);
+    expect_true(ready, "initialize explicit DE442 OPM2 runtime", failures);
+    if (!ready) return;
+
+    NativeCalcContext context;
+    expect_status(native_context_set_geocentric_observer(&context, TAIYIN_BODY_EARTH, TAIYIN_BODY_SSB),
+                  TAIYIN_STATUS_OK, "initialize geocentric context for Mars", failures);
+    expect_status(native_context_set_delta_t_model(&context, dispatch::DELTA_T_ESTIMATED_DEFAULT,
+                                                 dispatch::EPHEMERIS_FAMILY_UNKNOWN),
+                  TAIYIN_STATUS_OK, "configure time model used by the orbital oracle", failures);
+    context.model_context.precession_model_id = dispatch::PRECESSION_VONDRAK2011;
+    context.model_context.nutation_model_id = dispatch::NUTATION_IAU2000B;
+    context.model_context.frame_route_id = dispatch::FRAME_ROUTE_EQUINOX;
+    context.model_context.tdb_model_id = dispatch::TDB_FAST_PERIODIC;
+    expect_status(native_context_set_route_rule(&context, TAIYIN_EPHEMERIS_ROUTE_OPM2),
+                  TAIYIN_STATUS_OK, "use only the OPM2 route", failures);
+
+    const int body = TAIYIN_BODY_MARS_BARYCENTER;
+    const int frame = TAIYIN_APPARENT_FRAME_J2000_MEAN_EQUATOR;
+    BodyNodeSearchResult result;
+    EphemerisEvalDiagnostic diagnostic;
+    // Newton used to keep advancing by one split-date ULP on the same side,
+    // then report the midpoint of the still-wide bracket as a successful root.
+    const Status status = search_next_body_plane_node_tt(
+        &context, body, TAIYIN_BODY_NODE_ASCENDING, SplitJulianDate(2460415, 0.5),
+        frame, TAIYIN_ORBITAL_EVENT_REVERSE, &result, &diagnostic);
+    expect_status(status, TAIYIN_STATUS_OK, "converge on the previous Mars ascending node", failures);
+    if (status != TAIYIN_STATUS_OK) return;
+    expect_near(result.jd, SplitJulianDate(2459794, 0.6283479725428109), 1.0e-9,
+                "Mars node time within the original solver tolerance", failures);
+
+    context.observer_id = TAIYIN_BODY_SUN;
+    context.apparent_options.output_frame_id = frame;
+    const auto z_at = [&](const SplitJulianDate& tt) {
+        CartesianState state;
+        expect_status(calc_state_tt(&context, body, tt, TAIYIN_NATIVE_POSITION_TRUEPOS,
+                                    &state, &diagnostic),
+                      TAIYIN_STATUS_OK, "evaluate Mars height above the reference plane", failures);
+        return state.position_au.z;
+    };
+    const double one_ms = 0.001 / SECONDS_PER_DAY;
+    expect_true(z_at(result.jd - one_ms) < 0.0 && z_at(result.jd + one_ms) > 0.0,
+                "Mars really crosses the plane within 1 ms of the returned time", failures);
 }
 
 }  // namespace
@@ -572,6 +630,7 @@ int main() {
         "reject an unknown reference frame",
         &failures);
 
+    test_mars_node_stagnation(&failures);
     if (failures != 0) {
         std::cerr << failures << " orbital-event test(s) failed\n";
         return 1;

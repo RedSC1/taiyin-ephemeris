@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.16)
 
 project(
     taiyin_ephemeris
-    VERSION 1.3.0
+    VERSION 1.4.0
     DESCRIPTION "Taiyin ephemeris runtime and stable C ABI"
     LANGUAGES C CXX
 )
@@ -873,6 +873,7 @@ target_link_libraries(test_heliacal_visibility PRIVATE taiyin_ephemeris)
 add_executable(test_occultation_search
     tests/test_occultation_search.cpp
 )
+target_include_directories(test_occultation_search PRIVATE src)
 target_link_libraries(test_occultation_search PRIVATE taiyin_ephemeris)
 
 add_executable(test_planet_visibility
@@ -963,6 +964,15 @@ target_include_directories(test_solar_direct_solver PRIVATE
 )
 target_link_libraries(test_solar_direct_solver PRIVATE taiyin_ephemeris)
 
+# Opt-in A/B benchmark with the external DE442 OPM2 bundle.
+add_executable(local_solar_peak_trial EXCLUDE_FROM_ALL
+    tests/local_solar_peak_trial.cpp
+)
+target_include_directories(local_solar_peak_trial PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+target_link_libraries(local_solar_peak_trial PRIVATE taiyin_ephemeris)
+
 add_executable(test_lunar_eclipse_model_comparison
     tests/test_lunar_eclipse_model_comparison.cpp
     legacy/sxwnl/eclipse/lunar_eclipse_sxwnl.cpp
@@ -973,6 +983,15 @@ target_include_directories(test_lunar_eclipse_model_comparison PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/legacy/sxwnl/eclipse
 )
 target_link_libraries(test_lunar_eclipse_model_comparison PRIVATE taiyin_ephemeris)
+
+# External-data benchmark and cross-language oracle, not part of default CI.
+add_executable(lunar_eclipse_nine_point_oracle EXCLUDE_FROM_ALL
+    tests/lunar_eclipse_nine_point_oracle.cpp
+)
+target_include_directories(lunar_eclipse_nine_point_oracle PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+target_link_libraries(lunar_eclipse_nine_point_oracle PRIVATE taiyin_ephemeris)
 
 if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/private/tests/test_event_search_swiss.cpp)
     add_executable(test_event_search_swiss
@@ -1201,7 +1220,8 @@ if(Python3_Interpreter_FOUND)
     endif()
 endif()
 add_test(NAME kepler COMMAND test_kepler)
-add_test(NAME kepler_file COMMAND test_kepler_file)
+add_test(NAME kepler_file COMMAND test_kepler_file
+    "${CMAKE_CURRENT_SOURCE_DIR}/extras/hamburg-neely/hamburg-neely.tkc1")
 add_test(NAME kepler_catalog_tkc1 COMMAND test_kepler_catalog_tkc1)
 add_test(NAME corrections COMMAND test_corrections)
 add_test(NAME corrections_oracles COMMAND test_corrections_oracles)

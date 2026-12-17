@@ -252,9 +252,8 @@ bool descriptor_record_valid(
         && record.source_id != 0
         && record.generation != 0
         && record.cache_policy_kind <= static_cast<uint32_t>(CacheNaturalSegment)
-        && std::isfinite(record.jd_tdb_start)
-        && std::isfinite(record.jd_tdb_end)
-        && record.jd_tdb_end > record.jd_tdb_start
+        && ephemeris_coverage_is_valid(format_from_record(record.format),
+            record.jd_tdb_start, record.jd_tdb_end)
         && std::isfinite(record.cache_origin_jd)
         && std::isfinite(record.cache_span_days)
         && string_offset_valid(strings, string_table_size, record.path_offset);
@@ -275,9 +274,7 @@ bool descriptor_valid_for_persistence(
         || !descriptor_format_is_persistent(descriptor.format)
         || descriptor.source_key.source_id == 0
         || descriptor.source_key.generation == 0
-        || !std::isfinite(descriptor.jd_tdb_start)
-        || !std::isfinite(descriptor.jd_tdb_end)
-        || descriptor.jd_tdb_end <= descriptor.jd_tdb_start
+        || !ephemeris_coverage_is_valid(descriptor.format, descriptor.jd_tdb_start, descriptor.jd_tdb_end)
         || descriptor.route_key.target_id != descriptor.target_id
         || descriptor.route_key.center_id != descriptor.center_id
         || descriptor.route_key.method_id != descriptor.method_id
