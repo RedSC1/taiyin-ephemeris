@@ -14,7 +14,7 @@ Rust 等绑定层使用。统一入口为：
 library 在 legacy aggregate 构建中带 ABI 号，例如 `taiyin-11.dll` 和
 `taiyin-11.lib`；模块化 Windows 构建使用 `taiyin.dll`。动态加载时先检查
 `taiyin_get_c_abi_version()`；`taiyin_get_library_version()` 返回与 ABI
-版本独立的库语义版本，当前为 `1.0.0`（C ABI 11）。
+版本独立的库语义版本，例如 `1.4.0`（C ABI 11）。
 ABI 11 包含紫微显式排盘时钟转换、流运导航和反查 C 接口；从 ABI 10 升级时，
 绑定与可选模块必须和内核一起重新构建。
 `taiyin_get_library_codename()` 返回大版本代号，Taiyin `1.x.x` 的代号为

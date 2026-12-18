@@ -7,7 +7,7 @@
 #include <cstring>
 #include <iostream>
 #include <string>
-#include <unistd.h>
+#include "test_temp_path.h"
 #include <vector>
 
 namespace {
@@ -37,16 +37,7 @@ void expect_near(double actual, double expected, double tolerance, const char* l
 }
 
 std::string temp_path(const char* suffix) {
-    std::string pattern = std::string("/tmp/taiyin-tkc1-XXXXXX") + suffix;
-    std::vector<char> templ(pattern.begin(), pattern.end());
-    templ.push_back('\0');
-
-    const int suffix_len = static_cast<int>(std::strlen(suffix));
-    int fd = mkstemps(&templ[0], suffix_len);
-    if (fd >= 0) {
-        close(fd);
-    }
-    return std::string(&templ[0]);
+    return taiyin_test::make_temp_file("taiyin-tkc1", suffix);
 }
 
 void append_bytes(std::vector<uint8_t>* bytes, const void* data, size_t size) {

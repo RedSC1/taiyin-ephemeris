@@ -21,7 +21,7 @@
 #include <new>
 #include <string>
 #include <thread>
-#include <unistd.h>
+#include "test_temp_path.h"
 #include <vector>
 
 namespace {
@@ -116,32 +116,15 @@ bool vector_acceleration(const taiyin::SplitJulianDate&, const void*, taiyin::Ve
 }
 
 std::string make_temp_file_path() {
-    char templ[] = "/tmp/taiyin-global-runtime-XXXXXX";
-    const int fd = mkstemp(templ);
-    if (fd >= 0) {
-        close(fd);
-    }
-    return std::string(templ);
+    return taiyin_test::make_temp_file("taiyin-global-runtime");
 }
 
 std::string make_temp_kepler_path() {
-    char templ[] = "/tmp/taiyin-kepler-XXXXXX";
-    const int fd = mkstemp(templ);
-    if (fd >= 0) {
-        close(fd);
-        std::remove(templ);
-    }
-    return std::string(templ) + ".tke1";
+    return taiyin_test::make_unused_path("taiyin-kepler", ".tke1");
 }
 
 std::string make_temp_missing_path() {
-    char templ[] = "/tmp/taiyin-missing-XXXXXX";
-    const int fd = mkstemp(templ);
-    if (fd >= 0) {
-        close(fd);
-        std::remove(templ);
-    }
-    return std::string(templ);
+    return taiyin_test::make_unused_path("taiyin-missing");
 }
 
 void write_vector_file(const std::string& path, double x, double y, double z) {

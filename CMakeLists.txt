@@ -104,6 +104,15 @@ if(MSVC)
     add_compile_definitions(_USE_MATH_DEFINES)
 endif()
 
+# The long-range series is ported from a binary64 JS evaluator. Implicit
+# contraction changes its accumulated high-frequency phases at remote epochs.
+# Keep the reference arithmetic for this translation unit only; do not change
+# the floating-point options of numerical kernels or explicit FMA calls.
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND NOT MSVC)
+    set_source_files_properties(src/long_range_analytic.cpp
+        PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+endif()
+
 set(TAIYIN_NATIVE_CORE_SOURCES
     src/angle.cpp
     src/apparent_position.cpp
@@ -919,6 +928,13 @@ add_executable(test_sxwnl_solar_oracles
     tests/test_sxwnl_solar_oracles.cpp
     legacy/sxwnl/eclipse/solar_eclipse_sxwnl.cpp
 )
+# The legacy reference reproduces the JS intermediate rounding. Do not let
+# implicit contraction change that reference; the production eclipse solver
+# and its explicit FMA operations are unaffected.
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND NOT MSVC)
+    set_source_files_properties(legacy/sxwnl/eclipse/solar_eclipse_sxwnl.cpp
+        PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+endif()
 target_include_directories(test_sxwnl_solar_oracles PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}
     ${CMAKE_CURRENT_SOURCE_DIR}/src

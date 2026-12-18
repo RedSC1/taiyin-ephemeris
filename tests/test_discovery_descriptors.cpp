@@ -17,7 +17,7 @@
 #include <cstring>
 #include <iostream>
 #include <string>
-#include <unistd.h>
+#include "test_temp_path.h"
 #include <vector>
 
 namespace {
@@ -55,9 +55,7 @@ std::string repo_path(const std::string& suffix) {
 }
 
 std::string make_temp_directory() {
-    char pattern[] = "/tmp/taiyin-discovery-XXXXXX";
-    char* root = mkdtemp(pattern);
-    return root ? std::string(root) : std::string();
+    return taiyin_test::make_temp_directory("taiyin-discovery");
 }
 
 taiyin::internal::KeplerElements make_element(int target_id, double semi_major_axis_au) {
@@ -190,9 +188,9 @@ void test_kepler_file_discovery(int* failures) {
     expect_true(find_descriptor(generic_descriptors, USER_TARGET_A) != 0, "generic descriptor A", failures);
     expect_true(find_descriptor(generic_descriptors, USER_TARGET_B) != 0, "generic descriptor B", failures);
 
-    unlink(path_a.c_str());
-    unlink(path_b.c_str());
-    rmdir(temp_root.c_str());
+    std::remove(path_a.c_str());
+    std::remove(path_b.c_str());
+    taiyin_test::remove_directory(temp_root.c_str());
 }
 
 void test_tkc1_packaged_discovery(int* failures) {

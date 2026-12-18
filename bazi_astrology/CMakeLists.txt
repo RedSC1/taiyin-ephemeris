@@ -67,6 +67,12 @@ if(TAIYIN_BUILD_MODULAR_C_API)
         CXX_VISIBILITY_PRESET hidden
         VISIBILITY_INLINES_HIDDEN YES
     )
+    # Hide weak C++ template instantiations as well as ordinary implementation
+    # symbols on ELF, matching the Ziwei module's C-only export policy.
+    if(UNIX AND NOT APPLE)
+        target_link_options(taiyin_bazi PRIVATE
+            "-Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/cmake/taiyin_bazi_exports.map")
+    endif()
     if(TARGET taiyin_bazi_shen_sha_tables_check)
         add_dependencies(taiyin_bazi taiyin_bazi_shen_sha_tables_check)
     endif()

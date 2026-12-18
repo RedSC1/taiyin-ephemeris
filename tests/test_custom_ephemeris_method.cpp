@@ -11,7 +11,7 @@
 #include <fstream>
 #include <new>
 #include <string>
-#include <unistd.h>
+#include "test_temp_path.h"
 #include <vector>
 
 namespace {
@@ -319,13 +319,7 @@ bool quadratic_position(const taiyin::SplitJulianDate& jd_tdb, const void* data,
 }
 
 std::string make_temp_file_path(const char* name) {
-    char templ[256];
-    std::snprintf(templ, sizeof(templ), "/tmp/taiyin-%s-XXXXXX", name);
-    const int fd = mkstemp(templ);
-    if (fd >= 0) {
-        close(fd);
-    }
-    return std::string(templ);
+    return taiyin_test::make_temp_file(std::string("taiyin-") + name);
 }
 
 void write_vector_file(const std::string& path, double x, double y, double z) {

@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
+#include <iomanip>
 #include <string>
 
 namespace {
@@ -505,7 +506,45 @@ int main(int argc, char** argv) {
         || exact_qiyun.start_jd_ut != exact_jie.jd_ut
         || std::fabs(clock_difference_seconds(
             exact_qiyun.start_civil_time, exact_civil)) > 1.0e-8) {
+        std::cerr << std::setprecision(17)
+                  << "interval days=" << exact_qiyun.jie_interval_days
+                  << ", start delta seconds=" << (exact_qiyun.start_jd_ut - exact_jie.jd_ut) * taiyin::SECONDS_PER_DAY
+                  << ", clock delta seconds=" << clock_difference_seconds(exact_qiyun.start_civil_time, exact_civil)
+                  << '\n';
         return fail("exact Jie must start qi-yun immediately");
+    }
+
+    // At an exact Jie the elapsed duration is zero. Even when the supplied
+    // chart clock has a fractional second that would round differently if
+    // rebuilt via the first of the month, both inputs must be preserved.
+    const double clock_adjustments[] = {-5.0e-8, -1.0e-8, 1.0e-8, 5.0e-8};
+    const taiyin::bazi::BaziContext* exact_models[] = {&bazi, &julian_bazi, &tropical_bazi};
+    const int32_t exact_genders[] = {taiyin::bazi::BaziGenderMale, taiyin::bazi::BaziGenderFemale};
+    for (const auto* model : exact_models) {
+        for (int32_t gender : exact_genders) {
+            for (double adjustment : clock_adjustments) {
+                taiyin::CalendarDateTime clock = exact_civil;
+                clock.second += adjustment;
+                if (clock.second < 0.0 || clock.second >= 60.0) continue;
+                taiyin::bazi::BaziQiYunResult result;
+                if (!expect_status(taiyin::bazi::calculate_qiyun(
+                        model, &calendar, exact_jie.jd_ut, clock, &fortune_chart,
+                        gender, &result, &diagnostic),
+                        "calculate exact-boundary qi-yun with fractional clock")
+                    || result.jie_interval_days != 0.0 || result.start_jd_ut != exact_jie.jd_ut
+                    || result.start_civil_time.year != clock.year
+                    || result.start_civil_time.month != clock.month
+                    || result.start_civil_time.day != clock.day
+                    || result.start_civil_time.hour != clock.hour
+                    || result.start_civil_time.minute != clock.minute
+                    || result.start_civil_time.second != clock.second) {
+                    std::cerr << std::setprecision(17) << "interval days=" << result.jie_interval_days
+                              << ", start delta seconds=" << (result.start_jd_ut - exact_jie.jd_ut) * taiyin::SECONDS_PER_DAY
+                              << ", clock delta seconds=" << clock_difference_seconds(result.start_civil_time, clock) << '\n';
+                    return fail("zero-duration qi-yun must preserve both input clocks exactly");
+                }
+            }
+        }
     }
 
     const taiyin::CalendarDateTime leap_qiyun_civil = {

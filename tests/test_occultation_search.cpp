@@ -26,7 +26,7 @@
 #include <iostream>
 #include <string>
 #include <vector>
-#include <unistd.h>
+#include "test_temp_path.h"
 
 namespace {
 
@@ -344,9 +344,7 @@ bool initialize_de441_runtime(const std::string& de441, int* failures) {
 }
 
 std::string make_temp_dir() {
-    char templ[] = "/tmp/taiyin-occultation-search-XXXXXX";
-    char* path = mkdtemp(templ);
-    return path ? std::string(path) : std::string();
+    return taiyin_test::make_temp_directory("taiyin-occultation-search");
 }
 
 double normalize_degrees(double degrees) {

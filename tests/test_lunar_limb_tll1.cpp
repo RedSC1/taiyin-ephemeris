@@ -1,4 +1,5 @@
 #include "taiyin/lunar_limb_tll1.h"
+#include "test_temp_path.h"
 
 #include <cmath>
 #include <cstdlib>
@@ -143,7 +144,7 @@ void test_extreme_finite_position_angles() {
 
 void test_file_load_and_validation() {
     std::vector<uint8_t> bytes = make_model();
-    const char* path = "/tmp/taiyin_test_lunar_limb.tll1";
+    const std::string path = taiyin_test::make_temp_file("taiyin-lunar-limb", ".tll1");
     {
         std::ofstream stream(path, std::ios::binary);
         stream.write(reinterpret_cast<const char*>(&bytes[0]), bytes.size());
@@ -155,7 +156,7 @@ void test_file_load_and_validation() {
         "load mapped model file");
     expect_true(model.file.is_open(), "mapped model owns file");
     taiyin::tll1_lunar_limb_destroy(&model);
-    std::remove(path);
+    std::remove(path.c_str());
 
     bytes[0] = 'X';
     expect_true(

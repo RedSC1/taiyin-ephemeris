@@ -156,7 +156,11 @@ bool parse_opm2_summary(
 ) noexcept;
 
 inline double opm2_grid_boundary(double origin_jd, double period_days, int64_t index) noexcept {
-    return origin_jd + static_cast<double>(index) * period_days;
+    // The OPM2 generator computes the product and sum as two binary64
+    // operations. Contracting them into an FMA can shift the seam by one
+    // JD ulp and assign a split-date request to the wrong polynomial.
+    volatile double offset = static_cast<double>(index) * period_days;
+    return origin_jd + offset;
 }
 
 // Resolve a segment inside a covered file. Outer bounds belong to EPHE;

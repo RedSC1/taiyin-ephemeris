@@ -11,7 +11,7 @@
 #include <iostream>
 #include <limits>
 #include <string>
-#include <unistd.h>
+#include "test_temp_path.h"
 
 namespace {
 
@@ -91,9 +91,7 @@ bool initialize_runtime(int* failures) {
 }
 
 std::string make_temp_dir() {
-    char templ[] = "/tmp/taiyin-heliacal-XXXXXX";
-    char* path = mkdtemp(templ);
-    return path ? std::string(path) : std::string();
+    return taiyin_test::make_temp_directory("taiyin-heliacal");
 }
 
 bool install_test_star(int* failures) {

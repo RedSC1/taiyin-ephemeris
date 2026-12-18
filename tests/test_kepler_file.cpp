@@ -15,7 +15,7 @@
 #include <iostream>
 #include <limits>
 #include <string>
-#include <unistd.h>
+#include "test_temp_path.h"
 #include <vector>
 
 namespace {
@@ -45,13 +45,7 @@ void expect_near(double actual, double expected, double tolerance, const char* l
 }
 
 std::string temp_path(const char* suffix) {
-    char templ[] = "/tmp/taiyin-kepler-file-XXXXXX";
-    int fd = mkstemp(templ);
-    if (fd >= 0) {
-        close(fd);
-        std::remove(templ);
-    }
-    return std::string(templ) + suffix;
+    return taiyin_test::make_unused_path("taiyin-kepler-file", suffix);
 }
 
 void write_text_file(const std::string& path, const char* text) {
@@ -172,9 +166,9 @@ void test_save_user_kepler_default_directory(int* failures) {
     expect_true(descriptor.path == saved_path, "saved user descriptor path", failures);
 
     std::remove(saved_path.c_str());
-    rmdir(expected_dir.c_str());
-    rmdir((data_root + "/kepler").c_str());
-    rmdir(data_root.c_str());
+    taiyin_test::remove_directory(expected_dir.c_str());
+    taiyin_test::remove_directory((data_root + "/kepler").c_str());
+    taiyin_test::remove_directory(data_root.c_str());
 }
 
 void test_rejects_bad_files(int* failures) {
@@ -293,10 +287,7 @@ void test_hamburg_neely(const std::string& path, int* failures) {
 void test_hamburg_barycentric_route(const std::string& catalog_path, int* failures) {
     using namespace taiyin;
     using namespace taiyin::runtime;
-    char fixture_directory[] = "/tmp/taiyin-hamburg-route-XXXXXX";
-    const bool made_directory = mkdtemp(fixture_directory) != nullptr;
-    expect_true(made_directory, "create temporary SPK fixture directory", failures);
-    if (!made_directory) return;
+    const std::string fixture_directory = taiyin_test::make_temp_directory("taiyin-hamburg-route");
     const std::string external = std::string(fixture_directory) + "/external.bsp";
     const std::string de441 = std::string(fixture_directory) + "/de441.bsp";
     const std::string de440 = std::string(fixture_directory) + "/de440.bsp";
@@ -376,15 +367,12 @@ void test_hamburg_barycentric_route(const std::string& catalog_path, int* failur
     std::remove(external.c_str());
     std::remove(de441.c_str());
     std::remove(de440.c_str());
-    rmdir(fixture_directory);
+    taiyin_test::remove_directory(fixture_directory.c_str());
 }
 
 void test_hamburg_open_coverage_opc(const std::string& catalog_path, int* failures) {
     using namespace taiyin::internal;
-    char root[] = "/tmp/taiyin-hamburg-opc-XXXXXX";
-    const bool made_root = mkdtemp(root) != nullptr;
-    expect_true(made_root, "create temp OPC directory", failures);
-    if (!made_root) return;
+    const std::string root = taiyin_test::make_temp_directory("taiyin-hamburg-opc");
     const std::string copy = std::string(root) + "/hamburg-neely.tkc1";
     const std::string opc = std::string(root) + "/index.opc";
     std::ifstream in(catalog_path, std::ios::binary);
@@ -409,7 +397,7 @@ void test_hamburg_open_coverage_opc(const std::string& catalog_path, int* failur
     }
     std::remove(opc.c_str());
     std::remove(copy.c_str());
-    rmdir(root);
+    taiyin_test::remove_directory(root.c_str());
 }
 
 }  // namespace

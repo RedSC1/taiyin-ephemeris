@@ -13,7 +13,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <string>
-#include <unistd.h>
+#include "test_temp_path.h"
 
 namespace {
 
@@ -83,9 +83,7 @@ bool initialize_runtime(int* failures) {
 }
 
 std::string make_temp_dir() {
-    char templ[] = "/tmp/taiyin-star-visibility-XXXXXX";
-    char* path = mkdtemp(templ);
-    return path ? std::string(path) : std::string();
+    return taiyin_test::make_temp_directory("taiyin-star-visibility");
 }
 
 taiyin::internal::Tsf1StarEntry make_star(

@@ -67,6 +67,10 @@ tau = 2 * ((t - t0) + L) / (P + L + R) - 1
 `MEAN_APSIS_SHARED_SHAPE_V1` 和 `AFFINE_MEAN_PERIHELION`，不需要时钟修正表。
 切比雪夫位置残差仍然用。
 
+仿射网格的切点 `origin + index * period` 与生成器一致，分两次进行 float64
+乘加舍入，不使用融合乘加。因此无论编译器是否启用 FMA，切点附近的 split JD
+都按相同的规则选择所属分段。
+
 ## 怎么生成，怎么验证
 
 早期生产流程是先取样拟合，再对量化后的系数做 polish。新版 DE442 数据包中，除

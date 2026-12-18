@@ -12,7 +12,7 @@
 #include <limits>
 #include <string>
 #include <sys/stat.h>
-#include <unistd.h>
+#include "test_temp_path.h"
 #include <vector>
 
 namespace {
@@ -40,10 +40,7 @@ void expect_near(double actual, double expected, double tolerance, const char* l
 }
 
 std::string make_temp_dir() {
-    char templ[] = "/tmp/taiyin-star-file-XXXXXX";
-    char* path = mkdtemp(templ);
-    assert(path);
-    return std::string(path);
+    return taiyin_test::make_temp_directory("taiyin-star-file");
 }
 
 void write_text_file(const std::string& path, const char* text) {
@@ -98,7 +95,7 @@ void test_save_load_roundtrip(int* failures) {
     }
 
     std::remove(path.c_str());
-    rmdir(root.c_str());
+    taiyin_test::remove_directory(root.c_str());
 }
 
 void test_default_user_directory(int* failures) {
@@ -122,9 +119,9 @@ void test_default_user_directory(int* failures) {
     expect_true(default_user_star_directory() == "data/stars/user", "default user star directory", failures);
 
     std::remove(saved_path.c_str());
-    rmdir(expected_dir.c_str());
-    rmdir((root + "/stars").c_str());
-    rmdir(root.c_str());
+    taiyin_test::remove_directory(expected_dir.c_str());
+    taiyin_test::remove_directory((root + "/stars").c_str());
+    taiyin_test::remove_directory(root.c_str());
 }
 
 void test_invalid_files(int* failures) {
@@ -148,7 +145,7 @@ void test_invalid_files(int* failures) {
     std::remove(bad_magic.c_str());
     std::remove(bad_version.c_str());
     std::remove(missing_required.c_str());
-    rmdir(root.c_str());
+    taiyin_test::remove_directory(root.c_str());
 }
 
 void test_build_tsc1_bytes_and_provider(int* failures) {
@@ -203,7 +200,7 @@ void test_build_tsc1_bytes_and_provider(int* failures) {
 
     provider.close();
     std::remove(path.c_str());
-    rmdir(root.c_str());
+    taiyin_test::remove_directory(root.c_str());
 }
 
 void test_discovery(int* failures) {
@@ -245,7 +242,7 @@ void test_discovery(int* failures) {
 
     std::remove(path.c_str());
     std::remove(ignored.c_str());
-    rmdir(root.c_str());
+    taiyin_test::remove_directory(root.c_str());
 }
 
 }  // namespace

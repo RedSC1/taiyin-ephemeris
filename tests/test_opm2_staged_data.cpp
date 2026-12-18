@@ -290,7 +290,14 @@ void test_opm2_file_and_segment_boundaries(int* failures) {
     // The EPHE endpoint is shared by 025/026. It need not be the same
     // double as a platform's reconstruction from the affine GRID.
     const double file_cut = 2601400.115192684;
-    const double right_inner_cut = opm2_grid_boundary(origin, period, cut_index + 1);
+    // Two independent float64 operations in the Python writer give this
+    // exact value. An FMA instead produces the adjacent smaller double.
+    const double right_inner_cut = 2601624.8158086087;
+    volatile double runtime_origin = origin;
+    volatile double runtime_period = period;
+    volatile int runtime_index = cut_index + 1;
+    expect_near(opm2_grid_boundary(runtime_origin, runtime_period, runtime_index),
+        right_inner_cut, 0.0, "OPM2 reader uses the generator's binary64 grid boundary", failures);
     EphemerisBlockDescriptor files[2];
     std::vector<uint8_t> bytes[2];
     for (int side = 0; side < 2; ++side) {

@@ -991,11 +991,12 @@ void test_batch_manual_matrix_matches_single(int* failures) {
     double batch_lon_acc[3];
     double batch_lat_acc[3];
     double batch_distance_acc[3];
+    const int target_indices[3] = {0, 0, 0};
     expect_true(
         calc_apparent_batch_with_matrix(
             split_jd(100.0),
             3,
-            (const int[]){ 0, 0, 0 },
+            target_indices,
             targets,
             0,
             &observer_block,
@@ -1156,11 +1157,12 @@ void test_batch_convenience_and_light_time(int* failures) {
     double with_matrix_light_time[2];
     double with_matrix_light_time_rate[2];
     int with_matrix_iterations[2];
+    const int target_indices[2] = {0, 0};
     expect_true(
         calc_apparent_batch_with_matrix(
             split_jd(100.0),
             2,
-            (const int[]){ 0, 0 },
+            target_indices,
             targets,
             0,
             &observer_block,
@@ -1228,7 +1230,7 @@ void test_batch_convenience_and_light_time(int* failures) {
             split_jd(100.0),
             split_jd(100.0),
             2,
-            (const int[]){ 0, 0 },
+            target_indices,
             targets,
             0,
             &observer_block,

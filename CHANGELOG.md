@@ -25,6 +25,11 @@
   unnecessary route and descriptor copies. Numerical and source-selection
   behavior is unchanged in the regression tests; see the
   [native benchmarks](benchmark/native_comparison/README.md).
+- Make OPM2 affine segment boundaries use the generator's two binary64
+  operations even on FMA-capable builds, and preserve the input clocks
+  unchanged at an exact zero-duration BaZi qi-yun. Keep long-range reference
+  arithmetic consistent across compilers, restrict ELF BaZi exports to the C
+  ABI, and make native test fixtures portable to Windows.
 - Retain the 600-year DE441 OPM2 product as a regression fixture under
   `tests/data/de441-600y`. The default major-body data directory now
   contains only DE442 OPM2; the fixture's bytes and numerical baselines

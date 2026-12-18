@@ -86,6 +86,10 @@ fitting, writing, and verification. There was no need to choose a different
 nominal percentage. Once the generator and reader agreed
 on the domain, the plain affine grid passed the dense readback test. The
 current OPM2 reader uses the stored float64 period and padding fields.
+The affine boundary `origin + index * period` uses two binary64 operations,
+as in the generator, rather than a fused multiply-add. Consequently a
+split-date query near a segment seam has the same segment ownership on
+FMA-capable and non-FMA builds.
 The bundled Mercury model is `MEAN_APSIS_SHARED_SHAPE_V1` on an
 `AFFINE_MEAN_PERIHELION` grid, with no clock correction. It still uses
 Chebyshev position residuals.

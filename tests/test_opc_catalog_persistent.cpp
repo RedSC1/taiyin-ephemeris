@@ -18,7 +18,7 @@
 #include <cstring>
 #include <iostream>
 #include <string>
-#include <unistd.h>
+#include "test_temp_path.h"
 #include <vector>
 
 namespace {
@@ -70,10 +70,7 @@ void expect_near(double actual, double expected, double tolerance, const char* l
 }
 
 std::string make_temp_dir() {
-    char templ[] = "/tmp/taiyin-opc-XXXXXX";
-    char* path = mkdtemp(templ);
-    assert(path);
-    return std::string(path);
+    return taiyin_test::make_temp_directory("taiyin-opc");
 }
 
 bool write_file(const std::string& path, const char* contents) {

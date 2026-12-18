@@ -649,7 +649,13 @@ Status calculate_qiyun(
 
     SplitJulianDate start_jd_ut;
     CalendarDateTime start_civil;
-    if (context->config.qiyun_time_model == BaziQiYunTraditionalCalendar) {
+    if (interval_days == 0.0) {
+        // An exact Jie means immediate qi-yun, regardless of time model.
+        // Rebuilding the civil date (even with zero offsets) can perturb its
+        // fractional day when adding the day of the month back to the first.
+        start_jd_ut = birth_jd_ut;
+        start_civil = birth_civil_time;
+    } else if (context->config.qiyun_time_model == BaziQiYunTraditionalCalendar) {
         double elapsed_days = 0.0;
         if (!add_calendar_components(
                 birth_civil_time,

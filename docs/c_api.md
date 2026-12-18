@@ -15,7 +15,7 @@ build includes the ABI in its name (`taiyin-11.dll` and `taiyin-11.lib`);
 the modular Windows build uses `taiyin.dll`.
 Query `taiyin_get_c_abi_version()` before
 using a dynamically discovered library. `taiyin_get_library_version()` reports
-the independent semantic library version, currently `1.0.0` (C ABI 11).
+the independent semantic library version, e.g. `1.4.0` (C ABI 11).
 Rebuild bindings and optional modules together with the core when upgrading
 from ABI 10. ABI 11 includes the explicit Ziwei chart-clock conversion, flow
 navigation and reverse-search C entry points.
