@@ -1,0 +1,29 @@
+engine	workload	operations	forward_median_us	reverse_median_us
+Taiyin C++	sun-sequential	4096	18.977580	19.015862
+Taiyin C++	chart-sequential	4096	129.083835	130.224865
+Taiyin C++	sun-spread	4096	19.995662	20.146079
+Taiyin C++	chart-spread	4096	132.815695	135.531327
+Taiyin C++	solar-consecutive	68	670.765353	681.370779
+Taiyin C++	lunar-consecutive	69	516.110232	521.520290
+Taiyin C++	local-solar-dallas	30	4949.434533	5110.622367
+RustEph	sun-sequential	4096	16.274475	16.473733
+RustEph	chart-sequential	4096	121.975437	122.226034
+RustEph	sun-spread	4096	27.913560	28.153907
+RustEph	chart-spread	4096	147.683025	148.460282
+RustEph	solar-consecutive	68	690.785765	686.325191
+RustEph	lunar-consecutive	69	419.963725	423.222203
+RustEph	local-solar-dallas	30	4289.656300	4267.901367
+Swiss 2.10.03	sun-sequential	4096	12.535311	12.483874
+Swiss 2.10.03	chart-sequential	4096	49.761152	49.468475
+Swiss 2.10.03	sun-spread	4096	26.413881	26.735903
+Swiss 2.10.03	chart-spread	4096	80.692262	80.977912
+Swiss 2.10.03	solar-consecutive	68	1443.991559	1461.643309
+Swiss 2.10.03	lunar-consecutive	69	853.732072	857.635652
+Swiss 2.10.03	local-solar-dallas	30	5615.774800	5696.966833
+Swiss 3.00.01	sun-sequential	4096	14.861377	15.101587
+Swiss 3.00.01	chart-sequential	4096	59.649296	60.039250
+Swiss 3.00.01	sun-spread	4096	31.005158	31.313029
+Swiss 3.00.01	chart-spread	4096	95.694939	96.232533
+Swiss 3.00.01	solar-consecutive	68	1909.003471	1909.730250
+Swiss 3.00.01	lunar-consecutive	69	1168.430174	1167.651362
+Swiss 3.00.01	local-solar-dallas	30	9228.239433	9440.873433
