@@ -55,8 +55,8 @@ void expect_near(
 std::string packaged_data_root() {
     const char* root = std::getenv("TAIYIN_REPO_ROOT");
     return root && root[0] != '\0'
-        ? std::string(root) + "/data/ephemerides/opm2/major-bodies/600y"
-        : "../data/ephemerides/opm2/major-bodies/600y";
+        ? std::string(root) + "/tests/data/de441-600y"
+        : "../tests/data/de441-600y";
 }
 
 bool initialize_runtime(int* failures) {

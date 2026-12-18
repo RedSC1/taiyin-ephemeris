@@ -106,8 +106,8 @@ void test_ganzhi_rules() {
 void test_four_pillars() {
     const char* root = std::getenv("TAIYIN_REPO_ROOT");
     const std::string data_root = root && root[0] != '\0'
-        ? std::string(root) + "/data/ephemerides/opm2/major-bodies/600y"
-        : "../data/ephemerides/opm2/major-bodies/600y";
+        ? std::string(root) + "/tests/data/de441-600y"
+        : "../tests/data/de441-600y";
     const char* paths[] = {data_root.c_str()};
     taiyin::runtime::EphemerisRuntimeConfig runtime_config;
     runtime_config.source_paths = paths;

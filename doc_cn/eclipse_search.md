@@ -117,7 +117,7 @@ Taiyin 对比使用和 TS/sxwnl regression fixtures 相同的模型 preset：
 
 | Setting | Value |
 | --- | --- |
-| Ephemeris data | Taiyin OPM2 major-bodies 600y files |
+| 星历数据 | 太阴星历 DE441 OPM2 测试数据（`tests/data/de441-600y`） |
 | Shadow model | `ECLIPSE_SHADOW_CHAUVENET` |
 | Shadow Earth scale | `1.02 * 0.998340` |
 | Shadow Sun scale | `1.02` |
@@ -542,7 +542,8 @@ cmake --build build --target example_eclipse_search
 ```
 
 数据根目录参数可以省略。程序会依次尝试命令行参数、`TAIYIN_DATA_ROOT`
-和 `./data`。使用仓库内 600 年数据成功运行时，输出类似：
+和 `./data`。默认采用 DE442；下面是使用 DE441 600 年测试数据
+（`tests/data/de441-600y`）时记录的示例输出：
 
 ```text
 Next total lunar eclipse: 2025-03-14 06:58:46.7 UT, umbral magnitude=1.183066

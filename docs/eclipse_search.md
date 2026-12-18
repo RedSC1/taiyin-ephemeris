@@ -137,7 +137,7 @@ The Taiyin comparison uses the same model preset as the TS/sxwnl regression fixt
 
 | Setting | Value |
 | --- | --- |
-| Ephemeris data | Taiyin OPM2 major-bodies 600y files |
+| Ephemeris data | Taiyin Ephemeris DE441 OPM2 test fixture (`tests/data/de441-600y`) |
 | Shadow model | `ECLIPSE_SHADOW_CHAUVENET` |
 | Shadow Earth scale | `1.02 * 0.998340` |
 | Shadow Sun scale | `1.02` |
@@ -546,6 +546,32 @@ radius. `Chauvenet` is a valid alternative lunar shadow convention, but
 its contacts and magnitudes should not be directly compared to NASA
 catalog values.
 
+Applications can register numeric eclipse model entries with
+`dispatch::add_eclipse_shadow_model` and `dispatch::add_eclipse_moon_radius_model`.
+Use IDs at or above the corresponding `*_CUSTOM_START` (1000); all scale
+factors and the radius in km must be positive and finite. Built-in and duplicate
+IDs are rejected. Select the registered ID using the native context setters;
+an unknown ID returns `TAIYIN_ERROR_INVALID_ARGUMENT` without changing the
+selection. The shadow model affects lunar geometry, while the circular lunar
+radius is shared by solar and lunar eclipses. The C ABI's
+`taiyin_context_set_eclipse_models` can select IDs registered in the same
+runtime through C++; it does not introduce a separate C registration API.
+
+```cpp
+// Setup only; ctx is an initialized NativeCalcContext.
+if (!dispatch::add_eclipse_shadow_model(
+        dispatch::EclipseShadowModelEntry(1024, 1.03, 1.0, 1.0))
+    || !dispatch::add_eclipse_moon_radius_model(
+        dispatch::EclipseMoonRadiusModelEntry(1025, 1740.0))) {
+    throw std::runtime_error("eclipse model registration failed");
+}
+// Check both returned Status values before computing an eclipse.
+if (native_context_set_eclipse_shadow_model(&ctx, 1024) != TAIYIN_STATUS_OK
+    || native_context_set_eclipse_moon_radius_model(&ctx, 1025) != TAIYIN_STATUS_OK) {
+    throw std::runtime_error("eclipse model selection failed");
+}
+```
+
 For central solar eclipses, the global classifier evaluates the signed
 core radius at greatest eclipse and at the limiting surface points for
 `C1/C4`. Sampling a fixed ten seconds inside the center line can miss a
@@ -678,8 +704,9 @@ cmake --build build --target example_eclipse_search
 ```
 
 The data-root argument is optional. The program tries the argument first, then
-`TAIYIN_DATA_ROOT`, then `./data`. A successful run with the bundled 600-year
-data prints output similar to:
+`TAIYIN_DATA_ROOT`, then `./data`, which now defaults to DE442. The following
+example output was recorded with the DE441 600-year test fixture
+(`tests/data/de441-600y`):
 
 ```text
 Next total lunar eclipse: 2025-03-14 06:58:46.7 UT, umbral magnitude=1.183066

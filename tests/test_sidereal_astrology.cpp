@@ -301,7 +301,7 @@ bool initialize_runtime(int* failures) {
         ++*failures;
         return false;
     }
-    const std::string opm2_root = std::string(root) + "/data/ephemerides/opm2/major-bodies/600y";
+    const std::string opm2_root = std::string(root) + "/tests/data/de441-600y";
     const char* paths[] = { opm2_root.c_str() };
     taiyin::runtime::EphemerisRuntimeConfig config;
     config.source_paths = paths;

@@ -70,6 +70,13 @@ WebEclipseReply* taiyin_web_astronomy_callbacks(int operation,const double* inpu
    else if(kind==1)code=taiyin_register_ayanamsha_model_with_token(id,web_custom_ayanamsha,model,user,&registration);
    else if(kind==2)code=taiyin_register_house_system_model_with_token(id,web_custom_houses,model,user,&registration);
    astr_pack_u64(registration,reply->values);
+  }else if(operation==2){
+   taiyin_split_julian_date reference={};
+   astr_read(reference,in);
+   const double offset=astr_scalar<double>(in);
+   if(kind!=1||in.cursor!=in.count)throw std::invalid_argument("invalid reference epoch model");
+   code=taiyin_register_reference_epoch_ayanamsha_model(id,&reference,offset,&registration);
+   astr_pack_u64(registration,reply->values);
   }else if(operation==1){
    registration=astr_u64(in);if(in.cursor!=in.count)throw std::invalid_argument("trailing callback input");
    if(kind==0){

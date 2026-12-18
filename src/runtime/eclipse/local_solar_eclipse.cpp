@@ -417,6 +417,7 @@ Status eval_local_topocentric_geometry_from_vectors(
     const double sun_dist_km = norm3(topo_sun);
     const double moon_dist_km = norm3(topo_moon);
     const double moon_radius = eclipse_moon_radius_km(context->eclipse_moon_radius_model_id);
+    if (!(moon_radius > 0.0)) return TAIYIN_ERROR_INVALID_ARGUMENT;
 
     *out_separation_deg = angular_separation_rad(topo_sun, topo_moon) * 180.0 / TAIYIN_PI;
     *out_sun_radius_deg = std::atan2(kSunRadiusKm, sun_dist_km) * 180.0 / TAIYIN_PI;
@@ -536,11 +537,13 @@ Status eval_local_station_geometry(
     const Status status = eval_local_station_vectors_km(
         context, jd_tt, flags, longitude_rad, latitude_rad, height_m, moon_km, sun_km, &gast, diagnostic);
     if (status != TAIYIN_STATUS_OK) return status;
+    const double moon_radius = eclipse_moon_radius_km(context->eclipse_moon_radius_model_id);
+    if (!(moon_radius > 0.0)) return TAIYIN_ERROR_INVALID_ARGUMENT;
 
     *out_separation_deg = angular_separation_rad(sun_km, moon_km) * 180.0 / TAIYIN_PI;
     *out_sun_radius_deg = std::atan2(kSunRadiusKm, norm3(sun_km)) * 180.0 / TAIYIN_PI;
     *out_moon_radius_deg = std::atan2(
-        eclipse_moon_radius_km(context->eclipse_moon_radius_model_id), norm3(moon_km)) * 180.0 / TAIYIN_PI;
+        moon_radius, norm3(moon_km)) * 180.0 / TAIYIN_PI;
     const Vector3 sun_au = {sun_km[0] / kAuKm, sun_km[1] / kAuKm, sun_km[2] / kAuKm};
     const HorizontalCoordinates horizontal = topocentric_position_to_horizontal(
         sun_au, gast + longitude_rad, latitude_rad);
@@ -619,6 +622,7 @@ Status eval_local_topocentric_separation_radii(
     const double sun_dist_km = norm3(topo_sun);
     const double moon_dist_km = norm3(topo_moon);
     double moon_radius = eclipse_moon_radius_km(context->eclipse_moon_radius_model_id);
+    if (!(moon_radius > 0.0)) return TAIYIN_ERROR_INVALID_ARGUMENT;
     const double smooth_moon_radius_deg = std::atan2(moon_radius, moon_dist_km) * 180.0 / TAIYIN_PI;
     const double sun_radius_deg = std::atan2(kSunRadiusKm, sun_dist_km) * 180.0 / TAIYIN_PI;
     if (use_lunar_limb) {
@@ -800,6 +804,7 @@ Status eval_local_topocentric_xy(
     const double sun_dist_km = norm3(topo_sun);
     const double moon_dist_km = norm3(topo_moon);
     const double moon_radius = eclipse_moon_radius_km(context->eclipse_moon_radius_model_id);
+    if (!(moon_radius > 0.0)) return TAIYIN_ERROR_INVALID_ARGUMENT;
 
     const double sr = std::atan2(kSunRadiusKm, sun_dist_km) * 180.0 / TAIYIN_PI;
     const double mr = std::atan2(moon_radius, moon_dist_km) * 180.0 / TAIYIN_PI;
@@ -1631,6 +1636,7 @@ bool try_local_solar_station_track_contacts(
     const auto peak = out->maximum_jd_tt;
     const double x_max = (peak - track.center) / LocalSolarPeakTrack::half_days;
     const double moon_radius = eclipse_moon_radius_km(context->eclipse_moon_radius_model_id);
+    if (!(moon_radius > 0.0)) return false;
     const auto seeds = [&](bool inner, SplitJulianDate& before, SplitJulianDate& after) {
         const auto scalar = [&](double x) {
             double moon[3], sun[3];

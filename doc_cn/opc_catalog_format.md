@@ -127,7 +127,7 @@ string table 第一个字节必须是 `NUL`。每个 descriptor 的 `path_offset
 OPC 不写绝对路径。Loader 会把相对路径和 catalog root 拼接：
 
 ```text
-major-bodies/600y/mars.opm2
+major-bodies/de442-full/mars.opm2
 asteroids/600y/ceres.opm2
 cob/full/jupiter_cob.opm2
 kepler/sbdb/sbdb-tier0-core.tkc1

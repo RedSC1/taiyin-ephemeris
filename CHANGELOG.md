@@ -19,11 +19,22 @@
   available, and skips unrequested derivatives. Update the bundled DE442 OPM2
   data, including the degree-32 Moon. Full-range DE441 OPM2 v2 remains a
   separate download.
+- Retain the 600-year DE441 OPM2 product as a regression fixture under
+  `tests/data/de441-600y`. The default major-body data directory now
+  contains only DE442 OPM2; the fixture's bytes and numerical baselines
+  are unchanged, and the packaged OPC indexes no longer include it.
 - [Sidereal astrology](docs/astrology_sidereal.md): add explicit reference-plane
   projections and geometric placement options. Correct the far-range DE441
   lunar apogee fit near its coverage boundary.
 - Add an explicitly loaded [Hamburg/Neely TKC1 catalog](extras/hamburg-neely/README.md)
   with eight fictional orbits. This optional catalog is not loaded by default.
+- Expose existing heliacal extinction, twilight, moonlight and visual-threshold
+  component IDs as C enum constants for decoding result fields. Profile selection
+  and result layouts are unchanged.
+- Preserve full-width custom lunar-shadow and lunar-radius model IDs in native
+  contexts and C ABI selection. Reject duplicate, invalid or unregistered
+  models rather than silently selecting a different model. Recompile native
+  C++ clients using `NativeCalcContext`; the opaque C handle and ABI 11 are unchanged.
 - Keep C ABI 11 and existing public result layouts. Python and Dart releases
   select their native engine version independently.
 

@@ -1,0 +1,248 @@
+{
+  "product": "taiyin-opm2-de441-full-v2",
+  "archive_sha256": "3d529b2ccd96d152ecf693aef722905e5151182f694de0f89c226e2890bcf739",
+  "reference_spk_sha256": "9a824e6a8ce3d39f8a513b17278ff7b7ad226f964c76d2019b0a51d8808d6ff5",
+  "reference_evaluator": "jplephem 2.24",
+  "native_evaluator": "Taiyin Ephemeris C++ position-only OPM2 reader",
+  "mean_and_p99_sampling": "interior epochs only",
+  "max_sampling": "interior, boundary and peak refinement epochs; see supplemental_lunar_peak for the additional published lunar peak check",
+  "coverage_jd_tdb": [
+    -3096455.499990447,
+    7996074.5000091065
+  ],
+  "nodes_per_lunar_segment": 24,
+  "phase": 0.73127,
+  "interior_epochs": 9661608,
+  "boundary_epochs": 10423454,
+  "boundary_internal_cuts": 3474484,
+  "boundary_offset_ms": 2,
+  "peak_refinement_epochs": 73764,
+  "supplemental_lunar_peak": {
+    "epochs": 4097,
+    "published_peak_jd_tdb": 7918286.367320982,
+    "reproduced_error_mas": 0.23715489671642542,
+    "refined_max_mas": 0.23747532759706677,
+    "refined_max_jd_tdb": 7918286.397350279
+  },
+  "runtime_cross_check": {
+    "epochs": 551,
+    "geocentric_max_native_vs_c_abi_mas": 1.200244965056962e-07,
+    "heliocentric_max_native_vs_c_abi_mas": 4.7159828193020516e-08
+  },
+  "unit": "mas",
+  "bodies": {
+    "sun": {
+      "geocentric": {
+        "mean": 0.02810122588441056,
+        "p99": 0.06789479603803876,
+        "interior_max": 0.11182649085685871,
+        "boundary_max": 0.11101561972759962,
+        "refinement_max": 0.11242862758773303,
+        "max": 0.11242862758773303,
+        "max_jd_tdb": -1124635.9676173795
+      }
+    },
+    "moon": {
+      "geocentric": {
+        "mean": 0.02877535847425425,
+        "p99": 0.08620745164960257,
+        "interior_max": 0.22603755917983828,
+        "boundary_max": 0.2155811337883065,
+        "refinement_max": 0.22849027458254448,
+        "max": 0.22849027458254448,
+        "max_jd_tdb": 7941763.092498916
+      },
+      "heliocentric": {
+        "mean": 0.028101374458490286,
+        "p99": 0.06789443277560252,
+        "interior_max": 0.11208078560741559,
+        "boundary_max": 0.11116358556805073,
+        "refinement_max": 0.11264236161525744,
+        "max": 0.11264236161525744,
+        "max_jd_tdb": -1124635.98046875
+      }
+    },
+    "mercury": {
+      "geocentric": {
+        "mean": 0.03051594734814692,
+        "p99": 0.09249519822554227,
+        "interior_max": 0.16496898517876424,
+        "boundary_max": 0.1676602575155574,
+        "refinement_max": 0.16766767044434677,
+        "max": 0.16766767044434677,
+        "max_jd_tdb": 4116184.991210914
+      },
+      "heliocentric": {
+        "mean": 0.003487328360118077,
+        "p99": 0.010880983621023818,
+        "interior_max": 0.025937782354450968,
+        "boundary_max": 0.024930901269927013,
+        "refinement_max": 0.02594860616020828,
+        "max": 0.02594860616020828,
+        "max_jd_tdb": 2213635.093677967
+      }
+    },
+    "venus": {
+      "geocentric": {
+        "mean": 0.038243169668610764,
+        "p99": 0.18028591359323284,
+        "interior_max": 0.37902460558294465,
+        "boundary_max": 0.3765614725583871,
+        "refinement_max": 0.3794238211253911,
+        "max": 0.3794238211253911,
+        "max_jd_tdb": 4672645.549948964
+      },
+      "heliocentric": {
+        "mean": 0.011474491850433245,
+        "p99": 0.02790611562529982,
+        "interior_max": 0.05559354354493616,
+        "boundary_max": 0.05288200351590571,
+        "refinement_max": 0.05565175875603735,
+        "max": 0.05565175875603735,
+        "max_jd_tdb": -1358369.7646603622
+      }
+    },
+    "mars": {
+      "geocentric": {
+        "mean": 0.025359602068049613,
+        "p99": 0.11311255149634432,
+        "interior_max": 0.2421324521252092,
+        "boundary_max": 0.22855843419450764,
+        "refinement_max": 0.24471515525038698,
+        "max": 0.24471515525038698,
+        "max_jd_tdb": 6131067.560617652
+      },
+      "heliocentric": {
+        "mean": 0.01153798054783562,
+        "p99": 0.03140855000502882,
+        "interior_max": 0.05909464466987151,
+        "boundary_max": 0.057105819895175616,
+        "refinement_max": 0.05936136992993904,
+        "max": 0.05936136992993904,
+        "max_jd_tdb": -2120696.7963867188
+      }
+    },
+    "jupiter": {
+      "geocentric": {
+        "mean": 0.04826421474740045,
+        "p99": 0.15471391629188633,
+        "interior_max": 0.29192444302955733,
+        "boundary_max": 0.2915763485410781,
+        "refinement_max": 0.292057954030368,
+        "max": 0.292057954030368,
+        "max_jd_tdb": 4041375.4675620473
+      },
+      "heliocentric": {
+        "mean": 0.04706495264673626,
+        "p99": 0.13999750036901684,
+        "interior_max": 0.2457949738976577,
+        "boundary_max": 0.2455543623108199,
+        "refinement_max": 0.24580305973038513,
+        "max": 0.24580305973038513,
+        "max_jd_tdb": 6615375.193514895
+      }
+    },
+    "saturn": {
+      "geocentric": {
+        "mean": 0.007405235626446557,
+        "p99": 0.01974329609830618,
+        "interior_max": 0.04669944608375068,
+        "boundary_max": 0.046783643715144436,
+        "refinement_max": 0.04679182985421682,
+        "max": 0.04679182985421682,
+        "max_jd_tdb": -2197579.3886718517
+      },
+      "heliocentric": {
+        "mean": 0.006762508324879623,
+        "p99": 0.01771010346952143,
+        "interior_max": 0.03948958682898312,
+        "boundary_max": 0.03923018525675184,
+        "refinement_max": 0.03951797505758542,
+        "max": 0.03951797505758542,
+        "max_jd_tdb": -1487693.2071048503
+      }
+    },
+    "uranus": {
+      "geocentric": {
+        "mean": 0.005260494565569304,
+        "p99": 0.013184296041333983,
+        "interior_max": 0.02434783663136024,
+        "boundary_max": 0.024131616584577336,
+        "refinement_max": 0.024348660547054157,
+        "max": 0.024348660547054157,
+        "max_jd_tdb": 7601062.8505426105
+      },
+      "heliocentric": {
+        "mean": 0.005045961649910283,
+        "p99": 0.012507633534909478,
+        "interior_max": 0.023422203433776167,
+        "boundary_max": 0.023385926056968764,
+        "refinement_max": 0.023425087872808507,
+        "max": 0.023425087872808507,
+        "max_jd_tdb": 7600981.15632277
+      }
+    },
+    "neptune": {
+      "geocentric": {
+        "mean": 0.0049760944904296825,
+        "p99": 0.01211624633894384,
+        "interior_max": 0.0245581164631201,
+        "boundary_max": 0.024559416284148393,
+        "refinement_max": 0.024579727645559695,
+        "max": 0.024579727645559695,
+        "max_jd_tdb": 6359596.10069944
+      },
+      "heliocentric": {
+        "mean": 0.004884745306084172,
+        "p99": 0.011800725814761489,
+        "interior_max": 0.022240992224935936,
+        "boundary_max": 0.022232960291058458,
+        "refinement_max": 0.02224442409275839,
+        "max": 0.02224442409275839,
+        "max_jd_tdb": 6359593.838179328
+      }
+    },
+    "pluto": {
+      "geocentric": {
+        "mean": 0.004172568982681401,
+        "p99": 0.011305412725507249,
+        "interior_max": 0.021934863090406615,
+        "boundary_max": 0.0218990761728687,
+        "refinement_max": 0.021939968875816035,
+        "max": 0.021939968875816035,
+        "max_jd_tdb": 1725644.028423142
+      },
+      "heliocentric": {
+        "mean": 0.004104572317715178,
+        "p99": 0.011100791875059916,
+        "interior_max": 0.020285690895638513,
+        "boundary_max": 0.020226618994242232,
+        "refinement_max": 0.020292714764670112,
+        "max": 0.020292714764670112,
+        "max_jd_tdb": 1725653.7905273668
+      }
+    },
+    "earth": {
+      "heliocentric": {
+        "mean": 0.02810122588441056,
+        "p99": 0.06789479603803876,
+        "interior_max": 0.11182649085685871,
+        "boundary_max": 0.11101561972759962,
+        "refinement_max": 0.11242862758773303,
+        "max": 0.11242862758773303,
+        "max_jd_tdb": -1124635.9676173795
+      }
+    },
+    "emb": {
+      "heliocentric": {
+        "mean": 0.028101225796112933,
+        "p99": 0.06789469876471367,
+        "interior_max": 0.11182957893456044,
+        "boundary_max": 0.11101740856127125,
+        "refinement_max": 0.11243121788563676,
+        "max": 0.11243121788563676,
+        "max_jd_tdb": -1124635.9690822233
+      }
+    }
+  }
+}

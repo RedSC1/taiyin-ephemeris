@@ -139,7 +139,7 @@ int main() {
     }
 
     const std::string root = repository_root();
-    const std::string ephemeris_root = root + "/data/ephemerides/opm2/major-bodies/600y";
+    const std::string ephemeris_root = root + "/tests/data/de441-600y";
     const char* sources[] = {ephemeris_root.c_str()};
     EphemerisRuntimeConfig config;
     config.source_paths = sources;

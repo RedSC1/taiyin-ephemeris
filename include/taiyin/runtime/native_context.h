@@ -195,8 +195,8 @@ struct NativeCalcContext {
     double meteorological_range_km;
     int refraction_model_id;
     int heliacal_visibility_model_id;
-    uint8_t eclipse_shadow_model_id;
-    uint8_t eclipse_moon_radius_model_id;
+    int32_t eclipse_shadow_model_id;
+    int32_t eclipse_moon_radius_model_id;
     uint64_t route_rule_id;
     // Resolved at setRouteRule time. Route rule tables are registered during
     // setup and treated as immutable while calculations are running.

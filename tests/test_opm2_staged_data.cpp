@@ -359,12 +359,16 @@ double vector_norm(const taiyin::Vector3& value) {
     return std::sqrt(value.x * value.x + value.y * value.y + value.z * value.z);
 }
 
-std::string repo_data_path(const std::string& suffix) {
+std::string repo_path(const std::string& suffix) {
     const char* root = std::getenv("TAIYIN_REPO_ROOT");
     if (root && root[0] != '\0') {
-        return std::string(root) + "/data/ephemerides/opm2/" + suffix;
+        return std::string(root) + "/" + suffix;
     }
-    return std::string("../data/ephemerides/opm2/") + suffix;
+    return std::string("../") + suffix;
+}
+
+std::string repo_data_path(const std::string& suffix) {
+    return repo_path("data/ephemerides/opm2/" + suffix);
 }
 
 bool read_file_bytes(const std::string& path, std::vector<unsigned char>* out) {
@@ -511,7 +515,7 @@ void check_common_descriptor_fields(
 void test_major_body_staged_opm2(int* failures) {
     using namespace taiyin::internal;
 
-    const std::string root = repo_data_path("major-bodies/600y");
+    const std::string root = repo_path("tests/data/de441-600y");
     std::vector<EphemerisBlockDescriptor> descriptors;
     expect_true(collect_opm2_descriptors_from_directory(root, &descriptors), "collect staged major-body OPM2 descriptors", failures);
     expect_equal_size(descriptors.size(), 11u, "staged major-body OPM2 descriptor count", failures);
@@ -642,7 +646,7 @@ void test_cob_runtime_body_composite(int* failures) {
     using namespace taiyin::internal;
     using namespace taiyin::runtime;
 
-    const std::string major_root = repo_data_path("major-bodies/600y");
+    const std::string major_root = repo_path("tests/data/de441-600y");
     const std::string cob_root = repo_data_path("cob/slices/uranus_1600_2200");
     const char* source_paths[] = { major_root.c_str(), cob_root.c_str() };
 
@@ -758,7 +762,7 @@ void test_inner_planet_body_aliases(int* failures) {
     using namespace taiyin::internal;
     using namespace taiyin::runtime;
 
-    const std::string major_root = repo_data_path("major-bodies/600y");
+    const std::string major_root = repo_path("tests/data/de441-600y");
     const char* source_paths[] = { major_root.c_str() };
 
     EphemerisRuntimeConfig config;
@@ -863,14 +867,14 @@ void test_opm2_range_slice_matches_full_frame(int* failures) {
         const char* path;
         double jd_tdb;
     } cases[] = {
-        {"major-bodies/600y/venus.opm2", 2460310.5},
-        {"major-bodies/600y/emb.opm2", 2460310.5},
-        {"asteroids/600y/ceres.opm2", 2460310.5},
+        {"tests/data/de441-600y/venus.opm2", 2460310.5},
+        {"tests/data/de441-600y/emb.opm2", 2460310.5},
+        {"data/ephemerides/opm2/asteroids/600y/ceres.opm2", 2460310.5},
     };
 
     for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
         std::vector<unsigned char> bytes;
-        const std::string path = repo_data_path(cases[i].path);
+        const std::string path = repo_path(cases[i].path);
         if (!read_file_bytes(path, &bytes)) {
             std::cerr << "FAIL: read OPM2 slice regression fixture: " << path << "\n";
             ++(*failures);
@@ -919,7 +923,7 @@ void test_opm2_range_slice_matches_full_frame(int* failures) {
 }
 
 void test_opm2_header_source_identity(int* failures) {
-    const std::string path = repo_data_path("major-bodies/600y/emb.opm2");
+    const std::string path = repo_path("tests/data/de441-600y/emb.opm2");
     std::vector<unsigned char> bytes;
     if (!read_file_bytes(path, &bytes)) {
         std::cerr << "FAIL: read OPM2 source-id fixture: " << path << "\n";
@@ -963,7 +967,7 @@ void test_de442_package_auto_route_preference(int* failures) {
     using namespace taiyin::internal;
     using namespace taiyin::runtime;
 
-    const std::string prerelease_root = repo_data_path("major-bodies/600y");
+    const std::string prerelease_root = repo_path("tests/data/de441-600y");
     const std::string de442_root = repo_data_path("major-bodies/de442-full");
     const char* source_paths[] = {prerelease_root.c_str(), de442_root.c_str()};
     EphemerisRuntimeConfig config;

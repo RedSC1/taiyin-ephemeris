@@ -29,6 +29,8 @@ typedef struct taiyin_heliacal_visibility_result {
     uint8_t visible;
     uint8_t reserved[3];
     int32_t model_id;
+    /* Component IDs use the taiyin_heliacal_*_model_id enums in context.h.
+     * They describe the profile, not per-component selection or activation. */
     int32_t extinction_model_id;
     int32_t twilight_model_id;
     int32_t moonlight_model_id;

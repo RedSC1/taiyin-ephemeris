@@ -140,8 +140,7 @@ void init_path_point(SolarEclipsePathPoint* out) noexcept;
 
 double route_moon_radius_ratio(const NativeCalcContext& context) noexcept {
     const double km = eclipse_moon_radius_km(context.eclipse_moon_radius_model_id);
-    return std::isfinite(km) && km > 0.0
-        ? km / TAIYIN_WGS84_A_KM : 0.2725076;
+    return km / TAIYIN_WGS84_A_KM;
 }
 
 Status route_frame_from_besselian_elements(

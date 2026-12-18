@@ -26,6 +26,67 @@ the heliocentric orbit to the selected DE product's Sun/SSB state at the
 emission epoch. It does not substitute a Sun from another product or load
 any source automatically.
 
+## C++ example: load the catalog and calculate Cupido
+
+This program explicitly loads the eight-object TKC1 catalog and a DE441 BSP,
+then calculates Cupido's geocentric apparent longitude and longitude speed at
+J2000 TT. Leave the calculation context on its default `AUTO` route: an
+SPK-only route would exclude the TKC1 orbit.
+
+```cpp
+#include <cstdio>
+#include "taiyin/runtime/native_position.h"
+#include "taiyin/runtime/runtime.h"
+
+int main(int argc, char* argv[]) {
+    using namespace taiyin;
+    using namespace taiyin::runtime;
+
+    if (argc != 3) {
+        std::fprintf(stderr, "Usage: %s hamburg-neely.tkc1 de441.bsp\n", argv[0]);
+        return 1;
+    }
+
+    const char* sources[] = {argv[1], argv[2]};
+    EphemerisRuntimeConfig config;
+    config.source_paths = sources;
+    config.source_path_count = 2;
+    config.load_packaged_data = false;
+    config.strict_discovery = true;
+    if (!initialize_global_ephemeris_runtime(config)) {
+        std::fprintf(stderr, "Could not load the catalog and BSP\n");
+        return 1;
+    }
+
+    NativeCalcContext context;
+    const SplitJulianDate tt(2451545, 0.0);
+    constexpr int cupido = 2100000000;
+    double result[6]{};
+    const Status status = calc_position_tt(
+        &context, cupido, tt, TAIYIN_NATIVE_POSITION_SPEED, result, nullptr);
+    if (status != TAIYIN_STATUS_OK) {
+        std::fprintf(stderr, "Cupido calculation failed: %d\n", static_cast<int>(status));
+        return 1;
+    }
+
+    std::printf("Cupido: %.6f deg, %+.6f deg/day\n", result[0], result[3]);
+}
+```
+
+Save it as `hamburg-example.cpp`. From the repository root, with the native
+library already built in `build/`, run:
+
+```sh
+c++ -std=c++11 -O2 -I include hamburg-example.cpp \
+    build/libtaiyin_ephemeris.a -o /tmp/taiyin-hamburg-example
+/tmp/taiyin-hamburg-example extras/hamburg-neely/hamburg-neely.tkc1 /path/to/de441.bsp
+```
+
+Replace `cupido` with any other Taiyin target ID in the table to calculate
+that orbit with the same loaded catalog.
+
+## Orbit model and provenance
+
 The initial elements come from James Neely, *Orbital Elements for the
 Transneptunian Planets*, Matrix Magazine VII (1980), Table I, p. 8. The
 generator uses the fixed mean ecliptic at JD 2415020 (J1900), rotates the

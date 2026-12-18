@@ -3,6 +3,7 @@
 #include "taiyin/apparent_position.h"
 #include "taiyin/body_id.h"
 #include "taiyin/dispatch.h"
+#include "taiyin/geodetic_constants.h"
 #include "taiyin/runtime/native_context.h"
 #include "taiyin/runtime/eclipse_search.h"
 #include "taiyin/runtime/runtime.h"
@@ -64,7 +65,7 @@ int main() {
     using namespace taiyin::runtime;
 
     const std::string ephemeris_root = repository_root()
-        + "/data/ephemerides/opm2/major-bodies/600y";
+        + "/tests/data/de441-600y";
     const char* source_paths[] = {ephemeris_root.c_str()};
     EphemerisRuntimeConfig config;
     config.source_paths = source_paths;
@@ -94,6 +95,85 @@ int main() {
                 "explicit Almanac lunar radius");
     expect_near(almanac_center.umbra_radius_km, center.umbra_radius_km, 1.0e-10,
                 "changing the lunar radius does not change the Earth's umbra");
+
+    // Register full-width IDs, including one whose low byte aliases a
+    // built-in model. Both the lunar geometry and solar Besselian elements
+    // must use the custom values, not the truncated ID or a default.
+    const int shadow_id = 1024;
+    const int radius_id = 1025;
+    const double radius_km = 1740.0;
+    expect_true(dispatch::add_eclipse_shadow_model(
+                    dispatch::EclipseShadowModelEntry(shadow_id, 1.03, 1.0, 1.0)),
+                "register custom high-ID shadow model");
+    expect_true(dispatch::add_eclipse_moon_radius_model(
+                    dispatch::EclipseMoonRadiusModelEntry(radius_id, radius_km)),
+                "register custom high-ID lunar radius model");
+    expect_true(!dispatch::add_eclipse_shadow_model(
+                    dispatch::EclipseShadowModelEntry(shadow_id, 1.5, 1.0, 1.0)),
+                "reject duplicate shadow ID");
+    expect_true(!dispatch::add_eclipse_moon_radius_model(
+                    dispatch::EclipseMoonRadiusModelEntry(radius_id, 1800.0)),
+                "reject duplicate radius ID");
+    expect_true(!dispatch::add_eclipse_shadow_model(
+                    dispatch::EclipseShadowModelEntry(dispatch::ECLIPSE_SHADOW_NASA_DANJON, 1.5, 1.0, 1.0)),
+                "reject overwrite of built-in shadow model");
+    expect_true(!dispatch::add_eclipse_moon_radius_model(
+                    dispatch::EclipseMoonRadiusModelEntry(dispatch::ECLIPSE_MOON_MEAN, 1800.0)),
+                "reject overwrite of built-in radius model");
+    expect_true(!dispatch::add_eclipse_shadow_model(
+                    dispatch::EclipseShadowModelEntry(shadow_id + 1, 1.0, std::nan(""), 1.0))
+                && !dispatch::add_eclipse_moon_radius_model(
+                    dispatch::EclipseMoonRadiusModelEntry(radius_id + 1, -1.0)),
+                "reject invalid numeric model parameters");
+
+    NativeCalcContext custom = make_context();
+    expect_true(native_context_set_eclipse_shadow_model(&custom, shadow_id) == TAIYIN_STATUS_OK
+                && native_context_set_eclipse_moon_radius_model(&custom, radius_id) == TAIYIN_STATUS_OK,
+                "select full-width custom model IDs");
+    expect_true(custom.eclipse_shadow_model_id == shadow_id && custom.eclipse_moon_radius_model_id == radius_id,
+                "context preserves full-width model IDs");
+    expect_true(native_context_set_eclipse_shadow_model(&custom, shadow_id + 1) == TAIYIN_ERROR_INVALID_ARGUMENT
+                && native_context_set_eclipse_moon_radius_model(&custom, radius_id + 1) == TAIYIN_ERROR_INVALID_ARGUMENT
+                && custom.eclipse_shadow_model_id == shadow_id && custom.eclipse_moon_radius_model_id == radius_id,
+                "unknown IDs fail without changing the selected models");
+    LunarShadowGeometry custom_center;
+    status = evaluate_lunar_shadow_geometry(&custom, greatest, 0, &custom_center, &diagnostic);
+    expect_true(status == TAIYIN_STATUS_OK, "evaluate lunar geometry with custom models");
+    expect_near(custom_center.moon_radius_km, radius_km, 1.0e-10, "custom lunar radius");
+    const double shadow_increase_km = (1.03 - 1.01) * TAIYIN_WGS84_A_KM;
+    expect_near(custom_center.umbra_radius_km - center.umbra_radius_km,
+                shadow_increase_km, 1.0e-9, "custom umbra enlargement");
+    expect_near(custom_center.penumbra_radius_km - center.penumbra_radius_km,
+                shadow_increase_km, 1.0e-9, "custom penumbra enlargement");
+
+    const SplitJulianDate solar_epoch = split_jd(2460409.25);
+    SolarBesselianElements solar_default{};
+    SolarBesselianElements solar_custom{};
+    expect_true(compute_solar_besselian_elements_tt(
+                    &context, solar_epoch, 0.0, &solar_default, &diagnostic) == TAIYIN_STATUS_OK
+                && compute_solar_besselian_elements_tt(
+                    &custom, solar_epoch, 0.0, &solar_custom, &diagnostic) == TAIYIN_STATUS_OK,
+                "evaluate solar Besselian elements with custom lunar radius");
+    // l1 = R_m / R_e + zeta * tan(f1); recover R_m independently
+    // from each returned Besselian solution.
+    expect_near((solar_custom.l1 - solar_custom.zeta * solar_custom.tan_f1) * TAIYIN_WGS84_A_KM,
+                radius_km, 1.0e-8, "solar elements use custom lunar radius");
+    expect_near((solar_default.l1 - solar_default.zeta * solar_default.tan_f1) * TAIYIN_WGS84_A_KM,
+                1737.4, 1.0e-8, "solar elements retain default mean radius");
+
+    // Directly editing the public C++ context must not silently substitute
+    // another model if an invalid ID bypasses the checked setters.
+    NativeCalcContext invalid = custom;
+    invalid.eclipse_shadow_model_id = shadow_id + 1;
+    expect_true(evaluate_lunar_shadow_geometry(&invalid, greatest, 0, &custom_center, &diagnostic)
+                    == TAIYIN_ERROR_INVALID_ARGUMENT, "unknown shadow model fails geometry evaluation");
+    invalid = custom;
+    invalid.eclipse_moon_radius_model_id = radius_id + 1;
+    expect_true(evaluate_lunar_shadow_geometry(&invalid, greatest, 0, &custom_center, &diagnostic)
+                    == TAIYIN_ERROR_INVALID_ARGUMENT
+                && compute_solar_besselian_elements_tt(
+                    &invalid, solar_epoch, 0.0, &solar_custom, &diagnostic) == TAIYIN_ERROR_INVALID_ARGUMENT,
+                "unknown radius model fails lunar and solar geometry");
     status = evaluate_lunar_shadow_geometry(
         &context, greatest - 0.1, 0, &before, &diagnostic);
     expect_true(status == TAIYIN_STATUS_OK, "evaluate before geometry");

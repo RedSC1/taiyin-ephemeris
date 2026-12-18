@@ -1,0 +1,94 @@
+{
+  "product": "taiyin-opm2-de441-full-v2",
+  "archive_sha256": "3d529b2ccd96d152ecf693aef722905e5151182f694de0f89c226e2890bcf739",
+  "reference_spk_sha256": "9a824e6a8ce3d39f8a513b17278ff7b7ad226f964c76d2019b0a51d8808d6ff5",
+  "evaluator": "Taiyin Ephemeris public C ABI, taiyin_calc_position_tt",
+  "statistic": "three-dimensional angular separation, regular cadence only",
+  "jd_tt": [
+    -3096454.1299,
+    7996072.507299999
+  ],
+  "source_coverage_jd": [
+    -3096455.499990447,
+    7996074.5000091065
+  ],
+  "anchor_jd_tt": -3027215.5,
+  "step_days": 1.3171,
+  "endpoint_margin_days": 1.0,
+  "epochs": 8421933,
+  "frame": "true ecliptic of date",
+  "center": "physical Earth",
+  "corrections": [
+    "light-time",
+    "aberration",
+    "solar-disk gravitational deflection"
+  ],
+  "routes": [
+    "OPM2 only",
+    "SPK only"
+  ],
+  "unit": "mas",
+  "finished": true,
+  "bodies": {
+    "sun": {
+      "mean": 0.02810134138431611,
+      "rms": 0.032234926053243594,
+      "max": 0.11145559324183144,
+      "max_jd_tt": -1124635.5738000001
+    },
+    "moon": {
+      "mean": 0.028744658020085224,
+      "rms": 0.033851717523901426,
+      "max": 0.22342594966647625,
+      "max_jd_tt": 7941763.2059
+    },
+    "mercury": {
+      "mean": 0.030516184960636846,
+      "rms": 0.03665858384827241,
+      "max": 0.1623968015708952,
+      "max_jd_tt": 2406076.2002999997
+    },
+    "venus": {
+      "mean": 0.03824316753968497,
+      "rms": 0.05296468899722827,
+      "max": 0.3763229421970331,
+      "max_jd_tt": 4672645.9311999995
+    },
+    "mars": {
+      "mean": 0.025359823305823856,
+      "rms": 0.03463543990843379,
+      "max": 0.23782252842119744,
+      "max_jd_tt": 6131068.127
+    },
+    "jupiter": {
+      "mean": 0.0482645284919437,
+      "rms": 0.058777412948960425,
+      "max": 0.29200514253071136,
+      "max_jd_tt": 4041375.7063999996
+    },
+    "saturn": {
+      "mean": 0.007405580013051885,
+      "rms": 0.008524080927406872,
+      "max": 0.04678086195661221,
+      "max_jd_tt": -2197579.4784
+    },
+    "uranus": {
+      "mean": 0.0052609939806267155,
+      "rms": 0.005972045131176969,
+      "max": 0.024275588538020903,
+      "max_jd_tt": 7601062.363399999
+    },
+    "neptune": {
+      "mean": 0.00497661603682897,
+      "rms": 0.005621759459337124,
+      "max": 0.0245429384024821,
+      "max_jd_tt": 6359596.8309
+    },
+    "pluto": {
+      "mean": 0.00417326905290966,
+      "rms": 0.004802202169264891,
+      "max": 0.021928771724765848,
+      "max_jd_tt": 1725643.9008999998
+    }
+  }
+}

@@ -4,9 +4,12 @@
 import argparse
 import itertools
 import math
+from pathlib import Path
+import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 
 
 RECORD_FIELD_COUNT = 22
@@ -136,7 +139,7 @@ def compare(args):
 
     try:
         reference_process = subprocess.Popen(
-            command(args.reference, args.data_root),
+            command(args.reference, args.reference_data_root),
             stdout=subprocess.PIPE,
             text=True,
         )
@@ -240,7 +243,14 @@ def main():
         parser.error("--expected-count must be non-negative")
     if args.max_reported_mismatches < 1:
         parser.error("--max-reported-mismatches must be positive")
-    return compare(args)
+    # The reference executable predates the fixture relocation and still
+    # expects the old directory layout. Stage a temporary copy only for it.
+    fixture = Path(args.data_root).resolve().parent / "tests/data/de441-600y"
+    with tempfile.TemporaryDirectory(prefix="taiyin-qiyun-reference-") as tmp:
+        legacy = Path(tmp) / "ephemerides/opm2/major-bodies/600y"
+        shutil.copytree(fixture, legacy)
+        args.reference_data_root = tmp
+        return compare(args)
 
 
 if __name__ == "__main__":

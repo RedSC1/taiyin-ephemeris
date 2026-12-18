@@ -149,7 +149,7 @@ sentinel.
 The independent oracle is the Chinese Academy of Sciences Purple Mountain
 Observatory's "2026 Calendar Data". PMO publishes Beijing time rounded to the
 minute; the Taiyin values in the tables use the packaged OPM2
-`major-bodies/600y` route, the UTC+8 profile, and millisecond output. The
+`tests/data/de441-600y` fixture, the UTC+8 profile, and millisecond output. The
 rounded PMO minute is shown alongside the result, not treated as a second-level
 truth from which to report a difference.
 

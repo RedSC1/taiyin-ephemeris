@@ -882,7 +882,7 @@ void astr_read(taiyin_apparent_deflector& v,AstrReader& in){taiyin_apparent_defl
 }
 }
 extern "C" {
-int taiyin_web_astronomy_version(){return 1963974096;}
+int taiyin_web_astronomy_version(){return 1980585909;}
 WebEclipseReply* taiyin_web_astronomy(taiyin_context* context,int operation,const double* input,size_t input_count){
 try{std::unique_ptr<WebEclipseReply> reply(new WebEclipseReply());AstrReader in={input,input_count,0};taiyin_ephemeris_diagnostic diag;taiyin_ephemeris_diagnostic_init(&diag);taiyin_call_result result=taiyin_make_call_result(0,0);switch(operation){
 case 0:{ // taiyin_calc_body_phenomena_tt
@@ -2239,6 +2239,78 @@ case 106:{ // taiyin_register_builtin_astrology_targets
 if(in.cursor!=in.count)throw std::invalid_argument("unexpected trailing astronomy input");
 result=taiyin_register_builtin_astrology_targets();
 if(taiyin_call_result_status(result)==0){
+}
+break;
+}
+case 107:{ // taiyin_calc_sidereal_houses_tt_ex
+taiyin_split_julian_date jd_tt={};astr_read(jd_tt,in);
+const int32_t house_system_id=astr_scalar<int32_t>(in);
+const int32_t ayanamsha_id=astr_scalar<int32_t>(in);
+const uint64_t sidereal_flags=astr_u64(in);
+taiyin_split_julian_date reference_epoch_jd={};const bool reference_epoch_jd_present=astr_scalar<uint8_t>(in)!=0;if(reference_epoch_jd_present)astr_read(reference_epoch_jd,in);
+taiyin_house_result out={};taiyin_house_result_init(&out);
+if(in.cursor!=in.count)throw std::invalid_argument("unexpected trailing astronomy input");
+result=taiyin_calc_sidereal_houses_tt_ex(context,&jd_tt,house_system_id,ayanamsha_id,sidereal_flags,reference_epoch_jd_present?&reference_epoch_jd:nullptr,&out);
+if(taiyin_call_result_status(result)==0){
+astr_pack(out,reply->values);
+}
+break;
+}
+case 108:{ // taiyin_calc_house_position_geometric_tt
+taiyin_split_julian_date jd_tt={};astr_read(jd_tt,in);
+const int32_t house_system_id=astr_scalar<int32_t>(in);
+const double ecliptic_longitude_rad=astr_scalar<double>(in);
+const double ecliptic_latitude_rad=astr_scalar<double>(in);
+const uint32_t options=astr_scalar<uint32_t>(in);
+taiyin_house_position_result out={};taiyin_house_position_result_init(&out);
+if(in.cursor!=in.count)throw std::invalid_argument("unexpected trailing astronomy input");
+result=taiyin_calc_house_position_geometric_tt(context,&jd_tt,house_system_id,ecliptic_longitude_rad,ecliptic_latitude_rad,options,&out);
+if(taiyin_call_result_status(result)==0){
+astr_pack(out,reply->values);
+}
+break;
+}
+case 109:{ // taiyin_calc_sidereal_houses_ut_ex
+taiyin_split_julian_date jd_ut={};astr_read(jd_ut,in);
+const int32_t house_system_id=astr_scalar<int32_t>(in);
+const int32_t ayanamsha_id=astr_scalar<int32_t>(in);
+const uint64_t sidereal_flags=astr_u64(in);
+taiyin_split_julian_date reference_epoch_jd={};const bool reference_epoch_jd_present=astr_scalar<uint8_t>(in)!=0;if(reference_epoch_jd_present)astr_read(reference_epoch_jd,in);
+taiyin_house_result out={};taiyin_house_result_init(&out);
+if(in.cursor!=in.count)throw std::invalid_argument("unexpected trailing astronomy input");
+result=taiyin_calc_sidereal_houses_ut_ex(context,&jd_ut,house_system_id,ayanamsha_id,sidereal_flags,reference_epoch_jd_present?&reference_epoch_jd:nullptr,&out);
+if(taiyin_call_result_status(result)==0){
+astr_pack(out,reply->values);
+}
+break;
+}
+case 110:{ // taiyin_calc_house_position_geometric_ut
+taiyin_split_julian_date jd_ut={};astr_read(jd_ut,in);
+const int32_t house_system_id=astr_scalar<int32_t>(in);
+const double ecliptic_longitude_rad=astr_scalar<double>(in);
+const double ecliptic_latitude_rad=astr_scalar<double>(in);
+const uint32_t options=astr_scalar<uint32_t>(in);
+taiyin_house_position_result out={};taiyin_house_position_result_init(&out);
+if(in.cursor!=in.count)throw std::invalid_argument("unexpected trailing astronomy input");
+result=taiyin_calc_house_position_geometric_ut(context,&jd_ut,house_system_id,ecliptic_longitude_rad,ecliptic_latitude_rad,options,&out);
+if(taiyin_call_result_status(result)==0){
+astr_pack(out,reply->values);
+}
+break;
+}
+case 111:{ // taiyin_calc_house_position_from_ecliptic
+const double armc_rad=astr_scalar<double>(in);
+const double observer_latitude_rad=astr_scalar<double>(in);
+const double true_obliquity_rad=astr_scalar<double>(in);
+const int32_t house_system_id=astr_scalar<int32_t>(in);
+const double ecliptic_longitude_rad=astr_scalar<double>(in);
+const double ecliptic_latitude_rad=astr_scalar<double>(in);
+const uint32_t options=astr_scalar<uint32_t>(in);
+taiyin_house_position_result out={};taiyin_house_position_result_init(&out);
+if(in.cursor!=in.count)throw std::invalid_argument("unexpected trailing astronomy input");
+result=taiyin_calc_house_position_from_ecliptic(armc_rad,observer_latitude_rad,true_obliquity_rad,house_system_id,ecliptic_longitude_rad,ecliptic_latitude_rad,options,&out);
+if(taiyin_call_result_status(result)==0){
+astr_pack(out,reply->values);
 }
 break;
 }

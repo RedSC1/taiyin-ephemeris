@@ -176,6 +176,8 @@ struct EclipseShadowModelEntry {
         : model_id(id), earth_scale(earth), sun_scale(sun), parallax_scale(parallax) {}
 };
 
+// Registers an unused custom ID with positive, finite scale factors.
+// Built-in and previously registered IDs cannot be overwritten.
 bool add_eclipse_shadow_model(const EclipseShadowModelEntry& entry) noexcept;
 bool find_eclipse_shadow_model(int id, EclipseShadowModelEntry* out) noexcept;
 bool set_eclipse_shadow_priority_order(const int* model_ids, size_t count) noexcept;
@@ -194,6 +196,7 @@ struct EclipseMoonRadiusModelEntry {
         : model_id(id), radius_km(radius) {}
 };
 
+// Registers an unused custom ID with a positive, finite radius in km.
 bool add_eclipse_moon_radius_model(const EclipseMoonRadiusModelEntry& entry) noexcept;
 bool find_eclipse_moon_radius_model(int id, EclipseMoonRadiusModelEntry* out) noexcept;
 

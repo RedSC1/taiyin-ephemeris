@@ -134,7 +134,7 @@ The first byte of the string table must be `NUL`. Each descriptor's `path_offset
 OPC does not store absolute paths. The loader joins each relative path with the catalog root:
 
 ```text
-major-bodies/600y/mars.opm2
+major-bodies/de442-full/mars.opm2
 asteroids/600y/ceres.opm2
 cob/full/jupiter_cob.opm2
 kepler/sbdb/sbdb-tier0-core.tkc1

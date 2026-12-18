@@ -248,7 +248,7 @@ int main(int argc, char** argv) {
         if (snprintf(
                 source_path,
                 sizeof(source_path),
-                "%s/ephemerides/opm2/major-bodies/600y",
+                "%s/../tests/data/de441-600y",
                 argv[1]) < 0) {
             return fail("source path formatting failed");
         }
@@ -667,6 +667,56 @@ int main(int argc, char** argv) {
         < 0) {
         taiyin_context_destroy(context);
         return fail("observer setup failed");
+    }
+
+    {
+        static const struct {
+            enum taiyin_heliacal_visibility_model_id profile;
+            enum taiyin_heliacal_extinction_model_id extinction;
+            enum taiyin_heliacal_twilight_model_id twilight;
+            enum taiyin_heliacal_moonlight_model_id moonlight;
+            enum taiyin_heliacal_visual_threshold_model_id threshold;
+        } profiles[] = {
+            { TAIYIN_HELIACAL_VISIBILITY_BELOKRYLOV_2011,
+              TAIYIN_HELIACAL_EXTINCTION_BELOKRYLOV_2011,
+              TAIYIN_HELIACAL_TWILIGHT_BELOKRYLOV_2011,
+              TAIYIN_HELIACAL_MOONLIGHT_NONE,
+              TAIYIN_HELIACAL_VISUAL_THRESHOLD_BELOKRYLOV_2011 },
+            { TAIYIN_HELIACAL_VISIBILITY_SCHAEFER_1993,
+              TAIYIN_HELIACAL_EXTINCTION_SCHAEFER_2000,
+              TAIYIN_HELIACAL_TWILIGHT_SCHAEFER_1993,
+              TAIYIN_HELIACAL_MOONLIGHT_KRISCIUNAS_SCHAEFER_1991,
+              TAIYIN_HELIACAL_VISUAL_THRESHOLD_HECHT_1947 }
+        };
+        taiyin_context* heliacal_context = NULL;
+        taiyin_heliacal_visibility_conditions conditions;
+        size_t i;
+        taiyin_heliacal_visibility_conditions_init(&conditions);
+        conditions.extinction_mag_per_airmass = 0.25;
+        conditions.sky_brightness_nanolambert = 1234.0;
+        if (taiyin_context_clone(context, &heliacal_context) < 0 || !heliacal_context) {
+            taiyin_context_destroy(context);
+            return fail("heliacal component test context clone failed");
+        }
+        for (i = 0; i < sizeof(profiles) / sizeof(profiles[0]); ++i) {
+            taiyin_heliacal_visibility_result result;
+            taiyin_heliacal_visibility_result_init(&result);
+            if (taiyin_context_set_heliacal_visibility_model(
+                    heliacal_context, profiles[i].profile) < 0
+                || taiyin_calc_body_heliacal_visibility_ut(
+                    heliacal_context, TAIYIN_BODY_VENUS, &jd_2460409,
+                    0u, &conditions, &result, NULL) < 0
+                || result.model_id != profiles[i].profile
+                || result.extinction_model_id != profiles[i].extinction
+                || result.twilight_model_id != profiles[i].twilight
+                || result.moonlight_model_id != profiles[i].moonlight
+                || result.visual_threshold_model_id != profiles[i].threshold) {
+                taiyin_context_destroy(heliacal_context);
+                taiyin_context_destroy(context);
+                return fail("C ABI heliacal component IDs mismatch");
+            }
+        }
+        taiyin_context_destroy(heliacal_context);
     }
 
     {

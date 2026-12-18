@@ -41,13 +41,13 @@ std::string join_path(const std::string& root, const std::string& relative) {
 std::string repo_opm2_major_body_root() {
     const char* root = std::getenv("TAIYIN_REPO_ROOT");
     if (root && root[0] != '\0') {
-        return std::string(root) + "/data/ephemerides/opm2/major-bodies/600y";
+        return std::string(root) + "/tests/data/de441-600y";
     }
-    const std::string from_repo_root = "data/ephemerides/opm2/major-bodies/600y";
+    const std::string from_repo_root = "tests/data/de441-600y";
     if (file_exists(join_path(from_repo_root, "sun.opm2"))) {
         return from_repo_root;
     }
-    return "../data/ephemerides/opm2/major-bodies/600y";
+    return "../tests/data/de441-600y";
 }
 
 std::string repo_opm2_cob_full_root() {

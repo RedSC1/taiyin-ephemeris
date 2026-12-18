@@ -80,7 +80,10 @@ std::string major_body_data_root() {
 
 bool initialize_runtime(int* failures) {
     taiyin::runtime::EphemerisRuntimeConfig config;
-    const std::string path = major_body_data_root() + "/600y";
+    const char* root = std::getenv("TAIYIN_REPO_ROOT");
+    const std::string path = root && root[0] != '\0'
+        ? std::string(root) + "/tests/data/de441-600y"
+        : "../tests/data/de441-600y";
     const char* paths[] = { path.c_str() };
     config.source_paths = paths;
     config.source_path_count = 1;

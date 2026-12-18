@@ -267,6 +267,7 @@ Status compute_solar_besselian_elements_tt_impl(
     const double x = dot3(moon_km, x_hat) / TAIYIN_WGS84_A_KM;
     const double y = dot3(moon_km, y_hat) / TAIYIN_WGS84_A_KM;
     const double moon_radius = eclipse_moon_radius_km(context->eclipse_moon_radius_model_id);
+    if (!(moon_radius > 0.0)) return TAIYIN_ERROR_INVALID_ARGUMENT;
     const double tan_f1 = (kSunRadiusKm + moon_radius) / sun_moon_km;
     const double tan_f2 = (kSunRadiusKm - moon_radius) / sun_moon_km;
     const double l1 = (moon_radius + zeta_km * tan_f1) / TAIYIN_WGS84_A_KM;
@@ -388,6 +389,7 @@ Status compute_solar_besselian_elements_and_velocity_tt_impl(
     const double y_velocity = (dot3(moon_velocity_km_per_day, y_hat)
         + dot3(moon_km, y_hat_velocity)) / TAIYIN_WGS84_A_KM;
     const double moon_radius = eclipse_moon_radius_km(context->eclipse_moon_radius_model_id);
+    if (!(moon_radius > 0.0)) return TAIYIN_ERROR_INVALID_ARGUMENT;
     const double tan_f1 = (kSunRadiusKm + moon_radius) / sun_moon_km;
     const double tan_f2 = (kSunRadiusKm - moon_radius) / sun_moon_km;
     const double l1 = (moon_radius + zeta_km * tan_f1) / TAIYIN_WGS84_A_KM;

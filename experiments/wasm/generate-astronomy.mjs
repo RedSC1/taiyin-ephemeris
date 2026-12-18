@@ -391,6 +391,13 @@ add(
   [],
 );
 
+// Append operations to preserve existing wire operation numbers.
+for (const scale of ["tt", "ut"]) {
+  const suffix = scale === "tt" ? "Tt" : "Ut1";
+  add("astrology", `taiyin_calc_sidereal_houses_${scale}_ex`, `siderealHousesAt${suffix}`, [`jd_${scale}`]);
+  add("astrology", `taiyin_calc_house_position_geometric_${scale}`, `housePositionGeometricAt${suffix}`, [`jd_${scale}`]);
+}
+add("astrology", "taiyin_calc_house_position_from_ecliptic", "housePositionFromEcliptic", []);
 const used = new Set([
   "taiyin_observed_position",
   "taiyin_runtime_registered_data_source",

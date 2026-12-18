@@ -124,7 +124,7 @@ C ABI 使用 `taiyin_chinese_calendar_config_init()`、
 
 下表以中国科学院紫金山天文台《二○二六年日历资料》为独立 oracle。
 官方时刻为北京时间且只发布到分钟；表中的 Taiyin 结果使用 packaged
-OPM2 `major-bodies/600y` 路线、UTC+8 配置并保留到毫秒。
+OPM2 `tests/data/de441-600y` 测试数据、UTC+8 配置并保留到毫秒。
 官方分钟经过四舍五入，因此只并列显示，不把它当作秒级真值。
 
 | 节气 | PMO 北京时间 | Taiyin 北京时间 |

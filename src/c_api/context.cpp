@@ -598,9 +598,8 @@ taiyin_call_result TAIYIN_C_CALL taiyin_context_set_eclipse_models(
     if (!context) return taiyin_c_internal::pack_call_result(taiyin_c_internal::invalid_argument());
     taiyin::dispatch::EclipseShadowModelEntry shadow;
     taiyin::dispatch::EclipseMoonRadiusModelEntry moon;
-    if (shadow_model_id < 0 || shadow_model_id > 255
-        || moon_radius_model_id < 0 || moon_radius_model_id > 255
-        || !taiyin::dispatch::select_eclipse_shadow_model(
+    // Validate both IDs before changing either context field.
+    if (!taiyin::dispatch::find_eclipse_shadow_model(
             shadow_model_id, &shadow)
         || !taiyin::dispatch::find_eclipse_moon_radius_model(
             moon_radius_model_id, &moon)) {

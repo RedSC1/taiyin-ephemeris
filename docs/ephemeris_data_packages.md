@@ -15,7 +15,7 @@ For the compression model rather than a particular release, see
 
 | Product | Delivery | Common coverage | Intended use |
 | --- | --- | --- | --- |
-| DE441-derived 600-year OPM2 | C++ repository | 1800-01-01 through 2400-01-01 | Contemporary compatibility |
+| DE441-derived 600-year OPM2 | [Test fixture](../tests/data/de441-600y), outside the default data directory | 1800-01-01 through 2400-01-01 | Explicit DE441 compatibility and regression fixtures |
 | DE442-derived OPM2 | C++ repository and Python wheel | Approximately 1550 through 2650 | Default contemporary major-body source |
 | Full-range DE441-derived OPM2 | Optional GitHub Release asset | JD `-3096455.499990447` through `7996074.500009106` | Long-range calculations and historical stress tests |
 | Raw NASA/JPL SPK | User-supplied | Depends on the kernel | Direct JPL reference data or targets absent from an OPM2 package |
@@ -144,17 +144,20 @@ Uranus, Neptune, and Pluto.
 | Archive | ZIP | OPM2 payload | Status |
 | --- | ---: | ---: | --- |
 | `taiyin-opm2-de441-full-v1.zip` | 85.3 MiB | 87.98 MiB | Published |
-| `taiyin-opm2-de441-full-v2.zip` | 106.00 MiB | 109.55 MiB | Staged, not published |
+| `taiyin-opm2-de441-full-v2.zip` | 106.00 MiB | 109.55 MiB | Published; recommended for Taiyin 1.4.0 |
 
-Download the published v1 archive from the project
-[GitHub Releases](https://github.com/RedSC1/taiyin-ephemeris/releases) page.
+Download [v2](https://github.com/RedSC1/taiyin-ephemeris/releases/tag/opm2-de441-full-v2)
+for use with the corrected OPM2 boundary reader in Taiyin 1.4.0. The
+[v1 archive](https://github.com/RedSC1/taiyin-ephemeris/releases/tag/opm2-de441-full-v1)
+remains available. Taiyin 1.3.0 can encounter a coverage error at an exact
+v2 shard boundary.
 The separate `.zip.sha256` asset verifies the archive itself; the
 `SHA256SUMS` file inside the archive verifies every extracted file.
 
 ## Archive layout
 
 ```text
-taiyin-opm2-de441-full-v1/
+taiyin-opm2-de441-full-v2/
 ├── README.md
 ├── README_CN.md
 ├── LICENSE
@@ -171,7 +174,7 @@ taiyin-opm2-de441-full-v1/
         └── ...
 ```
 
-The v2 staging archive uses the same layout with `-v2` in the top-level
+The v1 archive uses the same layout with `-v1` in the top-level
 directory name.
 
 Point `data_root` at the extracted `opm2` directory. Because its final path
@@ -180,7 +183,7 @@ recursive scan only if the catalog is absent or invalid.
 
 ```cpp
 taiyin::runtime::EphemerisRuntimeConfig config;
-config.data_root = "/data/taiyin-opm2-de441-full-v1/opm2";
+config.data_root = "/data/taiyin-opm2-de441-full-v2/opm2";
 
 if (!taiyin::runtime::initialize_global_ephemeris_runtime(config)) {
     return 1;
@@ -194,13 +197,13 @@ full-range package supplies overlapping DE441 routes as well as epochs outside
 the smaller bundled product.
 
 The full DE441 product uses OPM2 source id `1`, the same DE441-derived product
-identity as the bundled 600-year data. DE442-derived OPM2 uses source id `2` and
+identity as the 600-year test fixture. DE442-derived OPM2 uses source id `2` and
 normally has higher AUTO priority when both products are registered explicitly.
 Use a single primary data root when exact route reproducibility matters.
 
 ## Full-range validation against DE441
 
-### Staged v2: native Cartesian states
+### Published v2: native Cartesian states
 
 The v2 build uses direct fitting and quantization against the original DE441 SPK.
 The shard grids are unchanged from v1. The Moon uses a degree-32 position fit
@@ -239,6 +242,94 @@ passed, and the portable index reloaded all 561 descriptors. The strict
 OPM2 route passed all 1,122 checks just inside shard edges and all 550
 exact shared cuts. The v1 headers had 30 sub-millisecond gaps; no gaps or
 overlaps remain in the regenerated v2 headers.
+
+### Published v2: geocentric and heliocentric directions
+
+A separate full-range direction validation on the published v2 ZIP uses
+the production C++ OPM2 position-only evaluator and the original DE441 BSP
+independently evaluated with jplephem. The downloaded ZIP, its 619 internal
+checksums and the original BSP checksum were verified against the release.
+The native vectors are composed relative to the physical Earth or Sun in
+the same inertial frame, without light-time, aberration or other apparent
+corrections. No semi-analytical fallback is used.
+
+- Coverage: JD TDB `-3096455.499990447–7996074.500009106`.
+- Interior: 9,661,608 epochs, using 24 phase-shifted samples per lunar
+  polynomial, shared by every target and both origins.
+- Boundaries: 10,423,454 epochs at and 2 ms either side of the union of
+  OPM2 segment/file boundaries and original SPK record boundaries, including
+  the common coverage endpoints.
+- Peak refinement: 73,764 additional epochs near sampled maxima, plus 4,097
+  epochs around the previously published worst lunar epoch.
+- Cross-check: the public strict OPM2 C ABI agreed with the reconstructed
+  native directions within 0.00000012 mas geocentrically and 0.000000048 mas
+  heliocentrically (all 550 internal file cuts and J2000).
+
+The following geometric direction errors are in **mas** (mean / P99 / sampled
+maximum). Mean and P99 use the interior grid; the maximum includes the
+boundary and peak-refinement grids. The lunar maximum also incorporates
+the supplemental scan around the previous worst lunar epoch.
+
+| Body | Geocentric mean / P99 / max | Heliocentric mean / P99 / max |
+| --- | ---: | ---: |
+| Sun | 0.028 / 0.068 / 0.112 | — |
+| Moon | 0.029 / 0.086 / 0.237 | 0.028 / 0.068 / 0.113 |
+| Mercury | 0.031 / 0.092 / 0.168 | 0.003 / 0.011 / 0.026 |
+| Venus | 0.038 / 0.180 / 0.379 | 0.011 / 0.028 / 0.056 |
+| Earth (reconstructed) | — | 0.028 / 0.068 / 0.112 |
+| Earth–Moon barycenter | — | 0.028 / 0.068 / 0.112 |
+| Mars | 0.025 / 0.113 / 0.245 | 0.012 / 0.031 / 0.059 |
+| Jupiter | 0.048 / 0.155 / 0.292 | 0.047 / 0.140 / 0.246 |
+| Saturn | 0.007 / 0.020 / 0.047 | 0.007 / 0.018 / 0.040 |
+| Uranus | 0.005 / 0.013 / 0.024 | 0.005 / 0.013 / 0.023 |
+| Neptune | 0.005 / 0.012 / 0.025 | 0.005 / 0.012 / 0.022 |
+| Pluto | 0.004 / 0.011 / 0.022 | 0.004 / 0.011 / 0.020 |
+
+The largest measured geocentric error is 0.379424 mas (Venus); the
+largest heliocentric error is 0.245803 mas (Jupiter). The lunar supplement
+reproduced the previous 0.237155 mas result and observed 0.237475 mas after
+local refinement. See the [machine-readable report](de441_v2_direction_validation.json)
+for full-precision values, peak epochs, source hashes, and the supplemental
+results. These are measured compression errors, not absolute astrometric
+uncertainties or formal bounds.
+
+### Published v2: geocentric apparent directions
+
+To align the measurement cadence and error statistic with the Swiss
+Ephemeris 2/3 published compression reports, a separate full-range sweep
+uses a uniform 1.3171-day TT cadence. The same public Taiyin Ephemeris
+C ABI (`taiyin_calc_position_tt`) computes both routes, one forced to
+OPM2 and the other to the original DE441 SPK. The physical Earth is the
+observer; the output is the true ecliptic of date with light-time,
+aberration and solar-disk gravitational deflection enabled on both routes.
+This isolates compression in the apparent-position pipeline, not its
+difference from Swiss's correction models.
+
+The sweep includes **8,421,933 TT epochs per body**, from JD
+`-3096454.1299` to `7996072.5073`, leaving at least one day inside
+the source coverage for light-time evaluation. All 84,219,330 paired
+direction comparisons completed successfully. Mean, RMS and maximum
+below are computed solely on the uniform grid, without adding geometric
+boundary probes or peak refinements. Swiss uses the same cadence but its
+coverage endpoints and sampling phase can differ.
+
+| Body | Mean (mas) | RMS (mas) | Sampled maximum (mas) |
+| --- | ---: | ---: | ---: |
+| Sun | 0.028 | 0.032 | 0.111 |
+| Moon | 0.029 | 0.034 | 0.223 |
+| Mercury | 0.031 | 0.037 | 0.162 |
+| Venus | 0.038 | 0.053 | 0.376 |
+| Mars | 0.025 | 0.035 | 0.238 |
+| Jupiter | 0.048 | 0.059 | 0.292 |
+| Saturn | 0.007 | 0.009 | 0.047 |
+| Uranus | 0.005 | 0.006 | 0.024 |
+| Neptune | 0.005 | 0.006 | 0.025 |
+| Pluto | 0.004 | 0.005 | 0.022 |
+
+The largest apparent direction error on this grid is 0.376323 mas (Venus).
+The [machine-readable apparent validation report](de441_v2_apparent_validation.json)
+contains the complete values, worst epochs, source hashes and correction
+configuration. It is separate from the dense geometric validation above.
 
 ### Published v1: geocentric direction
 

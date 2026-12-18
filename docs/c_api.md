@@ -481,11 +481,12 @@ if (taiyin_context_create(&context) < 0) {
     return 1;
 }
 
+taiyin_split_julian_date tt = {2460409, 0.0};
 double moon[6];
 taiyin_call_result result = taiyin_calc_position_tt(
     context,
     TAIYIN_BODY_MOON,
-    2460409.0,
+    &tt,
     TAIYIN_POSITION_XYZ,
     moon,
     NULL);

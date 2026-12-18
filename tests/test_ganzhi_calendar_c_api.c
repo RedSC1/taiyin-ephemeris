@@ -50,7 +50,7 @@ int main(int argc, char** argv) {
         static const char* source_paths[1];
         if (argc != 2
             || snprintf(source_path, sizeof(source_path),
-                "%s/ephemerides/opm2/major-bodies/600y", argv[1]) < 0) {
+                "%s/../tests/data/de441-600y", argv[1]) < 0) {
             return fail("missing or invalid data root");
         }
         source_paths[0] = source_path;

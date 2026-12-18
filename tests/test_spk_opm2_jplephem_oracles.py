@@ -222,7 +222,7 @@ def main():
     jupiter_satellites = nasa_root / "satellites" / "jup365.bsp"
     asteroid_group = nasa_root / "asteroids" / "sb441-n16.bsp"
 
-    opm2_major = repo_root / "data" / "ephemerides" / "opm2" / "major-bodies" / "600y"
+    opm2_major = repo_root / "tests" / "data" / "de441-600y"
     opm2_asteroids = repo_root / "data" / "ephemerides" / "opm2" / "asteroids" / "600y"
 
     spk_tight = {

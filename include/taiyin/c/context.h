@@ -97,6 +97,29 @@ enum taiyin_heliacal_visibility_model_id {
     TAIYIN_HELIACAL_VISIBILITY_SCHAEFER_1993 = 1
 };
 
+/* Built-in component IDs reported by taiyin_heliacal_visibility_result.
+ * These identify the selected profile's components; they are not independent
+ * model selection options. */
+enum taiyin_heliacal_extinction_model_id {
+    TAIYIN_HELIACAL_EXTINCTION_BELOKRYLOV_2011 = 0,
+    TAIYIN_HELIACAL_EXTINCTION_SCHAEFER_2000 = 1
+};
+
+enum taiyin_heliacal_twilight_model_id {
+    TAIYIN_HELIACAL_TWILIGHT_BELOKRYLOV_2011 = 0,
+    TAIYIN_HELIACAL_TWILIGHT_SCHAEFER_1993 = 1
+};
+
+enum taiyin_heliacal_moonlight_model_id {
+    TAIYIN_HELIACAL_MOONLIGHT_NONE = 0,
+    TAIYIN_HELIACAL_MOONLIGHT_KRISCIUNAS_SCHAEFER_1991 = 1
+};
+
+enum taiyin_heliacal_visual_threshold_model_id {
+    TAIYIN_HELIACAL_VISUAL_THRESHOLD_BELOKRYLOV_2011 = 0,
+    TAIYIN_HELIACAL_VISUAL_THRESHOLD_HECHT_1947 = 1
+};
+
 enum taiyin_aberration_model_id {
     TAIYIN_ABERRATION_ANNUAL_RELATIVISTIC = 0
 };
@@ -120,12 +143,14 @@ enum taiyin_eclipse_shadow_model_id {
     TAIYIN_ECLIPSE_SHADOW_NASA_DANJON = 0,
     TAIYIN_ECLIPSE_SHADOW_CHAUVENET = 1,
     TAIYIN_ECLIPSE_SHADOW_GEOMETRIC = 2,
-    TAIYIN_ECLIPSE_SHADOW_RAW_DANJON = 3
+    TAIYIN_ECLIPSE_SHADOW_RAW_DANJON = 3,
+    TAIYIN_ECLIPSE_SHADOW_CUSTOM_START = 1000
 };
 
 enum taiyin_eclipse_moon_radius_model_id {
     TAIYIN_ECLIPSE_MOON_ALMANAC = 0,
-    TAIYIN_ECLIPSE_MOON_MEAN = 1
+    TAIYIN_ECLIPSE_MOON_MEAN = 1,
+    TAIYIN_ECLIPSE_MOON_CUSTOM_START = 1000
 };
 
 typedef struct taiyin_observer_location {
@@ -347,6 +372,8 @@ TAIYIN_C_API taiyin_call_result TAIYIN_C_CALL taiyin_context_enable_shapiro_dela
 TAIYIN_C_API taiyin_call_result TAIYIN_C_CALL taiyin_context_disable_shapiro_delay(
     taiyin_context* context
 );
+/* Select registered model IDs. Unknown IDs leave both selections unchanged.
+ * Custom numeric eclipse models can be registered through the C++ registry. */
 TAIYIN_C_API taiyin_call_result TAIYIN_C_CALL taiyin_context_set_eclipse_models(
     taiyin_context* context,
     int32_t shadow_model_id,

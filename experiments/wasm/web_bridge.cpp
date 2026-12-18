@@ -467,6 +467,9 @@ int taiyin_web_configure(taiyin_context* context, int operation,
     case 10: code = taiyin_context_set_light_time_iteration(context, web_integer<uint32_t>(in[0]), in[1]); break;
     case 11: code = taiyin_context_set_delta_t_model(context, web_integer<int32_t>(in[0]), web_integer<int32_t>(in[1])); break;
     case 12: code = taiyin_context_set_tdb_model(context, web_integer<int32_t>(in[0])); break;
+    case 13: code = taiyin_context_set_lunar_tidal_acceleration(context, web_integer<int32_t>(in[0]), in[1]); break;
+    case 14: code = taiyin_context_set_lunar_tidal_acceleration_model(context, web_integer<int32_t>(in[0])); break;
+    case 15: code = taiyin_register_lunar_tidal_acceleration(web_integer<int32_t>(in[0]), in[1]); break;
     }
     return finish(code, out);
 } catch (const std::invalid_argument&) {

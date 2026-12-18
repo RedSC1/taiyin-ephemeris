@@ -39,7 +39,7 @@ DE442 recipe. For example, re-fit the 600-year DE441 bundle:
 ```sh
 python tools/opm2/rebuild.py \
   --spk /path/to/de441.bsp \
-  --template data/ephemerides/opm2/major-bodies/600y \
+  --template tests/data/de441-600y \
   --output /path/to/new-de441
 ```
 

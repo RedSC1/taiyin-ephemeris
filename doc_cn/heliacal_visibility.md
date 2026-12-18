@@ -86,10 +86,27 @@ taiyin::runtime::native_context_set_heliacal_visibility_model(
     taiyin::dispatch::HELIACAL_VISIBILITY_SCHAEFER_1993);
 ```
 
-`HeliacalVisibilityResult` 会返回 profile ID 与消光/暮光/视阈组件 ID。自定义
+`HeliacalVisibilityResult` 会返回 profile ID 与消光/暮光/月光/视阈组件 ID。自定义
 profile 使用 `dispatch::add_heliacal_visibility_model()` 注册，ID 必须不小于
 `HELIACAL_VISIBILITY_CUSTOM_START`；回调接收
 `HeliacalVisibilityModelInput`，填充 `HeliacalVisibilityResult`。
+
+### C ABI 组件编号
+
+`taiyin_heliacal_visibility_result` 的组件字段使用以下内置常量。声明位于
+`<taiyin/c/context.h>`，也可通过 `<taiyin/c/heliacal.h>` 引入。
+
+| 返回字段 | ID 0 | ID 1 |
+| --- | --- | --- |
+| `extinction_model_id` | `TAIYIN_HELIACAL_EXTINCTION_BELOKRYLOV_2011` | `TAIYIN_HELIACAL_EXTINCTION_SCHAEFER_2000` |
+| `twilight_model_id` | `TAIYIN_HELIACAL_TWILIGHT_BELOKRYLOV_2011` | `TAIYIN_HELIACAL_TWILIGHT_SCHAEFER_1993` |
+| `moonlight_model_id` | `TAIYIN_HELIACAL_MOONLIGHT_NONE` | `TAIYIN_HELIACAL_MOONLIGHT_KRISCIUNAS_SCHAEFER_1991` |
+| `visual_threshold_model_id` | `TAIYIN_HELIACAL_VISUAL_THRESHOLD_BELOKRYLOV_2011` | `TAIYIN_HELIACAL_VISUAL_THRESHOLD_HECHT_1947` |
+
+这些编号用于解释返回结果，不能独立选择组件算法。
+`taiyin_context_set_heliacal_visibility_model()` 仍用于选择整套预设。
+月光 ID 描述所属预设，不保证本次实际开启月光（例如未请求或已使用实测天空背景）。
+仅在调用成功后读取返回结构；整数布局和 C ABI 版本均不变。
 
 两个内置 profile 都会在运行时初始化时注册。Schaefer profile 会标出
 Schaefer (2000) 消光、Schaefer (1993) 暮光组件、Krisciunas-Schaefer (1991) 月光组件和

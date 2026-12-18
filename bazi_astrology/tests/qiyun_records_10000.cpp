@@ -64,7 +64,7 @@ int main(int argc, char** argv) {
     }
 
     const std::string data_root = std::string(argv[1])
-        + "/ephemerides/opm2/major-bodies/600y";
+        + "/../tests/data/de441-600y";
     const char* source_paths[] = {data_root.c_str()};
     taiyin::runtime::EphemerisRuntimeConfig runtime_config;
     runtime_config.source_paths = source_paths;

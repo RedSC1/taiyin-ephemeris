@@ -261,7 +261,7 @@ int main(int argc, char** argv) {
 
     if (argc != 4
         || snprintf(source_path, sizeof(source_path),
-            "%s/ephemerides/opm2/major-bodies/600y", argv[1]) < 0) {
+            "%s/../tests/data/de441-600y", argv[1]) < 0) {
         return fail("missing data root and Ziwei profile path");
     }
     source_paths[0] = source_path;

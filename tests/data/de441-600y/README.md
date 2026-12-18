@@ -1,8 +1,10 @@
-# 600-year major-body OPM2 files
+# 600-year DE441 major-body regression fixture
 
-This directory contains the packaged DE441-derived 600-year major-body OPM2
-product used for reproducibility and as a fallback outside the DE442 package's
-coverage.
+This directory contains the DE441-derived 600-year major-body OPM2 product
+used for explicit DE441-compatible calculations and regression fixtures.
+Its requested coverage lies within the DE442 package's requested coverage;
+it is intentionally outside the default data tree and is not discovered by
+the packaged runtime.
 
 ## Product identity
 
@@ -42,4 +44,5 @@ MANIFEST.json
 ## Notes
 
 The data are derived from JPL DE441. Discovery/load coverage and the DE442
-AUTO preference are exercised by `test_opm2_staged_data`.
+AUTO preference when both sources are explicitly loaded are exercised by
+`test_opm2_staged_data`.

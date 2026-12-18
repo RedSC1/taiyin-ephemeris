@@ -251,9 +251,9 @@ taiyin::internal::EphemerisSegmentCacheKey make_cache_key(
 std::string repo_opm2_major_body_root() {
     const char* root = std::getenv("TAIYIN_REPO_ROOT");
     if (root && root[0] != '\0') {
-        return std::string(root) + "/data/ephemerides/opm2/major-bodies/600y";
+        return std::string(root) + "/tests/data/de441-600y";
     }
-    return "../data/ephemerides/opm2/major-bodies/600y";
+    return "../tests/data/de441-600y";
 }
 
 void test_opm2_file_reload_after_eviction() {

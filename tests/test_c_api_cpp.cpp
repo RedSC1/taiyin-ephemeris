@@ -1,6 +1,7 @@
 #include "taiyin/c/taiyin.h"
 #include "taiyin/astrology/houses.h"
 #include "taiyin/astrology/sidereal.h"
+#include "taiyin/dispatch.h"
 #include "../src/c_api/c_api_internal.h"
 
 #include <cmath>
@@ -154,6 +155,55 @@ static_assert(std::is_standard_layout<taiyin_split_precise_time_scales>::value,
 static_assert(std::is_standard_layout<taiyin_ephemeris_diagnostic>::value,
               "C ABI diagnostic must be standard-layout");
 
+static_assert(
+    static_cast<int>(TAIYIN_HELIACAL_EXTINCTION_BELOKRYLOV_2011)
+        == static_cast<int>(taiyin::dispatch::HELIACAL_EXTINCTION_BELOKRYLOV_2011)
+    && static_cast<int>(TAIYIN_HELIACAL_EXTINCTION_SCHAEFER_2000)
+        == static_cast<int>(taiyin::dispatch::HELIACAL_EXTINCTION_SCHAEFER_2000)
+    && static_cast<int>(TAIYIN_HELIACAL_TWILIGHT_BELOKRYLOV_2011)
+        == static_cast<int>(taiyin::dispatch::HELIACAL_TWILIGHT_BELOKRYLOV_2011)
+    && static_cast<int>(TAIYIN_HELIACAL_TWILIGHT_SCHAEFER_1993)
+        == static_cast<int>(taiyin::dispatch::HELIACAL_TWILIGHT_SCHAEFER_1993)
+    && static_cast<int>(TAIYIN_HELIACAL_MOONLIGHT_NONE)
+        == static_cast<int>(taiyin::dispatch::HELIACAL_MOONLIGHT_NONE)
+    && static_cast<int>(TAIYIN_HELIACAL_MOONLIGHT_KRISCIUNAS_SCHAEFER_1991)
+        == static_cast<int>(taiyin::dispatch::HELIACAL_MOONLIGHT_KRISCIUNAS_SCHAEFER_1991)
+    && static_cast<int>(TAIYIN_HELIACAL_VISUAL_THRESHOLD_BELOKRYLOV_2011)
+        == static_cast<int>(taiyin::dispatch::HELIACAL_VISUAL_THRESHOLD_BELOKRYLOV_2011)
+    && static_cast<int>(TAIYIN_HELIACAL_VISUAL_THRESHOLD_HECHT_1947)
+        == static_cast<int>(taiyin::dispatch::HELIACAL_VISUAL_THRESHOLD_HECHT_1947),
+    "C ABI heliacal component IDs must match native dispatch IDs");
+
+bool test_custom_eclipse_model_ids() {
+    const int32_t shadow_id = 1024;
+    const int32_t radius_id = 1025;
+    if (!taiyin::dispatch::add_eclipse_shadow_model(
+            taiyin::dispatch::EclipseShadowModelEntry(shadow_id, 1.03, 1.0, 1.0))
+        || !taiyin::dispatch::add_eclipse_moon_radius_model(
+            taiyin::dispatch::EclipseMoonRadiusModelEntry(radius_id, 1740.0))) {
+        return false;
+    }
+    taiyin_context* context = nullptr;
+    if (!taiyin_call_result_ok(taiyin_context_create(&context))) return false;
+    taiyin_context* clone = nullptr;
+    const bool ok =
+        taiyin_call_result_ok(taiyin_context_set_eclipse_models(context, shadow_id, radius_id))
+        && context->value.eclipse_shadow_model_id == shadow_id
+        && context->value.eclipse_moon_radius_model_id == radius_id
+        && taiyin_call_result_status(taiyin_context_set_eclipse_models(
+            context, TAIYIN_ECLIPSE_SHADOW_GEOMETRIC, radius_id + 1)) == TAIYIN_ERROR_INVALID_ARGUMENT
+        && taiyin_call_result_status(taiyin_context_set_eclipse_models(
+            context, shadow_id + 1, TAIYIN_ECLIPSE_MOON_MEAN)) == TAIYIN_ERROR_INVALID_ARGUMENT
+        && context->value.eclipse_shadow_model_id == shadow_id
+        && context->value.eclipse_moon_radius_model_id == radius_id
+        && taiyin_call_result_ok(taiyin_context_clone(context, &clone))
+        && clone->value.eclipse_shadow_model_id == shadow_id
+        && clone->value.eclipse_moon_radius_model_id == radius_id;
+    taiyin_context_destroy(clone);
+    taiyin_context_destroy(context);
+    return ok;
+}
+
 int main() {
     taiyin_calendar_datetime date;
     taiyin_calendar_datetime_init(&date);
@@ -174,6 +224,7 @@ int main() {
             && (taiyin_get_capabilities() & required) == required
             && test_mixed_c_and_cpp_model_ownership()
             && test_split_jd_output_normalization()
+            && test_custom_eclipse_model_ids()
         ? 0
         : 1;
 }

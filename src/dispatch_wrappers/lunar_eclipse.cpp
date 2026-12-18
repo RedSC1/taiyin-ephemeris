@@ -12,7 +12,7 @@ namespace wrappers {
 // Each shadow model is a set of three scale factors (earth, sun, parallax)
 // applied to the Earth's umbra/penumbra radii.  Built-in models are
 // registered at startup; user models can be registered via
-// register_eclipse_shadow_model() with IDs >= ECLIPSE_SHADOW_CUSTOM_START.
+// add_eclipse_shadow_model() with IDs >= ECLIPSE_SHADOW_CUSTOM_START.
 // ---------------------------------------------------------------------------
 
 void register_builtin_eclipse_shadow_wrappers() {
@@ -58,7 +58,7 @@ void register_builtin_eclipse_shadow_wrappers() {
 //
 // Each model stores the Moon's radius in km.  Built-in models are
 // registered at startup; user models can be registered via
-// register_eclipse_moon_radius_model() with IDs >= ECLIPSE_MOON_CUSTOM_START.
+// add_eclipse_moon_radius_model() with IDs >= ECLIPSE_MOON_CUSTOM_START.
 // ---------------------------------------------------------------------------
 
 void register_builtin_eclipse_moon_radius_wrappers() {

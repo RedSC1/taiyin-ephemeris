@@ -51,7 +51,7 @@ int main(int argc, char** argv) {
     if (argc != 2) return fail("missing ephemeris data root");
 
     const std::string data_root = std::string(argv[1])
-        + "/ephemerides/opm2/major-bodies/600y";
+        + "/../tests/data/de441-600y";
     const char* paths[] = {data_root.c_str()};
     taiyin::runtime::EphemerisRuntimeConfig runtime_config;
     runtime_config.source_paths = paths;

@@ -115,17 +115,35 @@ taiyin::runtime::native_context_set_heliacal_visibility_model(
 ```
 
 `HeliacalVisibilityResult` records the selected profile and the profile's
-extinction, twilight, and visual-threshold component IDs. Applications may
+extinction, twilight, moonlight, and visual-threshold component IDs. Applications may
 register a custom profile with an ID at or above
 `HELIACAL_VISIBILITY_CUSTOM_START` using
 `dispatch::add_heliacal_visibility_model()`. The evaluator receives a
 `HeliacalVisibilityModelInput` and fills a `HeliacalVisibilityResult`.
 
 Both built-in profile IDs are registered during runtime initialization. The
-Schaefer profile identifies its components as Schaefer (2000) extinction and
-twilight, Krisciunas-Schaefer (1991) moonlight, and a Hecht (1947) point-source
+Schaefer profile identifies its components as Schaefer (2000) extinction,
+Schaefer (1993) twilight, Krisciunas-Schaefer (1991) moonlight, and a Hecht (1947) point-source
 threshold; it is intentionally not a replacement for the observational
 Belokrylov criterion.
+
+### C ABI component IDs
+
+The fields in `taiyin_heliacal_visibility_result` use the following built-in
+constants from `<taiyin/c/context.h>` (also included by `<taiyin/c/heliacal.h>`).
+
+| Result field | ID 0 | ID 1 |
+| --- | --- | --- |
+| `extinction_model_id` | `TAIYIN_HELIACAL_EXTINCTION_BELOKRYLOV_2011` | `TAIYIN_HELIACAL_EXTINCTION_SCHAEFER_2000` |
+| `twilight_model_id` | `TAIYIN_HELIACAL_TWILIGHT_BELOKRYLOV_2011` | `TAIYIN_HELIACAL_TWILIGHT_SCHAEFER_1993` |
+| `moonlight_model_id` | `TAIYIN_HELIACAL_MOONLIGHT_NONE` | `TAIYIN_HELIACAL_MOONLIGHT_KRISCIUNAS_SCHAEFER_1991` |
+| `visual_threshold_model_id` | `TAIYIN_HELIACAL_VISUAL_THRESHOLD_BELOKRYLOV_2011` | `TAIYIN_HELIACAL_VISUAL_THRESHOLD_HECHT_1947` |
+
+These are result labels, not independently selectable algorithms.
+`taiyin_context_set_heliacal_visibility_model()` still selects a complete profile.
+The moonlight ID describes the profile even when moonlight is not requested or
+is overridden by a measured sky background. Read results only after a successful
+call. The integer field layout and C ABI version remain unchanged.
 
 ## Event Search
 

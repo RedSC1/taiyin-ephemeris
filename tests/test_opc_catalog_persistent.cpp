@@ -23,7 +23,7 @@
 
 namespace {
 
-const size_t PACKAGED_OPM2_DESCRIPTOR_COUNT = 36u;
+const size_t PACKAGED_OPM2_DESCRIPTOR_COUNT = 25u;
 
 void expect_true(bool value, const char* label, int* failures) {
     if (!value) {
@@ -87,12 +87,16 @@ bool write_file(const std::string& path, const char* contents) {
     return written == len && close_status == 0;
 }
 
-std::string repo_data_path(const std::string& suffix) {
+std::string repo_path(const std::string& suffix) {
     const char* root = std::getenv("TAIYIN_REPO_ROOT");
     if (root && root[0] != '\0') {
-        return std::string(root) + "/data/" + suffix;
+        return std::string(root) + "/" + suffix;
     }
-    return std::string("../data/") + suffix;
+    return std::string("../") + suffix;
+}
+
+std::string repo_data_path(const std::string& suffix) {
+    return repo_path("data/" + suffix);
 }
 
 const taiyin::internal::EphemerisBlockDescriptor* find_descriptor(
@@ -219,7 +223,7 @@ void test_empty_fingerprint(int* failures) {
 void test_stale_catalog_rejected(int* failures) {
     using namespace taiyin::internal;
 
-    const std::string root = repo_data_path("ephemerides/opm2/major-bodies/600y");
+    const std::string root = repo_path("tests/data/de441-600y");
     const std::string temp = make_temp_dir();
     const std::string catalog_path = temp + "/catalog.opc";
 
@@ -246,6 +250,18 @@ void test_staged_catalog_roundtrip(int* failures) {
         PACKAGED_OPM2_DESCRIPTOR_COUNT,
         "staged OPM2 descriptor count",
         failures);
+    size_t default_sun_count = 0;
+    for (size_t i = 0; i < discovered.size(); ++i) {
+        const EphemerisBlockDescriptor& item = discovered[i];
+        if (item.format == EphemerisBlockFormat::Opm2
+            && item.target_id == taiyin::TAIYIN_BODY_SUN
+            && item.center_id == taiyin::TAIYIN_BODY_SSB) {
+            ++default_sun_count;
+            expect_true(item.source_key.source_id == OPM2_SOURCE_TAIYIN_DE442_REBUILT,
+                        "default Sun source is DE442", failures);
+        }
+    }
+    expect_equal_size(default_sun_count, 1u, "only one default Sun OPM2 source", failures);
     expect_true(
         count_format(discovered, EphemerisBlockFormat::Tkc1) > 0,
         "staged OPC includes TKC1 descriptors",

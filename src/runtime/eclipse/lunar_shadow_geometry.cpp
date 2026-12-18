@@ -21,20 +21,6 @@ constexpr double kAuKm = 149597870.7;
 constexpr double kEarthEquatorialRadiusKm = TAIYIN_WGS84_A_KM;
 constexpr double kSunRadiusKm = 695700.0;
 
-struct ShadowScales {
-    double earth;
-    double sun;
-    double parallax;
-};
-
-ShadowScales shadow_scales(uint8_t shadow_model) noexcept {
-    dispatch::EclipseShadowModelEntry entry;
-    if (dispatch::select_eclipse_shadow_model(static_cast<int>(shadow_model), &entry)) {
-        return {entry.earth_scale, entry.sun_scale, entry.parallax_scale};
-    }
-    return {1.01, 1.0, 1.0};
-}
-
 Status evaluate_directional_moon_radii(
     const NativeCalcContext* context,
     SplitJulianDate jd_tt,
@@ -255,6 +241,11 @@ Status evaluate_lunar_shadow_geometry(
     }
 
     geometry.moon_radius_km = eclipse_moon_radius_km(context->eclipse_moon_radius_model_id);
+    dispatch::EclipseShadowModelEntry scales;
+    if (!(geometry.moon_radius_km > 0.0)
+        || !dispatch::find_eclipse_shadow_model(context->eclipse_shadow_model_id, &scales)) {
+        return TAIYIN_ERROR_INVALID_ARGUMENT;
+    }
     Status limb_status = evaluate_directional_moon_radii(
         context,
         jd_tt,
@@ -266,13 +257,12 @@ Status evaluate_lunar_shadow_geometry(
         &geometry.moon_radius_away_from_shadow_km);
     if (limb_status != TAIYIN_STATUS_OK) return limb_status;
 
-    const ShadowScales scales = shadow_scales(context->eclipse_shadow_model_id);
-    const double effective_earth_radius = kEarthEquatorialRadiusKm * scales.earth;
+    const double effective_earth_radius = kEarthEquatorialRadiusKm * scales.earth_scale;
     const double penumbra_slope =
-        (kSunRadiusKm * scales.sun + kEarthEquatorialRadiusKm * scales.parallax)
+        (kSunRadiusKm * scales.sun_scale + kEarthEquatorialRadiusKm * scales.parallax_scale)
         / geometry.sun_distance_km;
     const double umbra_slope =
-        (kSunRadiusKm * scales.sun - kEarthEquatorialRadiusKm * scales.parallax)
+        (kSunRadiusKm * scales.sun_scale - kEarthEquatorialRadiusKm * scales.parallax_scale)
         / geometry.sun_distance_km;
     geometry.penumbra_radius_km = effective_earth_radius
         + geometry.axial_distance_km * penumbra_slope;

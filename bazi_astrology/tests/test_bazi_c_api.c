@@ -80,7 +80,7 @@ int main(int argc, char** argv) {
         || snprintf(
             source_path,
             sizeof(source_path),
-            "%s/ephemerides/opm2/major-bodies/600y",
+            "%s/../tests/data/de441-600y",
             argv[1]) < 0) {
         return fail("missing or invalid data root");
     }

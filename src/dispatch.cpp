@@ -46,7 +46,7 @@ static void advance_model_registry_generation() noexcept {
 }
 
 static bool& builtin_registration_in_progress() {
-    static bool in_progress = false;
+    static thread_local bool in_progress = false;
     return in_progress;
 }
 
@@ -970,13 +970,26 @@ bool eval_selected_aberration(int requested_id, const AberrationDispatchData* da
 // --- Lunar Eclipse Shadow Model ---
 
 bool add_eclipse_shadow_model(const EclipseShadowModelEntry& entry) noexcept {
+    if (!builtin_registration_in_progress()) {
+        register_builtin_wrappers();
+        if (entry.model_id < ECLIPSE_SHADOW_CUSTOM_START) return false;
+    }
+    if (!std::isfinite(entry.earth_scale) || entry.earth_scale <= 0.0
+        || !std::isfinite(entry.sun_scale) || entry.sun_scale <= 0.0
+        || !std::isfinite(entry.parallax_scale) || entry.parallax_scale <= 0.0) {
+        return false;
+    }
     std::lock_guard<std::mutex> lock(dispatch_mutex());
-    eclipse_shadow_models()[entry.model_id] = entry;
-    return true;
+    try {
+        return eclipse_shadow_models().emplace(entry.model_id, entry).second;
+    } catch (...) {
+        return false;
+    }
 }
 
 bool find_eclipse_shadow_model(int id, EclipseShadowModelEntry* out) noexcept {
     if (!out) return false;
+    register_builtin_wrappers();
     std::lock_guard<std::mutex> lock(dispatch_mutex());
     std::unordered_map<int, EclipseShadowModelEntry>::const_iterator it =
         eclipse_shadow_models().find(id);
@@ -986,10 +999,15 @@ bool find_eclipse_shadow_model(int id, EclipseShadowModelEntry* out) noexcept {
 }
 
 bool set_eclipse_shadow_priority_order(const int* model_ids, size_t count) noexcept {
-    if (!model_ids) return false;
+    if (!builtin_registration_in_progress()) register_builtin_wrappers();
+    if (!model_ids || count == 0) return false;
     std::lock_guard<std::mutex> lock(dispatch_mutex());
-    eclipse_shadow_priority_order().assign(model_ids, model_ids + count);
-    return true;
+    for (size_t i = 0; i < count; ++i) {
+        if (eclipse_shadow_models().find(model_ids[i]) == eclipse_shadow_models().end()) {
+            return false;
+        }
+    }
+    return set_priority_order_locked(eclipse_shadow_priority_order(), model_ids, count);
 }
 
 bool select_eclipse_shadow_model(int requested_id, EclipseShadowModelEntry* out) noexcept {
@@ -1014,13 +1032,22 @@ bool select_eclipse_shadow_model(int requested_id, EclipseShadowModelEntry* out)
 // --- Lunar Eclipse Moon Radius Model ---
 
 bool add_eclipse_moon_radius_model(const EclipseMoonRadiusModelEntry& entry) noexcept {
+    if (!builtin_registration_in_progress()) {
+        register_builtin_wrappers();
+        if (entry.model_id < ECLIPSE_MOON_CUSTOM_START) return false;
+    }
+    if (!std::isfinite(entry.radius_km) || entry.radius_km <= 0.0) return false;
     std::lock_guard<std::mutex> lock(dispatch_mutex());
-    eclipse_moon_radius_models()[entry.model_id] = entry;
-    return true;
+    try {
+        return eclipse_moon_radius_models().emplace(entry.model_id, entry).second;
+    } catch (...) {
+        return false;
+    }
 }
 
 bool find_eclipse_moon_radius_model(int id, EclipseMoonRadiusModelEntry* out) noexcept {
     if (!out) return false;
+    register_builtin_wrappers();
     std::lock_guard<std::mutex> lock(dispatch_mutex());
     std::unordered_map<int, EclipseMoonRadiusModelEntry>::const_iterator it =
         eclipse_moon_radius_models().find(id);

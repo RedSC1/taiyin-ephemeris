@@ -454,8 +454,8 @@ NativeCalcContext::NativeCalcContext() noexcept
       meteorological_range_km(std::numeric_limits<double>::quiet_NaN()),
       refraction_model_id(dispatch::REFRACTION_BENNETT),
       heliacal_visibility_model_id(dispatch::HELIACAL_VISIBILITY_SCHAEFER_1993),
-      eclipse_shadow_model_id(static_cast<uint8_t>(dispatch::ECLIPSE_SHADOW_NASA_DANJON)),
-      eclipse_moon_radius_model_id(static_cast<uint8_t>(dispatch::ECLIPSE_MOON_MEAN)),
+      eclipse_shadow_model_id(dispatch::ECLIPSE_SHADOW_NASA_DANJON),
+      eclipse_moon_radius_model_id(dispatch::ECLIPSE_MOON_MEAN),
       route_rule_id(TAIYIN_EPHEMERIS_ROUTE_AUTO),
       route_rules(0),
       apparent_matrix_cache(),
@@ -1219,11 +1219,11 @@ Status native_context_set_eclipse_shadow_model(
     NativeCalcContext* context,
     int eclipse_shadow_model_id
 ) noexcept {
-    if (!context) {
+    dispatch::EclipseShadowModelEntry entry;
+    if (!context || !dispatch::find_eclipse_shadow_model(eclipse_shadow_model_id, &entry)) {
         return TAIYIN_ERROR_INVALID_ARGUMENT;
     }
-    context->eclipse_shadow_model_id =
-        static_cast<uint8_t>(eclipse_shadow_model_id);
+    context->eclipse_shadow_model_id = eclipse_shadow_model_id;
     return TAIYIN_STATUS_OK;
 }
 
@@ -1231,11 +1231,11 @@ Status native_context_set_eclipse_moon_radius_model(
     NativeCalcContext* context,
     int eclipse_moon_radius_model_id
 ) noexcept {
-    if (!context) {
+    dispatch::EclipseMoonRadiusModelEntry entry;
+    if (!context || !dispatch::find_eclipse_moon_radius_model(eclipse_moon_radius_model_id, &entry)) {
         return TAIYIN_ERROR_INVALID_ARGUMENT;
     }
-    context->eclipse_moon_radius_model_id =
-        static_cast<uint8_t>(eclipse_moon_radius_model_id);
+    context->eclipse_moon_radius_model_id = eclipse_moon_radius_model_id;
     return TAIYIN_STATUS_OK;
 }
 
