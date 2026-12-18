@@ -1952,6 +1952,26 @@ Status eval_global_ephemeris_state(
         resolved_request, out, diagnostic);
 }
 
+uint64_t global_runtime_batch_generation(
+    uint64_t route_rule_id, const internal::EphemerisRouteRuleTable* rules) noexcept {
+    internal::ReadLockGuard lock(global_ephemeris_runtime_rwlock());
+    if (!rules) rules = default_runtime().ephemeris_route_rule(route_rule_id);
+    if (!rules || rules->rules().empty()) return 0;
+    for (const auto& rule : rules->rules()) {
+        switch (rule.method_id) {
+            case internal::OPM2_METHOD_ID:
+            case internal::SPK_METHOD_ID:
+            case internal::SEMI_ANALYTIC_METHOD_ID:
+            case internal::TKC1_KEPLER_METHOD_ID:
+            case internal::TAIYIN_KEPLER_FILE_METHOD_ID:
+                break;
+            default:
+                return 0;
+        }
+    }
+    return global_ephemeris_runtime_generation();
+}
+
 bool add_global_ephemeris_descriptor(const internal::EphemerisBlockDescriptor& descriptor) noexcept {
     internal::WriteLockGuard lock(global_ephemeris_runtime_rwlock());
     advance_global_ephemeris_runtime_generation();

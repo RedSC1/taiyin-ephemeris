@@ -49,7 +49,13 @@ bool eval_runtime_block_state(
     if (components == 0u) {
         components = internal::EPHEMERIS_BLOCK_COMPONENT_POSITION;
     }
-    components |= block_data->preferred_components & internal::EPHEMERIS_BLOCK_COMPONENT_STATE;
+    // A position callback (notably each light-time iteration) must stay
+    // position-only. A derivative callback may request the preferred higher
+    // derivatives together at the final emission epoch.
+    if ((components & (internal::EPHEMERIS_BLOCK_COMPONENT_VELOCITY
+            | internal::EPHEMERIS_BLOCK_COMPONENT_ACCELERATION)) != 0u) {
+        components |= block_data->preferred_components & internal::EPHEMERIS_BLOCK_COMPONENT_STATE;
+    }
     if ((components & internal::EPHEMERIS_BLOCK_COMPONENT_VELOCITY) != 0u) {
         components |= internal::EPHEMERIS_BLOCK_COMPONENT_POSITION;
     }
@@ -120,6 +126,22 @@ bool runtime_block_velocity(const SplitJulianDate& jd_tdb, const void* data, Vec
     }
     *out = result.state.velocity_au_per_day;
     return finite_vector(*out);
+}
+
+bool runtime_block_position_velocity(
+    const SplitJulianDate& jd_tdb, const void* data, Vector3* position, Vector3* velocity) noexcept {
+    if (!position || !velocity) {
+        return false;
+    }
+    EphemerisResult result;
+    if (!eval_runtime_block_state(jd_tdb, data,
+            internal::EPHEMERIS_BLOCK_COMPONENT_POSITION | internal::EPHEMERIS_BLOCK_COMPONENT_VELOCITY,
+            &result)) {
+        return false;
+    }
+    *position = result.state.position_au;
+    *velocity = result.state.velocity_au_per_day;
+    return finite_vector(*position) && finite_vector(*velocity);
 }
 
 bool runtime_block_acceleration(const SplitJulianDate& jd_tdb, const void* data, Vector3* out) noexcept {
@@ -274,6 +296,7 @@ internal::CompiledEphemerisBlock make_runtime_compiled_block(RuntimeCompiledBloc
     block.bytes = sizeof(RuntimeCompiledBlockData);
     block.position = &runtime_block_position;
     block.velocity = &runtime_block_velocity;
+    block.position_velocity = &runtime_block_position_velocity;
     block.acceleration = &runtime_block_acceleration;
     block.state = &runtime_block_state;
     block.format = internal::EphemerisBlockFormat::Custom;

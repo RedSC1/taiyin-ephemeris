@@ -7,6 +7,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <array>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -112,6 +113,44 @@ struct EphemerisBlockDescriptor {
           object_index(0) {}
 };
 
+using EphemerisDescriptorRef = std::shared_ptr<const EphemerisBlockDescriptor>;
+
+// Query snapshots pin immutable descriptors without copying their path or
+// retaining a catalog lock during evaluation (which may invoke callbacks).
+// The common single-file route needs no candidate-vector allocation.
+class EphemerisMethodCandidates {
+public:
+    void clear() noexcept {
+        for (auto& candidate : inline_) candidate.reset();
+        overflow_.clear();
+        count_ = 0;
+    }
+    void push_back(const EphemerisDescriptorRef& candidate) {
+        if (count_ < inline_.size()) {
+            inline_[count_] = candidate;
+        } else {
+            if (count_ == inline_.size()) {
+                overflow_.reserve(2 * inline_.size());
+                overflow_.assign(inline_.begin(), inline_.end());
+            }
+            overflow_.push_back(candidate);
+        }
+        ++count_;
+    }
+    size_t size() const noexcept { return count_; }
+    EphemerisDescriptorRef* begin() noexcept {
+        return count_ <= inline_.size() ? inline_.data() : overflow_.data();
+    }
+    EphemerisDescriptorRef* end() noexcept { return begin() + count_; }
+    const EphemerisBlockDescriptor& operator[](size_t index) const noexcept {
+        return *(count_ <= inline_.size() ? inline_[index] : overflow_[index]);
+    }
+private:
+    std::array<EphemerisDescriptorRef, 4> inline_;
+    std::vector<EphemerisDescriptorRef> overflow_;
+    size_t count_ = 0;
+};
+
 struct EphemerisSourceIndex {
     EphemerisBlockKey source_key;
     EphemerisBlockFormat format;
@@ -185,6 +224,11 @@ public:
         int method_id,
         std::vector<EphemerisBlockDescriptor>* out
     ) const;
+    bool find_method_candidate_refs(
+        const EphemerisBlockQuery& query,
+        int method_id,
+        EphemerisMethodCandidates* out
+    ) const noexcept;
 
 private:
     typedef std::vector<size_t> DescriptorIndexList;
@@ -215,7 +259,7 @@ private:
         int method_id
     ) const noexcept;
 
-    std::vector<EphemerisBlockDescriptor> descriptors_;
+    std::vector<EphemerisDescriptorRef> descriptors_;
     MethodPageMap method_pages_;
     SourceIndexMap source_indexes_;
     mutable WriterPreferredRwLock lock_;

@@ -869,6 +869,8 @@ void test_opm2_range_slice_matches_full_frame(int* failures) {
     } cases[] = {
         {"tests/data/de441-600y/venus.opm2", 2460310.5},
         {"tests/data/de441-600y/emb.opm2", 2460310.5},
+        {"tests/data/de441-600y/moon.opm2", 2460310.5},
+        {"tests/data/de441-600y/sun.opm2", 2460310.5},
         {"data/ephemerides/opm2/asteroids/600y/ceres.opm2", 2460310.5},
     };
 
@@ -917,6 +919,34 @@ void test_opm2_range_slice_matches_full_frame(int* failures) {
             "OPM2 range slice matches full frame",
             failures);
 
+        // Compare all components and exact segment ownership with immutable
+        // rotations prepared from the original file's frame time range.
+        if (full->segment_start_jds.size() >= 3) {
+            const double seam = taiyin::split_julian_date_to_double(
+                full->segment_start_jds[full->segment_start_jds.size() / 2]);
+            for (double sample : {seam - 1.0e-6, seam, seam + 1.0e-6}) {
+                taiyin::internal::Opm2EphemerisData* bucket = nullptr;
+                if (!taiyin::internal::compile_opm2_ephemeris_data_for_range(
+                        bytes.data(), bytes.size(), sample, sample + 1.0e-7, &bucket)) {
+                    expect_true(false, "prepare rotation at segment seam", failures);
+                    continue;
+                }
+                taiyin::CartesianState a, b;
+                const auto t = split_jd(sample);
+                if (taiyin::internal::calc_opm2_state(t, full, &a)
+                    && taiyin::internal::calc_opm2_state(t, bucket, &b)) {
+                    expect_state_near(a, b, 0.0, "cached rotation preserves full state across seam", failures);
+                    taiyin::Vector3 p, v;
+                    expect_true(taiyin::internal::calc_opm2_position_velocity(t, bucket, &p, &v),
+                        "cache rotation PV evaluation", failures);
+                    expect_vector_near(p, b.position_au, 1.0e-15, "cache rotation PV position", failures);
+                    expect_vector_near(v, b.velocity_au_per_day, 1.0e-15, "cache rotation PV speed", failures);
+                } else {
+                    expect_true(false, "evaluate prepared rotation across seam", failures);
+                }
+                taiyin::internal::opm2_ephemeris_data_destroy(bucket);
+            }
+        }
         taiyin::internal::opm2_ephemeris_data_destroy(full);
         taiyin::internal::opm2_ephemeris_data_destroy(sliced);
     }

@@ -307,26 +307,37 @@ See the [per-body results and theoretical sources](docs/semi_analytic_ephemeris.
 Arch Linux, Intel Core i7-4785T, GCC 16.2.1 Release and Rust 1.96.0 Release,
 one CPU core. Taiyin Ephemeris and [RustEph](https://github.com/RedSC1/rust-eph)
 use the same DE441 v2 OPM2 shard; Swiss Ephemeris 2.10.03 and 3.00.01 use
-their own DE441 SE1 and SE3 compressed files. Numbers are averages of two
-seven-round warm medians, with the engine order reversed in the second run.
+their own DE441 SE1 and SE3 compressed files. Numbers are medians of seven
+warm rounds, run serially on the same core. The same-epoch batch
+implementations share reception state; Swiss uses its ordinary per-body calls.
 Initialization and data loading are excluded.
 
 | Workload | Taiyin C++ | RustEph | Swiss 2.10.03 | Swiss 3.00.01 |
 | --- | ---: | ---: | ---: | ---: |
-| Sun apparent position + velocity, sequential (µs) | 19.00 | 16.37 | 12.51 | 14.98 |
-| Sun apparent position + velocity, spread over 30 years (µs) | 20.07 | 28.03 | 26.57 | 31.16 |
-| 10-body apparent chart, sequential (µs/chart) | 129.65 | 122.10 | 49.61 | 59.84 |
-| 10-body apparent chart, spread over 30 years (µs/chart) | 134.17 | 148.07 | 80.84 | 95.96 |
-| Consecutive global solar eclipses, 68 events (ms/event) | 0.676 | 0.689 | 1.453 | 1.909 |
-| Consecutive global lunar eclipses, 69 events (ms/event) | 0.519 | 0.422 | 0.856 | 1.168 |
-| Next local solar eclipse, Dallas, 30 queries (ms/query) | 5.030 | 4.279 | 5.656 | 9.335 |
+| Sun apparent position + velocity, sequential (µs) | 19.13 | 13.27 | 12.50 | 15.09 |
+| Sun apparent position + velocity, spread over 30 years (µs) | 19.94 | 25.46 | 26.76 | 31.19 |
+| Random single-body apparent state, 1900–2000 (µs) | 36.07 | 36.87 | 30.94 | 35.78 |
+| 10-body geometric ICRF chart, batch (µs/chart) | 22.97 | 7.88 | 7.05 | 9.11 |
+| 10-body astrometric ICRF chart, batch (µs/chart) | 80.70 | 26.90 | 27.67 | 43.88 |
+| 10-body apparent ICRF chart, batch (µs/chart) | 85.70 | 29.87 | 30.05 | 46.21 |
+| 10-body apparent chart, individual calls (µs/chart) | 119.51 | 55.03 | 50.08 | 59.94 |
+| 10-body apparent chart, batch (µs/chart) | 94.30 | 40.26 | 50.08 | 59.94 |
+| 10-body apparent chart, spread over 30 years, batch (µs/chart) | 99.40 | 65.06 | 82.60 | 96.65 |
+| 10-body apparent chart, random epochs, batch (µs/chart) | 121.58 | 77.79 | 96.58 | 110.23 |
+| Consecutive global solar eclipses, 68 events (ms/event) | 0.626 | 0.443 | 1.462 | 1.908 |
+| Consecutive global lunar eclipses, 69 events (ms/event) | 0.470 | 0.253 | 0.851 | 1.172 |
+| Next local solar eclipse, Dallas, 30 queries (ms/query) | 4.692 | 2.881 | 5.676 | 9.157 |
 
 Position tests include velocity and use the native apparent corrections in
 each engine. Global eclipse searches include contacts; the local row uses
 each native visibility convention. The 68 solar and 69 lunar global event
-classifications matched in all four engines. Swiss was faster for the ten-body
-position workload, while the Taiyin implementations were faster for these
-global eclipse searches. These are workload-specific timings, not a general
+classifications matched in all four engines. Swiss was faster than C++ for the
+ten-body position workload; Rust's same-epoch batch was competitive, and both
+implementations were faster for these global eclipse searches. C++ retains its
+general source routing, composition and fallback machinery even when a single
+provider is selected. RustEph uses explicit sources with no automatic fallback;
+the two APIs intentionally make different trade-offs.
+These are workload-specific timings, not a general
 speed ranking. See the [benchmark code, inputs and verification notes](benchmark/native_comparison/README.md),
 including the differing local sunset result conventions.
 

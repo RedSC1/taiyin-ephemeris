@@ -108,10 +108,27 @@ size_t descriptor_epoch_cache_index(
     return 3u + static_cast<size_t>(hash % general_capacity);
 }
 
+void set_selected_source(
+    EphemerisSelectionResult* selection,
+    const internal::EphemerisBlockDescriptor& source,
+    bool include_descriptor
+) {
+    if (include_descriptor) {
+        selection->source_descriptor = source;
+    } else {
+        // Route source-usage checks need only the identity and format.
+        // Do not allocate/copy a file path for a numerical-only request.
+        selection->source_descriptor.source_key = source.source_key;
+        selection->source_descriptor.format = source.format;
+    }
+    selection->has_source_descriptor = true;
+}
+
 bool descriptor_epoch_cache_lookup(
     const internal::EphemerisBlockDescriptor& source,
     const SplitJulianDate& jd_tdb,
     uint32_t components,
+    bool include_descriptor,
     EphemerisSelectionResult* selection,
     CartesianState* out,
     EphemerisEvalDiagnostic* diagnostic
@@ -136,8 +153,7 @@ bool descriptor_epoch_cache_lookup(
         && entry.source_key == source.source_key
         && (entry.components & components) == components) {
         *out = entry.state;
-        selection->source_descriptor = source;
-        selection->has_source_descriptor = true;
+        set_selected_source(selection, source, include_descriptor);
         selection->cache_hit = true;
         selection->loaded = false;
         if (diagnostic) {
@@ -233,7 +249,7 @@ int descriptor_match_rank(
 }
 
 void order_candidates_by_source_preference(
-    std::vector<internal::EphemerisBlockDescriptor>* candidates,
+    internal::EphemerisMethodCandidates* candidates,
     const internal::EphemerisSourcePriorityTable* priorities
 ) {
     if (!candidates || !priorities || candidates->size() < 2) {
@@ -243,10 +259,10 @@ void order_candidates_by_source_preference(
         candidates->begin(),
         candidates->end(),
         [priorities](
-            const internal::EphemerisBlockDescriptor& lhs,
-            const internal::EphemerisBlockDescriptor& rhs
+            const internal::EphemerisDescriptorRef& lhs,
+            const internal::EphemerisDescriptorRef& rhs
         ) {
-            return priorities->compare(lhs, rhs) < 0;
+            return priorities->compare(*lhs, *rhs) < 0;
         });
 }
 
@@ -374,6 +390,27 @@ std::vector<const internal::EphemerisRouteRule*> order_route_rules_by_source_pre
     }
     return ordered;
 }
+
+// Route-table order is already defined at registration. Allocate/sort an
+// alternative ordering only when source priority overrides can change it.
+class RouteRuleView {
+public:
+    RouteRuleView(const std::vector<internal::EphemerisRouteRule>& rules,
+        const internal::EphemerisBlockCatalog* catalog,
+        const internal::EphemerisSourcePriorityTable* priorities)
+        : rules_(rules) {
+        if (rules.size() > 1 && catalog && priorities && !priorities->empty()) {
+            ordered_ = order_route_rules_by_source_preference(rules, catalog, priorities);
+        }
+    }
+    size_t size() const noexcept { return rules_.size(); }
+    const internal::EphemerisRouteRule& operator[](size_t i) const noexcept {
+        return ordered_.empty() ? rules_[i] : *ordered_[i];
+    }
+private:
+    const std::vector<internal::EphemerisRouteRule>& rules_;
+    std::vector<const internal::EphemerisRouteRule*> ordered_;
+};
 
 bool status_allows_route_fallback(Status status) noexcept {
     return status == TAIYIN_EPHEMERIS_ERROR_NO_ROUTE
@@ -859,28 +896,26 @@ bool EphemerisEngine::find_descriptor(
     if (rules.empty()) {
         return false;
     }
-    std::vector<const internal::EphemerisRouteRule*> ordered_rules;
     try {
-        ordered_rules = order_route_rules_by_source_preference(
-            rules, catalog_, source_priorities_);
-    } catch (...) {
-        return false;
-    }
-    for (size_t rule_index = 0; rule_index < ordered_rules.size(); ++rule_index) {
-        const internal::EphemerisRouteRule& rule = *ordered_rules[rule_index];
-        std::vector<internal::EphemerisBlockDescriptor> candidates;
-        if (!catalog_->find_method_candidates(query, rule.method_id, &candidates)) {
-            continue;
-        }
-        order_candidates_by_source_preference(&candidates, source_priorities_);
-        for (int match_rank = 0; match_rank <= 1; ++match_rank) {
-            for (size_t i = 0; i < candidates.size(); ++i) {
-                if (descriptor_match_rank(candidates[i], rule) == match_rank) {
-                    *out = candidates[i];
-                    return true;
+        const RouteRuleView ordered_rules(rules, catalog_, source_priorities_);
+        for (size_t rule_index = 0; rule_index < ordered_rules.size(); ++rule_index) {
+            const internal::EphemerisRouteRule& rule = ordered_rules[rule_index];
+            internal::EphemerisMethodCandidates candidates;
+            if (!catalog_->find_method_candidate_refs(query, rule.method_id, &candidates)) {
+                continue;
+            }
+            order_candidates_by_source_preference(&candidates, source_priorities_);
+            for (int match_rank = 0; match_rank <= 1; ++match_rank) {
+                for (size_t i = 0; i < candidates.size(); ++i) {
+                    if (descriptor_match_rank(candidates[i], rule) == match_rank) {
+                        *out = candidates[i];
+                        return true;
+                    }
                 }
             }
         }
+    } catch (...) {
+        return false;
     }
     return false;
 }
@@ -919,45 +954,43 @@ Status EphemerisEngine::eval_method_queue_state(
         return set_diagnostic_status(diagnostic, TAIYIN_EPHEMERIS_ERROR_NO_ROUTE);
     }
 
-    std::vector<const internal::EphemerisRouteRule*> ordered_rules;
-    try {
-        ordered_rules = order_route_rules_by_source_preference(
-            rules, catalog_, source_priorities_);
-    } catch (...) {
-        return set_diagnostic_status(diagnostic, TAIYIN_ERROR_OUT_OF_MEMORY);
-    }
-
     int candidate_count = 0;
     Status last_status = TAIYIN_EPHEMERIS_ERROR_NO_ROUTE;
-    std::vector<internal::EphemerisBlockDescriptor> candidates;
-    for (size_t rule_index = 0; rule_index < ordered_rules.size(); ++rule_index) {
-        const internal::EphemerisRouteRule& rule = *ordered_rules[rule_index];
-        if (!catalog_->find_method_candidates(query, rule.method_id, &candidates)) {
-            continue;
-        }
-        order_candidates_by_source_preference(&candidates, source_priorities_);
-        for (int match_rank = 0; match_rank <= 1; ++match_rank) {
-            for (size_t i = 0; i < candidates.size(); ++i) {
-                if (descriptor_match_rank(candidates[i], rule) != match_rank) {
-                    continue;
-                }
-                ++candidate_count;
-                Status status = eval_method_descriptor_state(
-                    candidates[i],
-                    request.jd_tdb,
-                    request.components,
-                    selection,
-                    out,
-                    diagnostic);
-                if (status == TAIYIN_STATUS_OK) {
-                    if (diagnostic) {
-                        diagnostic->candidate_count = candidate_count;
+    try {
+        const RouteRuleView ordered_rules(rules, catalog_, source_priorities_);
+        internal::EphemerisMethodCandidates candidates;
+        for (size_t rule_index = 0; rule_index < ordered_rules.size(); ++rule_index) {
+            const internal::EphemerisRouteRule& rule = ordered_rules[rule_index];
+            if (!catalog_->find_method_candidate_refs(query, rule.method_id, &candidates)) {
+                continue;
+            }
+            order_candidates_by_source_preference(&candidates, source_priorities_);
+            for (int match_rank = 0; match_rank <= 1; ++match_rank) {
+                for (size_t i = 0; i < candidates.size(); ++i) {
+                    if (descriptor_match_rank(candidates[i], rule) != match_rank) {
+                        continue;
                     }
-                    return TAIYIN_STATUS_OK;
+                    ++candidate_count;
+                    Status status = eval_method_descriptor_state(
+                        candidates[i],
+                        request.jd_tdb,
+                        request.components,
+                        request.include_descriptor,
+                        selection,
+                        out,
+                        diagnostic);
+                    if (status == TAIYIN_STATUS_OK) {
+                        if (diagnostic) {
+                            diagnostic->candidate_count = candidate_count;
+                        }
+                        return TAIYIN_STATUS_OK;
+                    }
+                    last_status = status;
                 }
-                last_status = status;
             }
         }
+    } catch (...) {
+        return set_diagnostic_status(diagnostic, TAIYIN_ERROR_OUT_OF_MEMORY);
     }
 
     if (candidate_count == 0) {
@@ -981,11 +1014,15 @@ Status EphemerisEngine::eval_direct_state_for_rule(
     }
 
     internal::EphemerisBlockQuery query = make_query(request);
-    std::vector<internal::EphemerisBlockDescriptor> candidates;
-    if (!catalog_->find_method_candidates(query, rule.method_id, &candidates)) {
+    internal::EphemerisMethodCandidates candidates;
+    if (!catalog_->find_method_candidate_refs(query, rule.method_id, &candidates)) {
         return set_diagnostic_status(diagnostic, TAIYIN_EPHEMERIS_ERROR_NO_ROUTE);
     }
-    order_candidates_by_source_preference(&candidates, source_priorities_);
+    try {
+        order_candidates_by_source_preference(&candidates, source_priorities_);
+    } catch (...) {
+        return set_diagnostic_status(diagnostic, TAIYIN_ERROR_OUT_OF_MEMORY);
+    }
 
     int candidate_count = 0;
     Status last_status = TAIYIN_EPHEMERIS_ERROR_NO_ROUTE;
@@ -999,6 +1036,7 @@ Status EphemerisEngine::eval_direct_state_for_rule(
                 candidates[i],
                 request.jd_tdb,
                 request.components,
+                request.include_descriptor,
                 selection,
                 out,
                 diagnostic);
@@ -1025,6 +1063,7 @@ Status EphemerisEngine::eval_method_descriptor_state(
     const internal::EphemerisBlockDescriptor& source,
     const SplitJulianDate& jd_tdb,
     uint32_t components,
+    bool include_descriptor,
     EphemerisSelectionResult* selection,
     CartesianState* out,
     EphemerisEvalDiagnostic* diagnostic
@@ -1045,6 +1084,7 @@ Status EphemerisEngine::eval_method_descriptor_state(
             source,
             jd_tdb,
             components,
+            include_descriptor,
             selection,
             out,
             diagnostic)) {
@@ -1068,8 +1108,7 @@ Status EphemerisEngine::eval_method_descriptor_state(
     context.out = out;
 
     if (segment_cache_->with_data(cache_key, eval_storage_cache_data, &context)) {
-        selection->source_descriptor = source;
-        selection->has_source_descriptor = true;
+        set_selected_source(selection, source, include_descriptor);
         selection->cache_hit = true;
         selection->loaded = false;
         descriptor_epoch_cache_store(
@@ -1123,8 +1162,7 @@ Status EphemerisEngine::eval_method_descriptor_state(
             return set_diagnostic_status(diagnostic, TAIYIN_EPHEMERIS_ERROR_EVAL_FAILED);
         }
 
-        selection->source_descriptor = source;
-        selection->has_source_descriptor = true;
+        set_selected_source(selection, source, include_descriptor);
         selection->cache_hit = false;
         selection->loaded = true;
         descriptor_epoch_cache_store(
@@ -1136,8 +1174,7 @@ Status EphemerisEngine::eval_method_descriptor_state(
         return set_diagnostic_status(diagnostic, TAIYIN_EPHEMERIS_ERROR_LOAD_FAILED);
     }
 
-    selection->source_descriptor = source;
-    selection->has_source_descriptor = true;
+    set_selected_source(selection, source, include_descriptor);
     selection->cache_hit = true;
     selection->loaded = false;
     descriptor_epoch_cache_store(
@@ -1748,25 +1785,22 @@ Status EphemerisEngine::eval_state(
         return set_diagnostic_status(diagnostic, TAIYIN_EPHEMERIS_ERROR_NO_ROUTE);
     }
 
-    std::vector<const internal::EphemerisRouteRule*> ordered_rules;
+    Status last_status = TAIYIN_EPHEMERIS_ERROR_NO_ROUTE;
     try {
-        ordered_rules = order_route_rules_by_source_preference(
-            rules, catalog_, source_priorities_);
+        const RouteRuleView ordered_rules(rules, catalog_, source_priorities_);
+        for (size_t i = 0; i < ordered_rules.size(); ++i) {
+            Status status = eval_state_for_rule(
+                request, ordered_rules[i], out, diagnostic);
+            if (status == TAIYIN_STATUS_OK) {
+                return TAIYIN_STATUS_OK;
+            }
+            last_status = status;
+            if (!status_allows_route_fallback(status)) {
+                return set_diagnostic_status(diagnostic, status);
+            }
+        }
     } catch (...) {
         return set_diagnostic_status(diagnostic, TAIYIN_ERROR_OUT_OF_MEMORY);
-    }
-
-    Status last_status = TAIYIN_EPHEMERIS_ERROR_NO_ROUTE;
-    for (size_t i = 0; i < ordered_rules.size(); ++i) {
-        Status status = eval_state_for_rule(
-            request, *ordered_rules[i], out, diagnostic);
-        if (status == TAIYIN_STATUS_OK) {
-            return TAIYIN_STATUS_OK;
-        }
-        last_status = status;
-        if (!status_allows_route_fallback(status)) {
-            return set_diagnostic_status(diagnostic, status);
-        }
     }
 
     return set_diagnostic_status(diagnostic, last_status);

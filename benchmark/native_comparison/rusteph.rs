@@ -1,6 +1,6 @@
 use rust_eph::{
-    ApparentCorrections, ApparentFrame, Ephemeris, JplRelease, JulianDate, LunarEclipseKind,
-    SolarEclipseKind,
+    ApparentFrame, Ephemeris, JplRelease, JulianDate, LunarEclipseKind, PositionMode,
+    PositionOptions, SolarEclipseKind, State,
 };
 use std::{hint::black_box, path::PathBuf, time::Instant};
 
@@ -41,14 +41,24 @@ fn bench(name: &str, n: usize, mut f: impl FnMut() -> f64) {
 }
 fn position(eph: &mut Ephemeris, body: i32, tt: f64) -> f64 {
     let x = eph
-        .apparent_kinematics_tt(
-            body,
-            jd(tt),
-            ApparentFrame::TrueEclipticOfDate,
-            ApparentCorrections::default(),
-        )
+        .apparent_state_in_frame_tt(body, jd(tt), ApparentFrame::TrueEclipticOfDate)
         .unwrap();
+    checksum(x)
+}
+fn checksum(x: State) -> f64 {
     (x.position_km.iter().sum::<f64>() + x.velocity_km_s.iter().sum::<f64>() * 86400.0) / AU
+}
+fn chart_batch(
+    eph: &mut Ephemeris,
+    tt: f64,
+    frame: ApparentFrame,
+    options: PositionOptions<'_>,
+) -> f64 {
+    eph.states_tt_with_position_options(&BODIES, jd(tt), frame, options)
+        .unwrap()
+        .into_iter()
+        .map(|s| checksum(s.unwrap()))
+        .sum()
 }
 fn solar(eph: &mut Ephemeris, report: bool) -> f64 {
     let mut cursor = START;
@@ -171,6 +181,114 @@ fn main() {
                 sum
             },
         );
+        bench(
+            if spread {
+                "batch-spread"
+            } else {
+                "batch-sequential"
+            },
+            N,
+            || {
+                (0..N)
+                    .map(|i| {
+                        chart_batch(
+                            &mut eph,
+                            epoch(i, spread),
+                            ApparentFrame::TrueEclipticOfDate,
+                            PositionOptions::default(),
+                        )
+                    })
+                    .sum()
+            },
+        );
+    }
+    let mut seed = 0x9e3779b97f4a7c15u64;
+    let mut next = || {
+        seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        seed
+    };
+    let samples: Vec<_> = (0..4 * N)
+        .map(|_| {
+            let tt = 2415020.5 + 36525.0 * (next() >> 11) as f64 / 9007199254740992.0;
+            (tt, ((next() >> 32) % 10) as usize)
+        })
+        .collect();
+    bench("random-single", samples.len(), || {
+        samples
+            .iter()
+            .map(|&(t, b)| position(&mut eph, BODIES[b], t))
+            .sum()
+    });
+    bench("random-chart", N, || {
+        let mut sum = 0.0;
+        for &(tt, _) in &samples[..N] {
+            for b in BODIES {
+                sum += position(&mut eph, b, tt);
+            }
+        }
+        sum
+    });
+    bench("random-batch", N, || {
+        samples[..N]
+            .iter()
+            .map(|&(t, _)| {
+                chart_batch(
+                    &mut eph,
+                    t,
+                    ApparentFrame::TrueEclipticOfDate,
+                    PositionOptions::default(),
+                )
+            })
+            .sum()
+    });
+    for (prefix, mode) in [
+        ("geometry", PositionMode::Geometric),
+        ("astrometric", PositionMode::Astrometric),
+        ("apparent-icrf", PositionMode::default()),
+    ] {
+        let options = PositionOptions {
+            mode,
+            ..Default::default()
+        };
+        let frame = ApparentFrame::Icrf;
+        bench(&format!("{prefix}-chart"), N, || {
+            let mut sum = 0.0;
+            for i in 0..N {
+                for b in BODIES {
+                    sum += checksum(
+                        eph.state_tt_with_position_options(b, jd(epoch(i, false)), frame, options)
+                            .unwrap(),
+                    );
+                }
+            }
+            sum
+        });
+        bench(&format!("{prefix}-batch"), N, || {
+            (0..N)
+                .map(|i| chart_batch(&mut eph, epoch(i, false), frame, options))
+                .sum()
+        });
+        for (i, &(tt, _)) in samples[..101].iter().enumerate() {
+            let states = eph
+                .states_tt_with_position_options(&BODIES, jd(tt), frame, options)
+                .unwrap();
+            for (j, (body, result)) in BODIES.into_iter().zip(states).enumerate() {
+                let s = eph
+                    .state_tt_with_position_options(body, jd(tt), frame, options)
+                    .unwrap();
+                assert_eq!(s, result.unwrap(), "batch differs from single");
+                print!("state|{prefix}|{i}|{j}");
+                for v in s.position_km {
+                    print!("|{:.17e}", v / AU);
+                }
+                for v in s.velocity_km_s {
+                    print!("|{:.17e}", v * 86400.0 / AU);
+                }
+                println!();
+            }
+        }
     }
     solar(&mut eph, true);
     lunar(&mut eph, true);

@@ -223,6 +223,7 @@ private:
         const internal::EphemerisBlockDescriptor& source,
         const SplitJulianDate& jd_tdb,
         uint32_t components,
+        bool include_descriptor,
         EphemerisSelectionResult* selection,
         CartesianState* out,
         EphemerisEvalDiagnostic* diagnostic

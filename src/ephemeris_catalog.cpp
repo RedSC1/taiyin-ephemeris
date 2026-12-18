@@ -1,6 +1,7 @@
 #include "taiyin/internal/ephemeris_catalog.h"
 
 #include <cmath>
+#include <utility>
 
 namespace taiyin {
 namespace internal {
@@ -50,7 +51,7 @@ EphemerisBlockCatalog& EphemerisBlockCatalog::operator=(const EphemerisBlockCata
         return *this;
     }
 
-    std::vector<EphemerisBlockDescriptor> next_descriptors;
+    std::vector<EphemerisDescriptorRef> next_descriptors;
     MethodPageMap next_method_pages;
     SourceIndexMap next_source_indexes;
     {
@@ -168,7 +169,8 @@ bool EphemerisBlockCatalog::add(const EphemerisBlockDescriptor& descriptor) {
     WriteLockGuard guard(lock_);
     const size_t descriptor_index = descriptors_.size();
     try {
-        descriptors_.push_back(normalized_descriptor);
+        descriptors_.push_back(std::make_shared<const EphemerisBlockDescriptor>(
+            std::move(normalized_descriptor)));
         if (!index_descriptor(descriptor_index)) {
             descriptors_.pop_back();
             rebuild_indexes();
@@ -248,7 +250,7 @@ bool EphemerisBlockCatalog::get(size_t index, EphemerisBlockDescriptor* out) con
     if (index >= descriptors_.size()) {
         return false;
     }
-    *out = descriptors_[index];
+    *out = *descriptors_[index];
     return true;
 }
 
@@ -261,6 +263,30 @@ bool EphemerisBlockCatalog::find_method_candidates(
         return false;
     }
 
+    out->clear();
+    EphemerisMethodCandidates refs;
+    if (!find_method_candidate_refs(query, method_id, &refs)) {
+        return false;
+    }
+    try {
+        out->reserve(refs.size());
+        for (size_t i = 0; i < refs.size(); ++i) {
+            out->push_back(refs[i]);
+        }
+    } catch (...) {
+        return false;
+    }
+    return !out->empty();
+}
+
+bool EphemerisBlockCatalog::find_method_candidate_refs(
+    const EphemerisBlockQuery& query,
+    int method_id,
+    EphemerisMethodCandidates* out
+) const noexcept {
+    if (!out) {
+        return false;
+    }
     try {
         ReadLockGuard guard(lock_);
         out->clear();
@@ -271,7 +297,7 @@ bool EphemerisBlockCatalog::find_method_candidates(
         for (size_t i = 0; i < indexes->size(); ++i) {
             const size_t descriptor_index = (*indexes)[i];
             if (descriptor_index < descriptors_.size()
-                && ephemeris_descriptor_matches_method(descriptors_[descriptor_index], query, method_id)) {
+                && ephemeris_descriptor_matches_method(*descriptors_[descriptor_index], query, method_id)) {
                 out->push_back(descriptors_[descriptor_index]);
             }
         }
@@ -279,7 +305,7 @@ bool EphemerisBlockCatalog::find_method_candidates(
         return false;
     }
 
-    return !out->empty();
+    return out->size() != 0;
 }
 
 bool EphemerisBlockCatalog::index_descriptor(size_t descriptor_index) {
@@ -287,7 +313,7 @@ bool EphemerisBlockCatalog::index_descriptor(size_t descriptor_index) {
         return false;
     }
 
-    const EphemerisBlockDescriptor& descriptor = descriptors_[descriptor_index];
+    const EphemerisBlockDescriptor& descriptor = *descriptors_[descriptor_index];
     const uint64_t method_page_id = catalog_method_page_id(
         descriptor.target_id,
         descriptor.center_id,

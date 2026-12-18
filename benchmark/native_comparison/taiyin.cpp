@@ -42,10 +42,18 @@ int main(int argc, char** argv) {
     ctx.apparent_options.deflection_model_id = TAIYIN_DEFLECTION_MODEL_ERFA;
     ctx.eclipse_shadow_model_id = dispatch::ECLIPSE_SHADOW_NASA_DANJON;
     ctx.eclipse_moon_radius_model_id = dispatch::ECLIPSE_MOON_MEAN;
+    uint32_t flags = TAIYIN_NATIVE_POSITION_XYZ | TAIYIN_NATIVE_POSITION_SPEED;
     const auto position = [&](int body, double tt) {
         double x[6];
-        require(calc_position_tt(&ctx, body, jd(tt), TAIYIN_NATIVE_POSITION_XYZ | TAIYIN_NATIVE_POSITION_SPEED, x, nullptr) == TAIYIN_STATUS_OK, "position");
+        require(calc_position_tt(&ctx, body, jd(tt), flags, x, nullptr) == TAIYIN_STATUS_OK, "position");
         return x[0] + x[1] + x[2] + x[3] + x[4] + x[5];
+    };
+    const auto chart_batch = [&](double tt) {
+        double x[60];
+        require(calc_positions_tt(&ctx, bodies, 10, jd(tt), flags, x, nullptr) == TAIYIN_STATUS_OK, "batch");
+        double sum = 0;
+        for (double v : x) sum += v;
+        return sum;
     };
     for (bool spread : {false,true}) {
         bench(spread ? "sun-spread" : "sun-sequential", N, [&] {
@@ -54,7 +62,48 @@ int main(int argc, char** argv) {
         bench(spread ? "chart-spread" : "chart-sequential", N, [&] {
             double sum = 0; for (int i=0;i<N;++i) for (int b : bodies) sum += position(b,epoch(i,spread)); return sum;
         });
+        bench(spread ? "batch-spread" : "batch-sequential", N, [&] {
+            double sum = 0; for (int i=0;i<N;++i) sum += chart_batch(epoch(i,spread)); return sum;
+        });
     }
+    const auto samples = random_samples(4 * N);
+    bench("random-single", samples.size(), [&] {
+        double sum = 0; for (const auto& s : samples) sum += position(bodies[s.body], s.tt); return sum;
+    });
+    bench("random-chart", N, [&] {
+        double sum = 0; for (int i=0;i<N;++i) for (int b : bodies) sum += position(b,samples[i].tt); return sum;
+    });
+    bench("random-batch", N, [&] {
+        double sum = 0; for (int i=0;i<N;++i) sum += chart_batch(samples[i].tt); return sum;
+    });
+    ctx.apparent_options.output_frame_id = TAIYIN_APPARENT_FRAME_ICRF;
+    const uint32_t base = flags;
+    for (uint32_t mode : {TAIYIN_NATIVE_POSITION_TRUEPOS, TAIYIN_NATIVE_POSITION_ASTROMETRIC, 0u}) {
+        flags = base | mode;
+        const std::string prefix = mode == TAIYIN_NATIVE_POSITION_TRUEPOS ? "geometry" :
+            mode == TAIYIN_NATIVE_POSITION_ASTROMETRIC ? "astrometric" : "apparent-icrf";
+        bench((prefix + "-chart").c_str(), N, [&] {
+            double sum = 0; for (int i=0;i<N;++i) for (int b : bodies) sum += position(b,epoch(i,false)); return sum;
+        });
+        bench((prefix + "-batch").c_str(), N, [&] {
+            double sum = 0; for (int i=0;i<N;++i) sum += chart_batch(epoch(i,false)); return sum;
+        });
+        for (int i=0;i<101;++i) {
+            const double t = samples[i].tt;
+            double x[60];
+            require(calc_positions_tt(&ctx,bodies,10,jd(t),flags,x,nullptr)==TAIYIN_STATUS_OK,"parity batch");
+            for (size_t j=0;j<10;++j) {
+                double single[6];
+                require(calc_position_tt(&ctx,bodies[j],jd(t),flags,single,nullptr)==TAIYIN_STATUS_OK,"parity single");
+                for (size_t k=0;k<6;++k) require(x[6*j+k]==single[k],"batch differs from single");
+                std::cout<<"state|"<<prefix<<'|'<<i<<'|'<<j<<std::scientific<<std::setprecision(17);
+                for (double v : single) std::cout<<'|'<<v;
+                std::cout<<'\n';
+            }
+        }
+    }
+    flags = base;
+    ctx.apparent_options.output_frame_id = TAIYIN_APPARENT_FRAME_TRUE_ECLIPTIC_OF_DATE;
     const auto solar = [&](bool report) {
         double cursor=START, sum=0;
         for (int i=0;i<SOLAR_COUNT;++i) {

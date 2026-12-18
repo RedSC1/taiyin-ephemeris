@@ -15,10 +15,11 @@ int main(int argc, char** argv) {
     char version[256]={};
     std::cout<<"version|"<<swe_version(version)<<'\n';
     char err[AS_MAXCH];
+    int flags = SEFLG_SWIEPH|SEFLG_XYZ|SEFLG_SPEED;
     const auto position = [&](int b, double tt) {
         double x[6];
         err[0]=0;
-        auto f=swe_calc(tt,b,SEFLG_SWIEPH|SEFLG_XYZ|SEFLG_SPEED,x,err);
+        auto f=swe_calc(tt,b,flags,x,err);
         if (f<0 || !(f&SEFLG_SWIEPH)) {
             std::cerr<<err<<" returned flags "<<f<<'\n'; std::exit(1);
         }
@@ -32,6 +33,30 @@ int main(int argc, char** argv) {
             double sum=0; for(int i=0;i<N;++i) for(int b:bodies) sum+=position(b,epoch(i,spread)); return sum;
         });
     }
+    const auto samples = random_samples(4*N);
+    bench("random-single",samples.size(),[&]{
+        double sum=0; for(const auto& s:samples) sum+=position(bodies[s.body],s.tt); return sum;
+    });
+    bench("random-chart",N,[&]{
+        double sum=0; for(int i=0;i<N;++i) for(int b:bodies) sum+=position(b,samples[i].tt); return sum;
+    });
+    const int base=flags;
+    for(int mode:{SEFLG_TRUEPOS,SEFLG_NOABERR|SEFLG_NOGDEFL,0}) {
+        flags=base|SEFLG_J2000|SEFLG_EQUATORIAL|SEFLG_ICRS|mode;
+        const std::string prefix=mode==SEFLG_TRUEPOS?"geometry":mode?"astrometric":"apparent-icrf";
+        bench((prefix+"-chart").c_str(),N,[&]{
+            double sum=0; for(int i=0;i<N;++i) for(int b:bodies) sum+=position(b,epoch(i,false)); return sum;
+        });
+        for(int i=0;i<101;++i) for(int j=0;j<10;++j) {
+            double x[6];
+            auto f=swe_calc(samples[i].tt,bodies[j],flags,x,err);
+            require(f>=0&&(f&SEFLG_SWIEPH),"Swiss parity state");
+            std::cout<<"state|"<<prefix<<'|'<<i<<'|'<<j<<std::scientific<<std::setprecision(17);
+            for(double v:x) std::cout<<'|'<<v;
+            std::cout<<'\n';
+        }
+    }
+    flags=base;
     double first,last; int de;
     const char* file=swe_get_current_file_data(0,&first,&last,&de);
     require(file!=nullptr,"Swiss file data");

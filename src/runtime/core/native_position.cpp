@@ -755,55 +755,64 @@ Status resolve_utc_time_scales(
     return TAIYIN_STATUS_OK;
 }
 
-Status calc_position_tdb_once(
-    const NativeCalcContext* context,
+// Owns the reception-dependent setup and compiled observer/deflector blocks.
+// Target blocks remain independent (including all retarded-epoch evaluations).
+struct PreparedNativePosition {
+    bool valid = false;
+    ResolvedNativeCalcContext resolved;
+    RuntimeStateEvalContext eval_context;
+    int ephemeris_origin_id;
+    uint32_t apparent_flags;
+    uint32_t core_apparent_flags;
+    double observer_offset_pos[3];
+    double observer_offset_vel[3];
+    double observer_offset_acc[3];
+    RuntimeCompiledBlockData observer_data;
+    internal::CompiledEphemerisBlock observer_block;
+    RuntimeCompiledBlockData inline_deflector_data[kInlineNativeDeflectorCapacity];
+    internal::CompiledEphemerisBlock inline_deflector_blocks[kInlineNativeDeflectorCapacity];
+    const internal::CompiledEphemerisBlock* inline_deflector_block_ptrs[kInlineNativeDeflectorCapacity];
+    int inline_deflector_ids[kInlineNativeDeflectorCapacity];
+    double inline_deflector_schwarzschild_radius_au[kInlineNativeDeflectorCapacity];
+    double inline_deflector_limit[kInlineNativeDeflectorCapacity];
+
+    std::vector<RuntimeCompiledBlockData> overflow_deflector_data;
+    std::vector<internal::CompiledEphemerisBlock> overflow_deflector_blocks;
+    std::vector<const internal::CompiledEphemerisBlock*> overflow_deflector_block_ptrs;
+    std::vector<int> overflow_deflector_ids;
+    std::vector<double> overflow_deflector_schwarzschild_radius_au;
+    std::vector<double> overflow_deflector_limit;
+
+    RuntimeCompiledBlockData* deflector_data;
+    internal::CompiledEphemerisBlock* deflector_blocks;
+    const internal::CompiledEphemerisBlock** deflector_block_ptrs;
+    int* deflector_ids;
+    double* deflector_schwarzschild_radius_au;
+    double* deflector_limit;
+    double output_matrix[9];
+    double output_matrix_dot[9];
+    double output_matrix_ddot[9];
+};
+
+Status prepare_native_position(
+    const NativeCalcContext& ctx,
     int target_id,
     const SplitJulianDate& jd_tdb,
-    const SplitJulianDate& jd_tt,
+    const SplitJulianDate& resolved_jd_tt,
     uint32_t flags,
     double out[6],
     EphemerisEvalDiagnostic* diagnostic,
-    CartesianState* state_out = 0
-,
-    uint32_t* result_flags = 0) noexcept {
-    clear_position_out(out);
-    clear_state_out(state_out);
-    if (!context) {
-        return fail_position(out, diagnostic, TAIYIN_ERROR_INVALID_ARGUMENT, target_id, 0, jd_tdb);
-    }
-    const NativeCalcContext& ctx = *context;
-    const SplitJulianDate resolved_jd_tt = split_julian_date_is_finite(jd_tt)
-        && jd_tt != SplitJulianDate()
-        ? jd_tt
-        : jd_tdb;
-    set_diagnostic(diagnostic, TAIYIN_STATUS_OK, target_id, ctx.observer_id, jd_tdb);
-
-    if (!out || !split_julian_date_is_finite(jd_tdb)
-        || !split_julian_date_is_finite(resolved_jd_tt)) {
-        return fail_position(out, diagnostic, TAIYIN_ERROR_INVALID_ARGUMENT, target_id, ctx.observer_id, jd_tdb);
-    }
-    if ((flags & ~SUPPORTED_NATIVE_POSITION_FLAGS) != 0u) {
-        return fail_position(out, diagnostic, TAIYIN_ERROR_UNSUPPORTED, target_id, ctx.observer_id, jd_tdb);
-    }
-    if (ctx.observer_id != TAIYIN_BODY_EARTH
-        && ((flags & TAIYIN_NATIVE_POSITION_TOPOCENTRIC) != 0u
-            || (ctx.apparent_options.flags & TAIYIN_APPARENT_TOPOCENTRIC) != 0u)) {
-        return fail_position(
-            out,
-            diagnostic,
-            TAIYIN_ERROR_UNSUPPORTED,
-            target_id,
-            ctx.observer_id,
-            jd_tdb);
-    }
-
-    ResolvedNativeCalcContext resolved;
+    CartesianState* state_out,
+    uint32_t* result_flags,
+    PreparedNativePosition& prepared) noexcept {
+    ResolvedNativeCalcContext& resolved = prepared.resolved;
     const Status config_status = resolve_context(ctx, &resolved);
     if (config_status != TAIYIN_STATUS_OK) {
         return fail_position(out, diagnostic, config_status, target_id, ctx.observer_id, jd_tdb);
     }
 
-    uint32_t apparent_flags = native_position_apparent_flags(ctx, flags);
+    uint32_t& apparent_flags = prepared.apparent_flags;
+    apparent_flags = native_position_apparent_flags(ctx, flags);
     if (state_out) {
         apparent_flags |= TAIYIN_APPARENT_VELOCITY | TAIYIN_APPARENT_ACCELERATION;
     }
@@ -840,16 +849,19 @@ Status calc_position_tdb_once(
         return fail_position(out, diagnostic, TAIYIN_ERROR_INVALID_ARGUMENT, target_id, ctx.observer_id, jd_tdb);
     }
 
-    double observer_offset_pos[3] = { 0.0, 0.0, 0.0 };
-    double observer_offset_vel[3] = { 0.0, 0.0, 0.0 };
-    double observer_offset_acc[3] = { 0.0, 0.0, 0.0 };
+    double* observer_offset_pos = prepared.observer_offset_pos;
+    for (int i = 0; i < 3; ++i) observer_offset_pos[i] = 0.0;
+    double* observer_offset_vel = prepared.observer_offset_vel;
+    for (int i = 0; i < 3; ++i) observer_offset_vel[i] = 0.0;
+    double* observer_offset_acc = prepared.observer_offset_acc;
+    for (int i = 0; i < 3; ++i) observer_offset_acc[i] = 0.0;
     if ((apparent_flags & TAIYIN_APPARENT_TOPOCENTRIC) != 0u) {
         runtime_vector_to_array3(resolved.options.observer_offset.position_au, observer_offset_pos);
         runtime_vector_to_array3(resolved.options.observer_offset.velocity_au_per_day, observer_offset_vel);
         runtime_vector_to_array3(resolved.options.observer_offset.acceleration_au_per_day2, observer_offset_acc);
     }
 
-    RuntimeStateEvalContext eval_context;
+    RuntimeStateEvalContext& eval_context = prepared.eval_context;
     eval_context.service = 0;
     eval_context.use_global = true;
     eval_context.route_rule_id = ctx.route_rule_id;
@@ -859,58 +871,36 @@ Status calc_position_tdb_once(
     eval_context.result_flags = result_flags;
     eval_context.source_tracker = ctx.source_tracker;
 
-    const int ephemeris_origin_id = runtime_apparent_origin(ctx.center_id, apparent_flags);
+    const int ephemeris_origin_id = prepared.ephemeris_origin_id = runtime_apparent_origin(ctx.center_id, apparent_flags);
 
-    RuntimeCompiledBlockData target_data;
-    target_data.context = eval_context;
-    target_data.body_id = target_id;
-    target_data.center_id = ephemeris_origin_id;
-    target_data.preferred_components = runtime_components_for_apparent_flags(apparent_flags);
-    RuntimeCompiledBlockData observer_data;
+    RuntimeCompiledBlockData& observer_data = prepared.observer_data;
+    observer_data = RuntimeCompiledBlockData();
     observer_data.context = eval_context;
     observer_data.body_id = ctx.observer_id;
     observer_data.center_id = ephemeris_origin_id;
     observer_data.preferred_components = runtime_observer_components_for_apparent_flags(apparent_flags);
-    internal::CompiledEphemerisBlock target_block = make_runtime_compiled_block(&target_data);
-    internal::CompiledEphemerisBlock observer_block = make_runtime_compiled_block(&observer_data);
-
-    RuntimeCompiledBlockData inline_deflector_data[kInlineNativeDeflectorCapacity];
-    internal::CompiledEphemerisBlock inline_deflector_blocks[kInlineNativeDeflectorCapacity];
-    const internal::CompiledEphemerisBlock* inline_deflector_block_ptrs[kInlineNativeDeflectorCapacity];
-    int inline_deflector_ids[kInlineNativeDeflectorCapacity];
-    double inline_deflector_schwarzschild_radius_au[kInlineNativeDeflectorCapacity];
-    double inline_deflector_limit[kInlineNativeDeflectorCapacity];
-
-    std::vector<RuntimeCompiledBlockData> overflow_deflector_data;
-    std::vector<internal::CompiledEphemerisBlock> overflow_deflector_blocks;
-    std::vector<const internal::CompiledEphemerisBlock*> overflow_deflector_block_ptrs;
-    std::vector<int> overflow_deflector_ids;
-    std::vector<double> overflow_deflector_schwarzschild_radius_au;
-    std::vector<double> overflow_deflector_limit;
-
-    RuntimeCompiledBlockData* deflector_data = inline_deflector_data;
-    internal::CompiledEphemerisBlock* deflector_blocks = inline_deflector_blocks;
-    const internal::CompiledEphemerisBlock** deflector_block_ptrs =
-        inline_deflector_block_ptrs;
-    int* deflector_ids = inline_deflector_ids;
-    double* deflector_schwarzschild_radius_au =
-        inline_deflector_schwarzschild_radius_au;
-    double* deflector_limit = inline_deflector_limit;
+    prepared.observer_block = make_runtime_compiled_block(&observer_data);
+    prepared.deflector_data = prepared.inline_deflector_data;
+    prepared.deflector_blocks = prepared.inline_deflector_blocks;
+    prepared.deflector_block_ptrs = prepared.inline_deflector_block_ptrs;
+    prepared.deflector_ids = prepared.inline_deflector_ids;
+    prepared.deflector_schwarzschild_radius_au = prepared.inline_deflector_schwarzschild_radius_au;
+    prepared.deflector_limit = prepared.inline_deflector_limit;
     try {
         if (resolved.deflector_count > kInlineNativeDeflectorCapacity) {
-            overflow_deflector_data.resize(resolved.deflector_count);
-            overflow_deflector_blocks.resize(resolved.deflector_count);
-            overflow_deflector_block_ptrs.resize(resolved.deflector_count);
-            overflow_deflector_ids.resize(resolved.deflector_count);
-            overflow_deflector_schwarzschild_radius_au.resize(resolved.deflector_count);
-            overflow_deflector_limit.resize(resolved.deflector_count);
-            deflector_data = overflow_deflector_data.data();
-            deflector_blocks = overflow_deflector_blocks.data();
-            deflector_block_ptrs = overflow_deflector_block_ptrs.data();
-            deflector_ids = overflow_deflector_ids.data();
-            deflector_schwarzschild_radius_au =
-                overflow_deflector_schwarzschild_radius_au.data();
-            deflector_limit = overflow_deflector_limit.data();
+            prepared.overflow_deflector_data.resize(resolved.deflector_count);
+            prepared.overflow_deflector_blocks.resize(resolved.deflector_count);
+            prepared.overflow_deflector_block_ptrs.resize(resolved.deflector_count);
+            prepared.overflow_deflector_ids.resize(resolved.deflector_count);
+            prepared.overflow_deflector_schwarzschild_radius_au.resize(resolved.deflector_count);
+            prepared.overflow_deflector_limit.resize(resolved.deflector_count);
+            prepared.deflector_data = prepared.overflow_deflector_data.data();
+            prepared.deflector_blocks = prepared.overflow_deflector_blocks.data();
+            prepared.deflector_block_ptrs = prepared.overflow_deflector_block_ptrs.data();
+            prepared.deflector_ids = prepared.overflow_deflector_ids.data();
+            prepared.deflector_schwarzschild_radius_au =
+                prepared.overflow_deflector_schwarzschild_radius_au.data();
+            prepared.deflector_limit = prepared.overflow_deflector_limit.data();
         }
         for (size_t i = 0; i < resolved.deflector_count; ++i) {
             const ApparentDeflector& deflector = resolved.deflector(i);
@@ -919,19 +909,100 @@ Status calc_position_tdb_once(
             block_data.body_id = deflector.body_id;
             block_data.center_id = ephemeris_origin_id;
             block_data.preferred_components = runtime_components_for_apparent_flags(apparent_flags);
-            deflector_data[i] = block_data;
-            deflector_blocks[i] =
-                make_runtime_compiled_block(&deflector_data[i]);
-            deflector_block_ptrs[i] = &deflector_blocks[i];
-            deflector_ids[i] = deflector.body_id;
-            deflector_schwarzschild_radius_au[i] =
+            prepared.deflector_data[i] = block_data;
+            prepared.deflector_blocks[i] =
+                make_runtime_compiled_block(&prepared.deflector_data[i]);
+            prepared.deflector_block_ptrs[i] = &prepared.deflector_blocks[i];
+            prepared.deflector_ids[i] = deflector.body_id;
+            prepared.deflector_schwarzschild_radius_au[i] =
                 deflector.schwarzschild_radius_au;
-            deflector_limit[i] = deflector.limit;
+            prepared.deflector_limit[i] = deflector.limit;
         }
     } catch (...) {
         return fail_position(out, diagnostic, TAIYIN_ERROR_OUT_OF_MEMORY, target_id, ctx.observer_id, jd_tdb);
     }
 
+    if (!prepare_apparent_matrices(
+            ctx,
+            resolved,
+            resolved_jd_tt,
+            apparent_flags,
+            output_frame_id,
+            prepared.output_matrix,
+            prepared.output_matrix_dot,
+            prepared.output_matrix_ddot)) {
+        return fail_position(
+            out,
+            diagnostic,
+            TAIYIN_EPHEMERIS_ERROR_EVAL_FAILED,
+            target_id,
+            ctx.observer_id,
+            jd_tdb);
+    }
+    prepared.core_apparent_flags = apparent_flags & ~TAIYIN_APPARENT_USE_MATRIX;
+    if (output_frame_id != TAIYIN_APPARENT_FRAME_ICRF) {
+        prepared.core_apparent_flags |= TAIYIN_APPARENT_USE_MATRIX;
+    }
+
+    prepared.valid = true;
+    return TAIYIN_STATUS_OK;
+}
+
+Status calc_position_tdb_prepared(
+    const NativeCalcContext* context,
+    int target_id,
+    const SplitJulianDate& jd_tdb,
+    const SplitJulianDate& jd_tt,
+    uint32_t flags,
+    double out[6],
+    EphemerisEvalDiagnostic* diagnostic,
+    CartesianState* state_out,
+    uint32_t* result_flags,
+    PreparedNativePosition& prepared) noexcept {
+    clear_position_out(out);
+    clear_state_out(state_out);
+    if (!context) {
+        return fail_position(out, diagnostic, TAIYIN_ERROR_INVALID_ARGUMENT, target_id, 0, jd_tdb);
+    }
+    const NativeCalcContext& ctx = *context;
+    const SplitJulianDate resolved_jd_tt = split_julian_date_is_finite(jd_tt)
+        && jd_tt != SplitJulianDate()
+        ? jd_tt
+        : jd_tdb;
+    set_diagnostic(diagnostic, TAIYIN_STATUS_OK, target_id, ctx.observer_id, jd_tdb);
+
+    if (!out || !split_julian_date_is_finite(jd_tdb)
+        || !split_julian_date_is_finite(resolved_jd_tt)) {
+        return fail_position(out, diagnostic, TAIYIN_ERROR_INVALID_ARGUMENT, target_id, ctx.observer_id, jd_tdb);
+    }
+    if ((flags & ~SUPPORTED_NATIVE_POSITION_FLAGS) != 0u) {
+        return fail_position(out, diagnostic, TAIYIN_ERROR_UNSUPPORTED, target_id, ctx.observer_id, jd_tdb);
+    }
+    if (ctx.observer_id != TAIYIN_BODY_EARTH
+        && ((flags & TAIYIN_NATIVE_POSITION_TOPOCENTRIC) != 0u
+            || (ctx.apparent_options.flags & TAIYIN_APPARENT_TOPOCENTRIC) != 0u)) {
+        return fail_position(
+            out,
+            diagnostic,
+            TAIYIN_ERROR_UNSUPPORTED,
+            target_id,
+            ctx.observer_id,
+            jd_tdb);
+    }
+
+    if (!prepared.valid) {
+        const Status status = prepare_native_position(
+            ctx, target_id, jd_tdb, resolved_jd_tt, flags, out, diagnostic,
+            state_out, result_flags, prepared);
+        if (status != TAIYIN_STATUS_OK) return status;
+    }
+    const ResolvedNativeCalcContext& resolved = prepared.resolved;
+    RuntimeCompiledBlockData target_data;
+    target_data.context = prepared.eval_context;
+    target_data.body_id = target_id;
+    target_data.center_id = prepared.ephemeris_origin_id;
+    target_data.preferred_components = runtime_components_for_apparent_flags(prepared.apparent_flags);
+    internal::CompiledEphemerisBlock target_block = make_runtime_compiled_block(&target_data);
     double geometric_pos[3] = { 0.0, 0.0, 0.0 };
     double geometric_vel[3] = { 0.0, 0.0, 0.0 };
     double geometric_acc[3] = { 0.0, 0.0, 0.0 };
@@ -961,56 +1032,31 @@ Status calc_position_tdb_once(
     double light_time_acceleration = 0.0;
     int light_time_iterations = 0;
 
-    double output_matrix[9];
-    double output_matrix_dot[9];
-    double output_matrix_ddot[9];
-    if (!prepare_apparent_matrices(
-            ctx,
-            resolved,
-            resolved_jd_tt,
-            apparent_flags,
-            output_frame_id,
-            output_matrix,
-            output_matrix_dot,
-            output_matrix_ddot)) {
-        return fail_position(
-            out,
-            diagnostic,
-            TAIYIN_EPHEMERIS_ERROR_EVAL_FAILED,
-            target_id,
-            ctx.observer_id,
-            jd_tdb);
-    }
-    uint32_t core_apparent_flags = apparent_flags & ~TAIYIN_APPARENT_USE_MATRIX;
-    if (output_frame_id != TAIYIN_APPARENT_FRAME_ICRF) {
-        core_apparent_flags |= TAIYIN_APPARENT_USE_MATRIX;
-    }
-
     const bool ok = calc_apparent_with_matrix(
         jd_tdb,
         target_id,
         &target_block,
         ctx.observer_id,
-        &observer_block,
-        observer_offset_pos,
-        observer_offset_vel,
-        observer_offset_acc,
+        &prepared.observer_block,
+        prepared.observer_offset_pos,
+        prepared.observer_offset_vel,
+        prepared.observer_offset_acc,
         static_cast<int>(resolved.deflector_count),
         resolved.solar_deflector_index,
-        resolved.deflector_count == 0u ? 0 : deflector_ids,
-        resolved.deflector_count == 0u ? 0 : deflector_block_ptrs,
-        resolved.deflector_count == 0u ? 0 : deflector_schwarzschild_radius_au,
-        resolved.deflector_count == 0u ? 0 : deflector_limit,
-        core_apparent_flags,
+        resolved.deflector_count == 0u ? 0 : prepared.deflector_ids,
+        resolved.deflector_count == 0u ? 0 : prepared.deflector_block_ptrs,
+        resolved.deflector_count == 0u ? 0 : prepared.deflector_schwarzschild_radius_au,
+        resolved.deflector_count == 0u ? 0 : prepared.deflector_limit,
+        prepared.core_apparent_flags,
         resolved.options.light_time_method_id,
         resolved.options.shapiro_delay_model_id,
         resolved.options.aberration_model_id,
         resolved.options.deflection_model_id,
         resolved.options.max_light_time_iterations,
         resolved.options.light_time_tolerance_days,
-        output_matrix,
-        output_matrix_dot,
-        output_matrix_ddot,
+        prepared.output_matrix,
+        prepared.output_matrix_dot,
+        prepared.output_matrix_ddot,
         geometric_pos,
         geometric_vel,
         geometric_acc,
@@ -1041,6 +1087,7 @@ Status calc_position_tdb_once(
         &light_time_iterations);
 
     if (!ok) {
+        prepared.valid = false;
         EphemerisEvalDiagnostic failure_diagnostic;
         failure_diagnostic.status = TAIYIN_EPHEMERIS_ERROR_EVAL_FAILED;
         failure_diagnostic.target_id = target_id;
@@ -1051,14 +1098,14 @@ Status calc_position_tdb_once(
         if (target_data.evaluated && target_data.last_status != TAIYIN_STATUS_OK) {
             failure_status = target_data.last_status;
             failure_diagnostic = target_data.last_diagnostic;
-        } else if (observer_data.evaluated && observer_data.last_status != TAIYIN_STATUS_OK) {
-            failure_status = observer_data.last_status;
-            failure_diagnostic = observer_data.last_diagnostic;
+        } else if (prepared.observer_data.evaluated && prepared.observer_data.last_status != TAIYIN_STATUS_OK) {
+            failure_status = prepared.observer_data.last_status;
+            failure_diagnostic = prepared.observer_data.last_diagnostic;
         } else {
             for (size_t i = 0; i < resolved.deflector_count; ++i) {
-                if (deflector_data[i].evaluated && deflector_data[i].last_status != TAIYIN_STATUS_OK) {
-                    failure_status = deflector_data[i].last_status;
-                    failure_diagnostic = deflector_data[i].last_diagnostic;
+                if (prepared.deflector_data[i].evaluated && prepared.deflector_data[i].last_status != TAIYIN_STATUS_OK) {
+                    failure_status = prepared.deflector_data[i].last_status;
+                    failure_diagnostic = prepared.deflector_data[i].last_diagnostic;
                     break;
                 }
             }
@@ -1114,9 +1161,22 @@ Status calc_position_tdb_once(
     return TAIYIN_STATUS_OK;
 }
 
-}  // namespace
+Status calc_position_tdb_once(
+    const NativeCalcContext* context,
+    int target_id,
+    const SplitJulianDate& jd_tdb,
+    const SplitJulianDate& jd_tt,
+    uint32_t flags,
+    double out[6],
+    EphemerisEvalDiagnostic* diagnostic,
+    CartesianState* state_out = 0,
+    uint32_t* result_flags = 0) noexcept {
+    PreparedNativePosition prepared;
+    return calc_position_tdb_prepared(context, target_id, jd_tdb, jd_tt,
+        flags, out, diagnostic, state_out, result_flags, prepared);
+}
 
-Status calc_position_tdb(
+Status calc_position_tdb_dispatch(
     const NativeCalcContext* context,
     int target_id,
     const SplitJulianDate& jd_tdb,
@@ -1125,7 +1185,8 @@ Status calc_position_tdb(
     double out[6],
     EphemerisEvalDiagnostic* diagnostic
 ,
-    uint32_t* out_result_flags) noexcept {
+    uint32_t* out_result_flags,
+    PreparedNativePosition* prepared) noexcept {
     if (!out) {
         return fail_position(
             out, diagnostic, TAIYIN_ERROR_INVALID_ARGUMENT, target_id,
@@ -1142,6 +1203,7 @@ Status calc_position_tdb(
         : jd_tdb;
     const NativePositionEvaluatorEntry evaluator = find_native_position_evaluator(target_id);
     if (evaluator.position_evaluator) {
+        if (prepared) prepared->valid = false;
         NativePositionEvaluatorScope scope(target_id);
         if (!scope.entered()) {
             return fail_position(
@@ -1151,12 +1213,17 @@ Status calc_position_tdb(
         return evaluator.position_evaluator(
             context, target_id, jd_tdb, resolved_jd_tt, flags, out, diagnostic);
     }
-    const Status status = calc_position_tdb_once(
+    const Status status = prepared
+        ? calc_position_tdb_prepared(
+            context, target_id, jd_tdb, resolved_jd_tt, flags, out, diagnostic,
+            0, out_result_flags, *prepared)
+        : calc_position_tdb_once(
         context, target_id, jd_tdb, resolved_jd_tt, flags, out, diagnostic,
         0, out_result_flags);
     if (!native_position_should_try_barycenter_approx(target_id, flags, status)) {
         return status;
     }
+    if (prepared) prepared->valid = false;
 
     set_result_flag(out_result_flags, kResultFlagBarycenterApprox);
     set_operation_flag(context, kResultFlagBarycenterApprox);
@@ -1176,6 +1243,31 @@ Status calc_position_tdb(
         diagnostic->component_target_id = approx_target_id;
     }
     return TAIYIN_STATUS_OK;
+}
+
+// Only deterministic built-in numeric/analytic sources and models can share
+// reception state. Callback routes retain the original ordered invocation
+// contract, including operation source tracking.
+bool can_share_native_reception(const NativeCalcContext& ctx) noexcept {
+    return !ctx.source_tracker && !ctx.apparent_options.custom_output_frame_evaluator
+        && ctx.model_context.precession_model_id < dispatch::PRECESSION_CUSTOM_START
+        && ctx.model_context.nutation_model_id < dispatch::NUTATION_CUSTOM_START
+        && ctx.apparent_options.aberration_model_id < dispatch::ABERRATION_CUSTOM_START;
+}
+
+}  // namespace
+
+Status calc_position_tdb(
+    const NativeCalcContext* context,
+    int target_id,
+    const SplitJulianDate& jd_tdb,
+    const SplitJulianDate& jd_tt,
+    uint32_t flags,
+    double out[6],
+    EphemerisEvalDiagnostic* diagnostic,
+    uint32_t* out_result_flags) noexcept {
+    return calc_position_tdb_dispatch(context, target_id, jd_tdb, jd_tt,
+        flags, out, diagnostic, out_result_flags, nullptr);
 }
 
 Status calc_position_tt(
@@ -1361,8 +1453,24 @@ Status calc_positions_tdb(
     }
 
     Status first_status = TAIYIN_STATUS_OK;
+    PreparedNativePosition prepared;
+    uint64_t runtime_generation = 0;
+    uint64_t model_generation = 0;
     for (size_t i = 0; i < target_count; ++i) {
-        const Status status = calc_position_tdb(
+        const uint64_t runtime_now = can_share_native_reception(ctx)
+            ? global_runtime_batch_generation(ctx.route_rule_id, ctx.route_rules) : 0;
+        const bool share = runtime_now != 0;
+        if (share) {
+            const uint64_t model_now = dispatch::model_registry_generation();
+            if (runtime_now != runtime_generation || model_now != model_generation) {
+                prepared.valid = false;
+                runtime_generation = runtime_now;
+                model_generation = model_now;
+            }
+        } else {
+            prepared.valid = false;
+        }
+        const Status status = calc_position_tdb_dispatch(
             context,
             target_ids[i],
             jd_tdb,
@@ -1370,7 +1478,8 @@ Status calc_positions_tdb(
             flags,
             out + i * 6,
             diagnostics ? diagnostics + i : 0,
-            out_result_flags);
+            out_result_flags,
+            share ? &prepared : nullptr);
         if (status != TAIYIN_STATUS_OK && first_status == TAIYIN_STATUS_OK) {
             first_status = status;
         }

@@ -180,6 +180,9 @@ void test_catalog_candidates_survive_mutation() {
     std::vector<EphemerisBlockDescriptor> candidates;
     expect_true(catalog.find_method_candidates(query, 7, &candidates), "find stable candidate copy");
     expect_size(candidates.size(), 1, "stable candidate count");
+    taiyin::internal::EphemerisMethodCandidates refs;
+    expect_true(catalog.find_method_candidate_refs(query, 7, &refs), "pin immutable candidate");
+    expect_size(refs.size(), 1, "single pinned candidate");
 
     for (int i = 0; i < 1024; ++i) {
         expect_true(
@@ -198,6 +201,26 @@ void test_catalog_candidates_survive_mutation() {
     expect_true(candidates[0].target_id == 42, "candidate copy keeps target after catalog growth");
     expect_true(candidates[0].route_key.bucket_id == 99, "candidate copy keeps route after catalog growth");
     expect_true(candidates[0].path == "stable", "candidate copy keeps path after catalog growth");
+    expect_true(refs[0].path == "stable", "pinned descriptor survives catalog growth");
+
+    for (int i = 0; i < 8; ++i) {
+        expect_true(catalog.add(make_descriptor(
+            2000 + i, 42, 10, 7, 3000 + i, 2450000.0, 2460000.0, "overlap")),
+            "add overlapping candidate");
+    }
+    taiyin::internal::EphemerisMethodCandidates many;
+    expect_true(catalog.find_method_candidate_refs(query, 7, &many), "find overflow candidate snapshot");
+    expect_size(many.size(), 9, "all overlapping candidates");
+    EphemerisBlockCatalog empty;
+    catalog.swap(empty);
+    empty = EphemerisBlockCatalog();
+    expect_true(refs[0].path == "stable", "pinned descriptor survives catalog replacement");
+    for (size_t i = 1; i < many.size(); ++i) {
+        expect_true(many[i].route_key.bucket_id == 3000 + static_cast<int>(i) - 1,
+            "overflow snapshot retains insertion order");
+    }
+    expect_false(catalog.find_method_candidate_refs(query, 7, &many), "empty catalog has no candidates");
+    expect_size(many.size(), 0, "reused snapshot clears old candidates");
 }
 
 void test_catalog_source_index_copy() {

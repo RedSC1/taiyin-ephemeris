@@ -14,6 +14,11 @@ namespace runtime {
 
 struct NativeEphemerisStateCache;
 
+// Internal generation token for operation-local prepared state.
+// Returns zero if the selected route can execute user callbacks.
+uint64_t global_runtime_batch_generation(
+    uint64_t route_rule_id, const internal::EphemerisRouteRuleTable* rules) noexcept;
+
 // Equal-epoch relative geometry can use any common origin. Light propagation
 // compares two epochs, and aberration needs the receiver's barycentric velocity.
 inline int runtime_apparent_origin(int geometric_origin, uint32_t apparent_flags) noexcept {

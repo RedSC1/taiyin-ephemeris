@@ -112,6 +112,18 @@ struct Opm2LunarCoeffRefModel {
     Opm2LunarCoeffRefModel();
 };
 
+// Intrinsic to one decoded segment, independent of the caller's Earth
+// orientation/output frame models. Preserve the original two-stage rotation
+// (in-plane rotation followed by the three frame columns).
+struct Opm2SegmentRotation {
+    Vector3 x_axis;
+    Vector3 y_axis;
+    Vector3 z_axis;
+    double cosine;
+    double sine;
+    bool valid;
+};
+
 struct Opm2EphemerisData {
     Opm2EpheSection ephe;
     Opm2GridSection grid;
@@ -128,9 +140,8 @@ struct Opm2EphemerisData {
     uint32_t frame_rows;
     double frame_first_mid_jd;
     double frame_last_mid_jd;
-    std::vector<double> frame_params;
     Opm2LunarCoeffRefModel lunar_model;
-    std::vector<double> lunar_params;
+    std::vector<Opm2SegmentRotation> segment_rotations;
     size_t bytes;
 
     Opm2EphemerisData();

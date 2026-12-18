@@ -767,18 +767,21 @@ Vector3 apply_frame_columns(const Vector3& local, const Vector3& x_axis, const V
     return out;
 }
 
-Vector3 unalign_regular(const Vector3& aligned, double u, double v, double angle) noexcept {
-    const double c = std::cos(angle);
-    const double s = std::sin(angle);
-    const Vector3 local{c * aligned.x - s * aligned.y, s * aligned.x + c * aligned.y, aligned.z};
-    return apply_frame_columns(local, plane_frame_x(u, v), plane_frame_y(u, v), plane_frame_z(u, v));
+Opm2SegmentRotation regular_rotation(double u, double v, double angle) noexcept {
+    return Opm2SegmentRotation{plane_frame_x(u, v), plane_frame_y(u, v),
+        plane_frame_z(u, v), std::cos(angle), std::sin(angle), true};
 }
 
-Vector3 unalign_normal(const Vector3& aligned, const Vector3& normal, double angle) noexcept {
-    const double c = std::cos(angle);
-    const double s = std::sin(angle);
+Opm2SegmentRotation normal_rotation(const Vector3& normal, double angle) noexcept {
+    return Opm2SegmentRotation{frame_column_from_normal_x(normal),
+        frame_column_from_normal_y(normal), normal, std::cos(angle), std::sin(angle), true};
+}
+
+Vector3 apply_segment_rotation(const Vector3& aligned, const Opm2SegmentRotation& rotation) noexcept {
+    const double c = rotation.cosine;
+    const double s = rotation.sine;
     const Vector3 local{c * aligned.x - s * aligned.y, s * aligned.x + c * aligned.y, aligned.z};
-    return apply_frame_columns(local, frame_column_from_normal_x(normal), frame_column_from_normal_y(normal), normal);
+    return apply_frame_columns(local, rotation.x_axis, rotation.y_axis, rotation.z_axis);
 }
 
 bool eval_frame_params(const Opm2EphemerisData* data, size_t segment, double* out) noexcept {
@@ -876,12 +879,34 @@ struct Opm2StateKm {
     Vector3 acceleration;
 };
 
-Vector3 transform_regular_components(const Vector3& aligned, double u, double v, double angle) noexcept {
-    return unalign_regular(aligned, u, v, angle);
+// Preparation failures used to be reported on evaluation, so retain that
+// behavior for an individual malformed segment rather than rejecting the
+// entire file (or unrelated cache buckets).
+Opm2SegmentRotation make_segment_rotation(const Opm2EphemerisData* data, size_t segment) noexcept {
+    double params[4] = {};
+    if (data->ephe.model_id == OPM2_MODEL_LUNAR_FIXED_COEFF_REF_V1) {
+        return eval_lunar_params(data, segment, params)
+            ? regular_rotation(params[0], params[1], params[2]) : Opm2SegmentRotation{};
+    }
+    if (!eval_frame_params(data, segment, params)) {
+        return Opm2SegmentRotation{};
+    }
+    if (data->frame_rows == 4) {
+        Vector3 normal{params[0], params[1], params[2]};
+        const double norm = vector3_norm(normal);
+        if (norm <= 0.0) {
+            return Opm2SegmentRotation{};
+        }
+        // Preserve the second normalization in the original evaluator.
+        normal = vector3_scale(normal, 1.0 / norm);
+        return normal_rotation(normal, params[3]);
+    }
+    return regular_rotation(params[0], params[1], params[2]);
 }
 
-Vector3 transform_normal_components(const Vector3& aligned, const Vector3& normal, double angle) noexcept {
-    return unalign_normal(aligned, normal, angle);
+const Opm2SegmentRotation* segment_rotation(const Opm2EphemerisData* data, size_t segment) noexcept {
+    return segment < data->segment_rotations.size() && data->segment_rotations[segment].valid
+        ? &data->segment_rotations[segment] : nullptr;
 }
 
 bool eval_opm2_state_km(const SplitJulianDate& jd_tdb, const Opm2EphemerisData* data, Opm2StateKm* out) noexcept {
@@ -937,13 +962,13 @@ bool eval_opm2_state_km(const SplitJulianDate& jd_tdb, const Opm2EphemerisData* 
             y.second_derivative * scale * scale,
             z.second_derivative * scale * scale};
 
-        double lunar_params[3];
-        if (!eval_lunar_params(data, segment, lunar_params)) {
+        const Opm2SegmentRotation* rotation = segment_rotation(data, segment);
+        if (!rotation) {
             return false;
         }
-        out->position = transform_regular_components(aligned_position, lunar_params[0], lunar_params[1], lunar_params[2]);
-        out->velocity = transform_regular_components(aligned_velocity, lunar_params[0], lunar_params[1], lunar_params[2]);
-        out->acceleration = transform_regular_components(aligned_acceleration, lunar_params[0], lunar_params[1], lunar_params[2]);
+        out->position = apply_segment_rotation(aligned_position, *rotation);
+        out->velocity = apply_segment_rotation(aligned_velocity, *rotation);
+        out->acceleration = apply_segment_rotation(aligned_acceleration, *rotation);
         return true;
     }
 
@@ -969,31 +994,19 @@ bool eval_opm2_state_km(const SplitJulianDate& jd_tdb, const Opm2EphemerisData* 
         (shape_y.second_derivative + dy.second_derivative) * scale * scale,
         dz.second_derivative * scale * scale};
 
-    double params[4] = {0.0, 0.0, 0.0, 0.0};
-    if (!eval_frame_params(data, segment, params)) {
+    const Opm2SegmentRotation* rotation = segment_rotation(data, segment);
+    if (!rotation) {
         return false;
     }
-    if (data->frame_rows == 4) {
-        Vector3 normal{params[0], params[1], params[2]};
-        const double norm = vector3_norm(normal);
-        if (norm <= 0.0) {
-            return false;
-        }
-        normal = vector3_scale(normal, 1.0 / norm);
-        out->position = transform_normal_components(aligned_position, normal, params[3]);
-        out->velocity = transform_normal_components(aligned_velocity, normal, params[3]);
-        out->acceleration = transform_normal_components(aligned_acceleration, normal, params[3]);
-    } else {
-        out->position = transform_regular_components(aligned_position, params[0], params[1], params[2]);
-        out->velocity = transform_regular_components(aligned_velocity, params[0], params[1], params[2]);
-        out->acceleration = transform_regular_components(aligned_acceleration, params[0], params[1], params[2]);
-    }
+    out->position = apply_segment_rotation(aligned_position, *rotation);
+    out->velocity = apply_segment_rotation(aligned_velocity, *rotation);
+    out->acceleration = apply_segment_rotation(aligned_acceleration, *rotation);
     return true;
 }
 
 // Component-aware mirror of eval_opm2_state_km that evaluates only the value
 // and first derivative (position + velocity). Every branch, validation check,
-// and frame/lunar-parameter call below must stay in lockstep with
+// and segment-rotation lookup below must stay in lockstep with
 // eval_opm2_state_km; changing the validation logic on one side without the
 // other silently forks the two paths.
 bool eval_opm2_position_velocity_km(
@@ -1047,12 +1060,12 @@ bool eval_opm2_position_velocity_km(
         aligned_position = Vector3{x.value, y.value, z.value};
         aligned_velocity = Vector3{x.derivative * scale, y.derivative * scale, z.derivative * scale};
 
-        double lunar_params[3];
-        if (!eval_lunar_params(data, segment, lunar_params)) {
+        const Opm2SegmentRotation* rotation = segment_rotation(data, segment);
+        if (!rotation) {
             return false;
         }
-        *out_position_km = transform_regular_components(aligned_position, lunar_params[0], lunar_params[1], lunar_params[2]);
-        *out_velocity_km_per_day = transform_regular_components(aligned_velocity, lunar_params[0], lunar_params[1], lunar_params[2]);
+        *out_position_km = apply_segment_rotation(aligned_position, *rotation);
+        *out_velocity_km_per_day = apply_segment_rotation(aligned_velocity, *rotation);
         return true;
     }
 
@@ -1074,23 +1087,12 @@ bool eval_opm2_position_velocity_km(
         (shape_y.derivative + dy.derivative) * scale,
         dz.derivative * scale};
 
-    double params[4] = {0.0, 0.0, 0.0, 0.0};
-    if (!eval_frame_params(data, segment, params)) {
+    const Opm2SegmentRotation* rotation = segment_rotation(data, segment);
+    if (!rotation) {
         return false;
     }
-    if (data->frame_rows == 4) {
-        Vector3 normal{params[0], params[1], params[2]};
-        const double norm = vector3_norm(normal);
-        if (norm <= 0.0) {
-            return false;
-        }
-        normal = vector3_scale(normal, 1.0 / norm);
-        *out_position_km = transform_normal_components(aligned_position, normal, params[3]);
-        *out_velocity_km_per_day = transform_normal_components(aligned_velocity, normal, params[3]);
-    } else {
-        *out_position_km = transform_regular_components(aligned_position, params[0], params[1], params[2]);
-        *out_velocity_km_per_day = transform_regular_components(aligned_velocity, params[0], params[1], params[2]);
-    }
+    *out_position_km = apply_segment_rotation(aligned_position, *rotation);
+    *out_velocity_km_per_day = apply_segment_rotation(aligned_velocity, *rotation);
     return true;
 }
 
@@ -1129,14 +1131,11 @@ bool calc_opm2_position_only(const SplitJulianDate& jd_tdb, const Opm2EphemerisD
         local_aligned.x = chebyshev_eval(coeffs[0], coeff_count, tau);
         local_aligned.y = chebyshev_eval(coeffs[1], coeff_count, tau);
         local_aligned.z = chebyshev_eval(coeffs[2], coeff_count, tau);
-        double lunar_params[3];
-        if (!eval_lunar_params(data, segment, lunar_params)) {
+        const Opm2SegmentRotation* rotation = segment_rotation(data, segment);
+        if (!rotation) {
             return false;
         }
-        const double c = std::cos(lunar_params[2]);
-        const double s = std::sin(lunar_params[2]);
-        const Vector3 local{c * local_aligned.x - s * local_aligned.y, s * local_aligned.x + c * local_aligned.y, local_aligned.z};
-        *out_km = apply_frame_columns(local, plane_frame_x(lunar_params[0], lunar_params[1]), plane_frame_y(lunar_params[0], lunar_params[1]), plane_frame_z(lunar_params[0], lunar_params[1]));
+        *out_km = apply_segment_rotation(local_aligned, *rotation);
         return true;
     }
 
@@ -1146,29 +1145,18 @@ bool calc_opm2_position_only(const SplitJulianDate& jd_tdb, const Opm2EphemerisD
     aligned.x = chebyshev_eval(&data->shape_x[0], static_cast<int>(data->shape_x.size()), tau) + chebyshev_eval(coeffs[0], coeff_count, tau);
     aligned.y = chebyshev_eval(&data->shape_y[0], static_cast<int>(data->shape_y.size()), tau) + chebyshev_eval(coeffs[1], coeff_count, tau);
     aligned.z = chebyshev_eval(coeffs[2], coeff_count, tau);
-    double params[4] = {0.0, 0.0, 0.0, 0.0};
-    if (!eval_frame_params(data, segment, params)) {
+    const Opm2SegmentRotation* rotation = segment_rotation(data, segment);
+    if (!rotation) {
         return false;
     }
-    if (data->frame_rows == 4) {
-        Vector3 normal{params[0], params[1], params[2]};
-        const double norm = vector3_norm(normal);
-        if (norm <= 0.0) {
-            return false;
-        }
-        normal = vector3_scale(normal, 1.0 / norm);
-        *out_km = unalign_normal(aligned, normal, params[3]);
-    } else {
-        *out_km = unalign_regular(aligned, params[0], params[1], params[2]);
-    }
+    *out_km = apply_segment_rotation(aligned, *rotation);
     return true;
 }
 
-bool prepare_lazy_frame_params(Opm2EphemerisData* data) noexcept {
+bool validate_frame_params(const Opm2EphemerisData* data) noexcept {
     if (!data || data->frame_rows == 0) {
         return true;
     }
-    data->frame_params.clear();
     if (data->frame_coeffs.size() < static_cast<size_t>(data->frame_rows) * 2u
         || data->grid.segment_count == 0
         || data->grid.period_days <= 0.0
@@ -1180,15 +1168,34 @@ bool prepare_lazy_frame_params(Opm2EphemerisData* data) noexcept {
     return true;
 }
 
-bool prepare_lazy_lunar_params(Opm2EphemerisData* data) noexcept {
+bool validate_lunar_params(const Opm2EphemerisData* data) noexcept {
     if (!data || data->ephe.model_id != OPM2_MODEL_LUNAR_FIXED_COEFF_REF_V1) {
         return true;
     }
-    data->lunar_params.clear();
     if (data->grid.segment_count == 0
         || data->grid.period_days <= 0.0
         || data->lunar_model.frame_time_unit_days == 0.0
         || data->lunar_model.frame_period_years == 0.0) {
+        return false;
+    }
+    return true;
+}
+
+bool prepare_segment_rotations(Opm2EphemerisData* data) noexcept {
+    if (!validate_frame_params(data) || !validate_lunar_params(data)) {
+        return false;
+    }
+    if (data->ephe.model_id == OPM2_MODEL_RAW_XYZ_CHEB_V1) {
+        return true;
+    }
+    try {
+        // The runtime decodes a single segment per cache bucket. For explicit
+        // whole-file decoding, prepare each segment in that returned block.
+        data->segment_rotations.resize(static_cast<size_t>(data->grid.segment_count));
+        for (size_t i = 0; i < data->segment_rotations.size(); ++i) {
+            data->segment_rotations[i] = make_segment_rotation(data, i);
+        }
+    } catch (...) {
         return false;
     }
     return true;
@@ -1236,7 +1243,8 @@ void update_data_bytes(Opm2EphemerisData* data, size_t byte_count) noexcept {
         + data->shape_x.size() * sizeof(double) + data->shape_y.size() * sizeof(double)
         + data->frame_coeffs.size() * sizeof(double)
         + data->lunar_model.ref_coeffs.size() * sizeof(double)
-        + data->segment_start_jds.size() * sizeof(SplitJulianDate);
+        + data->segment_start_jds.size() * sizeof(SplitJulianDate)
+        + data->segment_rotations.size() * sizeof(Opm2SegmentRotation);
 }
 
 bool compute_segment_slice_for_range(
@@ -1376,10 +1384,8 @@ bool parse_all_for_range(
     } else {
         return false;
     }
-    update_data_bytes(data, byte_count);
     return prepare_segment_time_cache(data)
-        && prepare_lazy_frame_params(data)
-        && prepare_lazy_lunar_params(data);
+        && prepare_segment_rotations(data);
 }
 
 bool parse_all(const void* bytes, size_t byte_count, Opm2EphemerisData* data) noexcept {
@@ -1450,9 +1456,8 @@ Opm2EphemerisData::Opm2EphemerisData()
       frame_rows(0),
       frame_first_mid_jd(0.0),
       frame_last_mid_jd(0.0),
-      frame_params(),
       lunar_model(),
-      lunar_params(),
+      segment_rotations(),
       bytes(sizeof(Opm2EphemerisData)) {}
 
 bool parse_opm2_summary(

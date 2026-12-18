@@ -2,6 +2,7 @@
 #include "taiyin/body_id.h"
 #include "taiyin/dispatch.h"
 #include "taiyin/internal/eop.h"
+#include "taiyin/internal/custom_ephemeris_method.h"
 #include "taiyin/runtime/major_body_apparent.h"
 #include "taiyin/runtime/native_context.h"
 #include "taiyin/runtime/native_position.h"
@@ -477,6 +478,96 @@ void test_native_position_batch(int* failures) {
     for (size_t i = 0; i < sizeof(targets) / sizeof(targets[0]); ++i) {
         expect_position_vector(batch[i], true, "batch body", failures);
         expect_status(diagnostics[i].status, TAIYIN_STATUS_OK, "native batch diagnostic", failures);
+    }
+    // Exercise the shared reception setup with an explicit numerical route,
+    // a failed row, repeated targets, light-time/optics and geometric modes.
+    expect_status(native_context_set_route_rule(&context, TAIYIN_EPHEMERIS_ROUTE_OPM2),
+        TAIYIN_STATUS_OK, "batch explicit OPM2 route", failures);
+    const int mixed[] = {10, 301, 999999, 1, 301, 4, 10};
+    for (uint32_t mode : {0u, TAIYIN_NATIVE_POSITION_ASTROMETRIC,
+                         TAIYIN_NATIVE_POSITION_TRUEPOS}) {
+        for (uint32_t speed : {0u, TAIYIN_NATIVE_POSITION_SPEED}) {
+            const uint32_t f = mode | speed | TAIYIN_NATIVE_POSITION_XYZ;
+            double values[7][6] = {};
+            EphemerisEvalDiagnostic ds[7];
+            NativeCalcContext individual = context;
+            const Status aggregate = calc_positions_ut(
+                &context, mixed, 7, JD_UT, f, &values[0][0], ds);
+            expect_true(aggregate != TAIYIN_STATUS_OK, "batch reports failed row", failures);
+            for (size_t i = 0; i < 7; ++i) {
+                double v[6] = {};
+                EphemerisEvalDiagnostic d;
+                const Status status = calc_position_ut(&individual, mixed[i], JD_UT, f, v, &d);
+                expect_status(ds[i].status, status, "batch row status matches single", failures);
+                for (size_t k = 0; k < 6; ++k) {
+                    expect_near(values[i][k], v[k], 0.0, "shared reception matches single", failures);
+                }
+            }
+        }
+    }
+}
+
+struct LightTimeComponentCounter {
+    mutable int positions = 0;
+    mutable std::vector<taiyin::SplitJulianDate> velocities;
+};
+
+bool counted_light_time_position(const taiyin::SplitJulianDate& jd, const void* raw,
+    taiyin::Vector3* out) {
+    const auto& counter = **static_cast<LightTimeComponentCounter* const*>(raw);
+    ++counter.positions;
+    *out = taiyin::Vector3{2.0, 1.0 + 0.01 * taiyin::days_between_split_jd(JD_UT, jd), 0.1};
+    return true;
+}
+
+bool counted_light_time_velocity(const taiyin::SplitJulianDate& jd, const void* raw,
+    taiyin::Vector3* out) {
+    const auto& counter = **static_cast<LightTimeComponentCounter* const*>(raw);
+    counter.velocities.push_back(jd);
+    *out = taiyin::Vector3{0.0, 0.01, 0.0};
+    return true;
+}
+
+void test_light_time_does_not_request_intermediate_velocity(int* failures) {
+    using namespace taiyin;
+    using namespace taiyin::runtime;
+    static LightTimeComponentCounter counter;
+    LightTimeComponentCounter* counter_ptr = &counter;
+    constexpr int target = 901234;
+    internal::CustomEphemerisMethodDefinition definition;
+    definition.target_id = target;
+    definition.center_id = TAIYIN_BODY_SSB;
+    definition.method_id = 991234;
+    definition.frame = internal::IcrfJ2000Equatorial;
+    definition.jd_tdb_start = 2460309.0;
+    definition.jd_tdb_end = 2460312.0;
+    definition.data = &counter_ptr;
+    definition.bytes = sizeof(counter_ptr);
+    definition.position = counted_light_time_position;
+    definition.velocity = counted_light_time_velocity;
+    expect_true(add_global_custom_ephemeris_method(definition, 10000, "light-time test", nullptr),
+        "register light-time counter", failures);
+    NativeCalcContext context = make_geocentric_context();
+    native_context_set_geocentric_observer(&context, TAIYIN_BODY_EARTH, TAIYIN_BODY_SSB);
+    context.apparent_options.output_frame_id = TAIYIN_APPARENT_FRAME_ICRF;
+    double pos[6] = {}, pv[6] = {};
+    const uint32_t flags = TAIYIN_NATIVE_POSITION_ASTROMETRIC | TAIYIN_NATIVE_POSITION_XYZ;
+    expect_status(calc_position_tdb(&context, target, JD_UT, JD_UT, flags, pos, nullptr),
+        TAIYIN_STATUS_OK, "position-only light-time", failures);
+    expect_true(counter.positions > 2 && counter.velocities.empty(),
+        "position-only iterations request no target velocity", failures);
+    counter.positions = 0;
+    expect_status(calc_position_tdb(&context, target, JD_UT, JD_UT,
+            flags | TAIYIN_NATIVE_POSITION_SPEED, pv, nullptr),
+        TAIYIN_STATUS_OK, "position and velocity light-time", failures);
+    expect_true(counter.positions > 2 && counter.velocities.size() == 2,
+        "only reception geometric velocity and final emission velocity requested", failures);
+    if (counter.velocities.size() == 2) {
+        expect_true(counter.velocities[0] == JD_UT && counter.velocities[1] < JD_UT,
+            "velocity epochs are reception and final emission", failures);
+    }
+    for (size_t i = 0; i < 3; ++i) {
+        expect_near(pos[i], pv[i], 0.0, "position agrees with speed request", failures);
     }
 }
 
@@ -2011,6 +2102,7 @@ int main() {
         test_observed_utc_refraction_requires_atmosphere_fields(&failures);
         test_non_earth_topocentric_is_unsupported(&failures);
         test_native_position_many_deflectors(&failures);
+        test_light_time_does_not_request_intermediate_velocity(&failures);
     }
     return failures == 0 ? 0 : 1;
 }

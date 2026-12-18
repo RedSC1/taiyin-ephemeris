@@ -6,6 +6,24 @@
 #include <iomanip>
 #include <iostream>
 #include <string>
+#include <cstdint>
+#include <vector>
+
+struct RandomSample { double tt; size_t body; };
+inline std::vector<RandomSample> random_samples(size_t n) {
+    uint64_t state = 0x9e3779b97f4a7c15ULL;
+    const auto next = [&]() {
+        state = state * 6364136223846793005ULL + 1442695040888963407ULL;
+        return state;
+    };
+    std::vector<RandomSample> samples;
+    samples.reserve(n);
+    for (size_t i = 0; i < n; ++i) {
+        const double tt = 2415020.5 + 36525.0 * static_cast<double>(next() >> 11) / 9007199254740992.0;
+        samples.push_back({tt, static_cast<size_t>((next() >> 32) % 10)});
+    }
+    return samples;
+}
 
 static constexpr int N = 4096;
 static constexpr double START = 2451545.0;
