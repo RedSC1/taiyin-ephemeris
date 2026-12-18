@@ -1,0 +1,38 @@
+name: Native release validation
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux GCC
+            os: ubuntu-latest
+            preset: linux-gcc
+          - name: macOS AppleClang
+            os: macos-latest
+            preset: macos-appleclang
+          - name: Windows MSVC
+            os: windows-2022
+            preset: windows-msvc
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure modular release
+        run: cmake --preset ${{ matrix.preset }}
+      - name: Build core, optional modules and tests
+        run: cmake --build --preset ${{ matrix.preset }} --parallel 4
+      - name: Run native tests
+        run: ctest --preset ${{ matrix.preset }} --parallel 4 --output-on-failure
+      - name: Validate native installation
+        run: cmake --install build-preset-${{ matrix.preset }} --config Release --prefix install-check
+      - name: Validate archive packaging
+        run: cpack --config build-preset-${{ matrix.preset }}/CPackConfig.cmake -C Release -G ZIP -B package-check

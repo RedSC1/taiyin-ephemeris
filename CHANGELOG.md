@@ -19,6 +19,12 @@
   available, and skips unrequested derivatives. Update the bundled DE442 OPM2
   data, including the degree-32 Moon. Full-range DE441 OPM2 v2 remains a
   separate download.
+- Reduce native position overhead by sharing same-epoch batch state,
+  evaluating only position during intermediate light-time iterations,
+  preparing OPM2 segment rotation parameters during decoding, and avoiding
+  unnecessary route and descriptor copies. Numerical and source-selection
+  behavior is unchanged in the regression tests; see the
+  [native benchmarks](benchmark/native_comparison/README.md).
 - Retain the 600-year DE441 OPM2 product as a regression fixture under
   `tests/data/de441-600y`. The default major-body data directory now
   contains only DE442 OPM2; the fixture's bytes and numerical baselines
