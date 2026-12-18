@@ -82,7 +82,7 @@ void test_occultation_axis_tangency(int* failures) {
     constexpr double radius = 6378.1366;
     constexpr double gast = 0.25;
     constexpr double rotation = 0.375;
-    const auto llr = [](double x, double y) {
+    const auto llr = [rotation](double x, double y) {
         return Vector3{std::atan2(y, x) + rotation, 0.0, std::hypot(x, y)};
     };
     // The Moon is 384,000 km along the axis from its foot. A 10-micrometer
