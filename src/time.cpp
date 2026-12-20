@@ -1557,6 +1557,37 @@ double estimated_delta_t_seconds_for_decimal_year(double year_decimal) noexcept 
         return eval_s15_delta_t_seconds(year_decimal);
     }
 
+    if (year_decimal >= 2026.0) {
+        // The old annual table's value and slope at 2026.0 are retained.
+        // Latest IERS Bulletin A, 2026-12-17, gives the 2027-01-01 and
+        // 2027-12-24 prediction ordinates and the final year's mean slope.
+        constexpr double start = 2026.0;
+        constexpr double middle = 2027.0;
+        constexpr double end = 2027.978082191781;
+        constexpr double long_end = 2800.0;
+        constexpr double p0 = 69.11, p1 = 69.3090088, p2 = 69.502062;
+        constexpr double m0 = (69.10 - 69.1376779) / 2.0;
+        constexpr double m1 = (p2 - p0) / (end - start);
+        constexpr double m2 = 0.20390351342465754;
+        const auto future = [](double year) {
+            const double u = (year - 1825.0) / 100.0;
+            return -320.0 + 32.5 * u * u;
+        };
+        if (year_decimal >= long_end) return future(year_decimal);
+        if (year_decimal >= end) {
+            const double span = long_end - end;
+            return delta_t_hermite((year_decimal - end) / span,
+                p2, future(long_end), m2 * span,
+                65.0 * (long_end - 1825.0) / 10000.0 * span);
+        }
+        if (year_decimal >= middle) {
+            const double span = end - middle;
+            return delta_t_hermite((year_decimal - middle) / span,
+                p1, p2, m1 * span, m2 * span);
+        }
+        return delta_t_hermite(year_decimal - start, p0, p1, m0, m1);
+    }
+
     const int data_count = internal::kAnnualDeltaTCount;
     const double first_year = internal::kAnnualDeltaT[0].year;
     const double last_year = internal::kAnnualDeltaT[data_count - 1].year;
@@ -1596,14 +1627,7 @@ double estimated_delta_t_seconds_for_decimal_year(double year_decimal) noexcept 
         return early_join_delta_t_seconds(year_decimal);
     }
 
-    const double t0 = last_year;
-    const double v0 = internal::kAnnualDeltaT[data_count - 1].delta_t_seconds;
-    if (year_decimal > t0 + 100.0) {
-        return extrapolate_delta_t_seconds(year_decimal);
-    }
-    const double v = extrapolate_delta_t_seconds(year_decimal);
-    const double dv = linear_interpolate(t0, t0 + 100.0, extrapolate_delta_t_seconds(t0) - v0, 0.0, year_decimal);
-    return v - dv;
+    return extrapolate_delta_t_seconds(year_decimal);
 }
 
 double estimated_delta_t_de441_seconds_for_decimal_year(double year) noexcept {

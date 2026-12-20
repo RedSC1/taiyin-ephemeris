@@ -43,10 +43,9 @@ const DeltaTSplineSegment kDeltaTS15Spline[] = {
 };
 const int kDeltaTS15SplineCount = sizeof(kDeltaTS15Spline) / sizeof(kDeltaTS15Spline[0]);
 
-// Delta-T at January 1 of each year. Values from 1962 through 2025 are
-// derived from the IERS 20 C04 daily UT1-UTC series and the published
-// TAI-UTC history. Earlier entries retain the historical annual series;
-// entries after 2025 retain the model's short/future forecast series.
+// Historical January 1 Delta-T series through 2025, unchanged. The old
+// 2026 and 2027 forecast controls preserve the pre-2026 interpolation and
+// its endpoint derivative; the new prediction starts at 2026.0.
 const AnnualDeltaT kAnnualDeltaT[] = {
     { 1953, 30.00 }, { 1954, 30.20 }, { 1955, 30.41 }, { 1956, 30.76 },
     { 1957, 31.34 }, { 1958, 32.03 }, { 1959, 32.65 }, { 1960, 33.07 },
@@ -72,13 +71,7 @@ const AnnualDeltaT kAnnualDeltaT[] = {
     { 2018, 68.9676433 }, { 2019, 69.2201567 }, { 2020, 69.3611665 },
     { 2021, 69.3593654 }, { 2022, 69.2945073 }, { 2023, 69.2038475 },
     { 2024, 69.1752428 }, { 2025, 69.1376779 }, { 2026, 69.11 },
-    { 2027, 69.10 }, { 2028, 69.08 },
-    { 2029, 69.07 }, { 2030, 69.08 }, { 2031, 69.09 }, { 2032, 69.12 },
-    { 2033, 69.16 }, { 2034, 69.20 }, { 2035, 69.26 }, { 2036, 69.33 },
-    { 2037, 69.41 }, { 2038, 69.51 }, { 2039, 69.61 }, { 2040, 69.72 },
-    { 2041, 69.85 }, { 2042, 69.98 }, { 2043, 70.13 }, { 2044, 70.28 },
-    { 2045, 70.45 }, { 2046, 70.63 }, { 2047, 70.81 }, { 2048, 71.01 },
-    { 2049, 71.22 }, { 2050, 71.44 },
+    { 2027, 69.10 },
 };
 const int kAnnualDeltaTCount = sizeof(kAnnualDeltaT) / sizeof(kAnnualDeltaT[0]);
 

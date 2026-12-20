@@ -521,11 +521,16 @@ int main() {
             { 2000.0, 63.8285276 },
             { 2016.5, 68.35282723125 },
             { 2024.25, 69.1662498625 },
-            { 2049.5, 71.329375 },
-            { 2050.0, 71.44 },
-            { 2050.5, 72.56600000000005 },
-            { 2100.0, 191.95999999999998 },
-            { 2200.0, 442.08 },
+            { 2025.5, 69.122116143750006 },
+            { 2026.0, 69.11 },
+            { 2027.0, 69.3090088 },
+            { 2027.978082191781, 69.502062 },
+            { 2050.0, 76.3378921926207 },
+            { 2100.0, 109.07749479585654 },
+            { 2200.0, 244.31863448227213 },
+            { 2500.0, 1167.0686628600656 },
+            { 2800.0, 2769.53125 },
+            { 3000.0, 4167.03125 },
         };
         for (int i = 0; i < static_cast<int>(sizeof(delta_t_year_oracles) / sizeof(delta_t_year_oracles[0])); ++i) {
             expect_near(
@@ -534,6 +539,15 @@ int main() {
                 1e-10,
                 "delta t year oracle",
                 &failures);
+        }
+        const double future_boundaries[] = { 2026.0, 2027.0, 2027.978082191781, 2800.0 };
+        for (double boundary : future_boundaries) {
+            const double h = 1e-5;
+            const double center = taiyin::estimated_delta_t_seconds_for_decimal_year(boundary);
+            const double left = taiyin::estimated_delta_t_seconds_for_decimal_year(boundary - h);
+            const double right = taiyin::estimated_delta_t_seconds_for_decimal_year(boundary + h);
+            expect_near((center - left) / h, (right - center) / h, 2e-5,
+                "delta t future join slope continuity", &failures);
         }
         const double delta_t_join_step = 1.0e-4;
         const double delta_t_join_boundaries[] = {-820.0, -720.0};

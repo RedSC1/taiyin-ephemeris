@@ -412,8 +412,9 @@ struct SolarEclipseRouteRow {
     SolarEclipsePathPoint south_limit;
     SolarEclipsePathPoint half_magnitude_north_limit;
     SolarEclipsePathPoint half_magnitude_south_limit;
-    // Center-line-normal width of the closed core path, including horizon
-    // caps near path emergence/disappearance.
+    // Center-line-normal width of the swept visible core, including horizon
+    // caps near path emergence/disappearance. Circular limbs use the
+    // continuous Besselian envelope; profiled limbs use the core polygon.
     double path_width_km;
     double duration_seconds;
     double sun_altitude_deg;

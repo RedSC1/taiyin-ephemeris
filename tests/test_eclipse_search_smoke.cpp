@@ -1,5 +1,6 @@
 // Regression tests for eclipse search.
 #include "taiyin/apparent_position.h"
+#include "taiyin/angle.h"
 #include "taiyin/body_id.h"
 #include "taiyin/internal/builtin_loader.h"
 #include "taiyin/internal/eop.h"
@@ -1140,6 +1141,91 @@ int main() {
         if (expect_kind_has(result.kind, TAIYIN_ECLIPSE_TOTAL | TAIYIN_ECLIPSE_CENTRAL, "2024 NASA solar total")) return 1;
         if (expect_close_days(result.maximum_jd_tt, tt(2024, 4, 8, 18, 18, 29), 30.0 / 86400.0, "2024 NASA solar maximum TT")) return 1;
     }
+
+    // Low-altitude central eclipses whose opposite circular-core limit
+    // never intersects Earth. Run after the OPM2 tests: these independent
+    // dense-time swept-envelope references use the built-in series.
+    auto test_polar_core = [&]() -> int {
+        EphemerisRuntimeConfig config;
+        config.load_packaged_data = true;
+        if (!initialize_global_ephemeris_runtime(config)) return fail("polar width runtime");
+        NativeCalcContext width_ctx;
+        native_context_set_geocentric_observer(&width_ctx, TAIYIN_BODY_EARTH, TAIYIN_BODY_EARTH);
+        if (expect_status(native_context_set_route_rule(
+                &width_ctx, TAIYIN_EPHEMERIS_ROUTE_SEMI_ANALYTIC), "polar width route")) return 1;
+        width_ctx.eclipse_moon_radius_model_id = dispatch::ECLIPSE_MOON_MEAN;
+        const struct { double jd; double width; } cases[] = {
+            {2519322.4432441462, 934.82309617},
+            {2488492.5947409789, 929.94589946},
+            {2452790.6731767179, 1223.40983319},
+            {2467674.3504570718, 999.30871321},
+            {2395057.9229222159, 1188.26835814},
+            {2495580.1111313635, 1303.24913986},
+            {2512412.1760995192, 1265.84094199},
+            {2516222.4378488041, 1547.92848856},
+            {2405806.9677418577, 1570.63738281},
+            {2522984.4312818530, 1527.27817910},
+            {2522807.7739245319, 1771.44130372},
+        };
+        for (const auto& c : cases) {
+            SolarEclipseResult event{};
+            if (expect_status(solve_solar_eclipse_at(
+                    &width_ctx, split_jd(c.jd), flags, &event, &diag), "polar core eclipse")) return 1;
+            SolarEclipseRouteRow row{};
+            if (expect_status(compute_solar_eclipse_route_row_tt(
+                    &width_ctx, event.maximum_jd_tt, 0, &row, &diag), "polar core width")) return 1;
+            if (expect_close_value(row.path_width_km, c.width, 0.02, "polar swept width")) return 1;
+            if (std::isfinite(row.north_limit.latitude_deg) == std::isfinite(row.south_limit.latitude_deg)) {
+                return fail("expected exactly one instantaneous core limit");
+            }
+            // Three rows, including greatest eclipse, must use the same
+            // width definition as the single-row entry point.
+            SolarEclipseRouteRow rows[3]{};
+            size_t row_count = 0;
+            if (expect_status(compute_solar_eclipse_route_tt(
+                    &width_ctx, event.maximum_jd_tt - 0.5 / 1440.0,
+                    event.maximum_jd_tt + 0.5 / 1440.0, 0.5, 0,
+                    rows, 3, &row_count, &diag), "polar core batch width")) return 1;
+            if (row_count != 3
+                || expect_close_value(rows[1].path_width_km, row.path_width_km, 0.002, "polar batch/single width")
+                || !std::isfinite(rows[0].path_width_km) || !std::isfinite(rows[2].path_width_km)) return 1;
+
+            size_t count = 0;
+            SolarEclipseRouteProductSummary summary{};
+            if (expect_status(compute_solar_eclipse_route_product_tt_with_options(
+                    &width_ctx, event.maximum_jd_tt, 0, 256,
+                    nullptr, 0, &count, &summary, &diag), "polar core polygon count")) return 1;
+            if (count < 3 || !(summary.flags & TAIYIN_SOLAR_ROUTE_PRODUCT_HAS_CORE_POLYGON)
+                || ((summary.core_north_count > 0) == (summary.core_south_count > 0))) {
+                return fail("one-sided core should produce a polygon without inventing a second limit");
+            }
+            std::vector<SolarEclipseRouteProductPoint> polygon(count);
+            size_t filled = 0;
+            if (expect_status(compute_solar_eclipse_route_product_tt_with_options(
+                    &width_ctx, event.maximum_jd_tt, 0, 256,
+                    polygon.data(), polygon.size(), &filled, &summary, &diag), "polar core polygon")) return 1;
+            if (filled != count
+                || polygon.back().point_kind != TAIYIN_SOLAR_ROUTE_PRODUCT_POINT_POLYGON_CLOSE
+                || expect_close_value(polygon.back().latitude_deg, polygon.front().latitude_deg, 1e-12, "polar polygon closure lat")
+                || expect_close_value(polygon.back().longitude_deg, polygon.front().longitude_deg, 1e-12, "polar polygon closure lon")) return 1;
+            // A previously truncated side was connected across >1000 km.
+            // The actual horizon arc must join the limit continuously.
+            for (size_t i = 1; i < polygon.size(); ++i) {
+                const auto& a = polygon[i - 1];
+                const auto& b = polygon[i];
+                if (a.point_kind < TAIYIN_SOLAR_ROUTE_PRODUCT_POINT_CORE_BEGIN_HORIZON
+                    && b.point_kind < TAIYIN_SOLAR_ROUTE_PRODUCT_POINT_CORE_BEGIN_HORIZON) continue;
+                const double rad = TAIYIN_PI / 180.0;
+                const double dy = std::sin((b.latitude_deg - a.latitude_deg) * rad / 2.0);
+                const double dx = std::sin((b.longitude_deg - a.longitude_deg) * rad / 2.0);
+                const double hav = dy * dy + std::cos(a.latitude_deg * rad) * std::cos(b.latitude_deg * rad) * dx * dx;
+                if (!(hav < std::pow(std::sin(0.5 * rad / 2.0), 2))) {
+                    return fail("discontinuous polar horizon cap");
+                }
+            }
+        }
+        return 0;
+    };
 
     // PMO public almanac fixture: 2026-08-12 total solar eclipse.
     // Source: Purple Mountain Observatory, "2026年8月12日日全食概况".
@@ -3046,6 +3132,7 @@ int main() {
         }
     }
 
+    if (test_polar_core()) return 1;
     std::printf("eclipse regression tests passed\n");
     return 0;
 }

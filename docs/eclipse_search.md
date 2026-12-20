@@ -325,7 +325,7 @@ table value. Across all ten global times in the 2024 and 2026 PMO cases, MAE
 changes from `0.88s / 1.03s` (circular-limb MAE/RMSE) to `0.80s / 1.02s`
 (TLL1-limb MAE/RMSE).
 
-This fixture mainly covers high-latitude North Atlantic / European path geometry outside the 2024 North American total-eclipse case. The PMO overview is public almanac material: contact times are listed to whole seconds, and path quantities are rounded at about the `0.1` arcminute / kilometer level. It is therefore a second/kilometer-level sanity oracle, not a higher-precision source for internal geometric constants. `path_width_km` is the local transverse path-width estimate along the center-line normal. Route-table generation intersects that normal with the closed core-path polygon, including the sunrise/sunset horizon caps; this avoids the singular extrapolation of a north/south limit near path emergence and disappearance. It is not the ground arc distance between the same-instant north and south limits.
+This fixture mainly covers high-latitude North Atlantic / European path geometry outside the 2024 North American total-eclipse case. The PMO overview is public almanac material: contact times are listed to whole seconds, and path quantities are rounded at about the `0.1` arcminute / kilometer level. It is therefore a second/kilometer-level sanity oracle, not a higher-precision source for internal geometric constants. `path_width_km` is the local transverse path-width estimate along the center-line normal. For circular limbs, the route table solves the continuous swept core using the Besselian polynomial, WGS84 observer geometry and the geometric solar horizon; it does not depend on the sampling of the display polygon. TLL1 retains the profiled core-polygon intersection. Neither result is the ground arc between same-instant limits.
 
 The PMO five-second [2026 route table](https://pmo.cas.cn/xwdt2019/kpdt2019/202512/P020251231400816723831.txt) is also checked as a 1,059-row differential oracle over the complete-path rows from `17:02:05` through `18:30:15` UT. Coordinate errors below are great-circle angular separations; duration and width columns use absolute error. Last checked 2026-08-11 with the OPM2 major-bodies 600y data and the smooth circular-limb route model:
 
@@ -339,7 +339,18 @@ The PMO five-second [2026 route table](https://pmo.cas.cn/xwdt2019/kpdt2019/2025
 | Path-width p95 | `11.55 km` | `5.72 km` |
 | Path-width maximum | `82.73 km` | `6.33 km` |
 
-The geometry rewrite therefore leaves the route coordinates and duration materially unchanged while removing the endpoint-width singularity. The first/last complete current widths are `282.1 / 306.3 km`, versus PMO `280.2 / 300.1 km`. The width is measured by intersecting the center-line normal with the closed core-path polygon, including the sunrise/sunset horizon caps; it is not the ground arc between same-instant north and south limits.
+The historical geometry rewrite left the route coordinates and duration materially unchanged while removing the endpoint-width singularity. The first/last complete widths in that benchmark were `282.1 / 306.3 km`, versus PMO `280.2 / 300.1 km`. The subsequent circular-limb envelope refinement also covers paths with only one physical core limit.
+
+A separate regression covers 11 one-sided central eclipses whose solar
+altitude at greatest eclipse is between 1.46° and 10.79°. Previously their
+ordinary opposite limit never intersected Earth, leaving no closed core
+polygon and a non-finite width. The surviving limit now extends across the
+actual core-cone contact interval and is closed by the continuous horizon
+curve. The single-row and batch widths use the continuous envelope. For 51
+semi-analytic, mean-radius central eclipses (24 below 15° solar altitude),
+the circular widths agree with independent JS/Dart Lite geometry to within
+2.13 m, including all 11 formerly non-finite cases. This is an
+implementation comparison, not a claim of observational accuracy.
 
 Limit coordinates themselves are much more ill-conditioned at a path cusp. The first northern-limit row has `0.785°` angular error even though the all-row center-line MAE is only `0.0115°`; that northern branch moves by more than a degree over the next five seconds as it emerges from the horizon cap. This value is retained as a model-sensitive diagnostic rather than corrected with an empirical time or coordinate offset.
 
@@ -436,9 +447,14 @@ adaptively subdivided to a maximum `0.05` degree spherical segment at the
 default density, so the final point count may be slightly larger than the base
 `route_sample_count`. Central paths additionally export `core_begin_horizon`
 and `core_end_horizon`: the core-radius horizon-intersection curves joining the
-north/south limits at each end of the path. A core polygon is exported only
-when both of those curves are available, so it never falls back to an
-artificial straight end cap. Penumbral and half-magnitude products also expose partial-contact curves,
+north/south limits at each end of the path. For a one-sided polar core, the
+remaining limit is sampled across the full core-cone overlap rather than
+the shorter center-axis interval. One continuous horizon curve closes that
+limit: `core_end_horizon` for a north-only path, `core_begin_horizon` for a
+south-only path. The absent limit remains absent; no artificial straight
+cap or second limit is invented. The `HAS_CORE_LIMITS` flag still means both
+limits are present; inspect the separate polygon-availability flag and counts.
+Penumbral and half-magnitude products also expose partial-contact curves,
 sunrise/sunset maximum curves, and every physically present north/south limit.
 For polar or noncentral events with only one physical limit, the polygon uses
 the corresponding sunrise/sunset maximum boundary instead of inventing a

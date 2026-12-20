@@ -20,6 +20,7 @@
 #include "taiyin/time.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <new>
@@ -1353,8 +1354,13 @@ size_t route_polygon_required_count(
     size_t begin_horizon_count,
     size_t end_horizon_count
 ) noexcept {
-    return north_count >= 2 && south_count >= 2
-        && begin_horizon_count >= 2 && end_horizon_count >= 2
+    const bool two_sided = north_count >= 2 && south_count >= 2
+        && begin_horizon_count >= 2 && end_horizon_count >= 2;
+    const bool north_only = north_count >= 2 && south_count == 0
+        && begin_horizon_count == 0 && end_horizon_count >= 2;
+    const bool south_only = south_count >= 2 && north_count == 0
+        && begin_horizon_count >= 2 && end_horizon_count == 0;
+    return two_sided || north_only || south_only
         ? north_count + south_count + begin_horizon_count + end_horizon_count + 1
         : 0;
 }
@@ -1748,7 +1754,8 @@ static Status compute_solar_eclipse_route_row_from_elements_tt(
         }
     }
 
-    if (compute_metrics && center.valid && std::isfinite(out->center_line.latitude_deg)) {
+    if (compute_metrics && center.valid && std::isfinite(out->center_line.latitude_deg)
+        && limb_geometry.enabled) {
         // Route-table width is transverse to the center-line track, not the same-time
         // north/south limit arc and not the raw solar-projection feature width.
         const double track_step_days = 10.0 / 86400.0;
@@ -1788,6 +1795,8 @@ static Status compute_solar_eclipse_route_row_from_elements_tt(
             }
         }
 
+    }
+    if (compute_metrics && center.valid && std::isfinite(out->center_line.latitude_deg)) {
         const RouteSurfaceVelocity sv = route_surface_shadow_velocity(-e.x, e.y, I.pole_rotation_rad, vx_per_day, vy_per_day);
         if (sv.speed > 1e-14 && (north.valid || south.valid)) {
             out->duration_seconds = 2.0 * std::fabs(core_radius) / sv.speed * 86400.0;
@@ -1829,6 +1838,195 @@ double core_polygon_width_at_track(
     double track_north
 ) noexcept;
 
+// Circular-limb route width is a section of the swept *visible* core,
+// not a section of the instantaneous shadow or sampled display polygon.
+// Reuse the route's Besselian polynomial to evaluate that envelope.
+struct CircularCorePath {
+    SolarBesselianPolynomial polynomial;
+    SplitJulianDate partial_begin, partial_end, central_begin, central_end;
+    double moon_radius_km;
+};
+
+static Status build_circular_core_path(
+    const NativeCalcContext* context, SplitJulianDate near_tt, uint64_t flags,
+    CircularCorePath* out, EphemerisEvalDiagnostic* diagnostic) noexcept {
+    SolarEclipseResult event{};
+    Status st = solve_solar_eclipse_at(
+        context, near_tt, flags | TAIYIN_ECLIPSE_INCLUDE_CONTACTS, &event, diagnostic);
+    if (st != TAIYIN_STATUS_OK) return st;
+    out->partial_begin = event.contact_jd_tt[TAIYIN_SOLAR_ECLIPSE_CONTACT_P1];
+    out->partial_end = event.contact_jd_tt[TAIYIN_SOLAR_ECLIPSE_CONTACT_P4];
+    out->central_begin = event.contact_jd_tt[TAIYIN_SOLAR_ECLIPSE_CONTACT_C1];
+    out->central_end = event.contact_jd_tt[TAIYIN_SOLAR_ECLIPSE_CONTACT_C4];
+    out->moon_radius_km = eclipse_moon_radius_km(context->eclipse_moon_radius_model_id);
+    if (!split_julian_date_is_finite(out->partial_begin)
+        || !split_julian_date_is_finite(out->partial_end)
+        || !(out->partial_end > out->partial_begin)
+        || !(out->moon_radius_km > 0.0)) {
+        return TAIYIN_EPHEMERIS_ERROR_EVAL_FAILED;
+    }
+    const double hours = 24.0 * std::max(
+        std::fabs(out->partial_begin - event.maximum_jd_tt),
+        std::fabs(out->partial_end - event.maximum_jd_tt));
+    return compute_solar_besselian_polynomial_tt_with_corrections(
+        context, event.maximum_jd_tt, std::max(6.0, 2.0 * hours + 2.0),
+        1.0, 4, flags, nullptr, &out->polynomial, diagnostic);
+}
+
+struct CoreEarthFixedPair { Vector3 moon, sun; };
+
+static CoreEarthFixedPair circular_core_pair(
+    const CircularCorePath& path, double t_days) noexcept {
+    const double rad = TAIYIN_PI / 180.0;
+    SolarBesselianElements e{};
+    evaluate_solar_besselian_polynomial(&path.polynomial, t_days * 24.0, &e);
+    const double ra = -e.mu_deg * rad, dec = e.d_deg * rad;
+    const Vector3 axis = spherical_to_cartesian(ra, dec, 1.0);
+    const Vector3 xhat{-std::sin(ra), std::cos(ra), 0.0};
+    const Vector3 yhat = vector3_cross(axis, xhat);
+    const Vector3 moon = vector3_scale(
+        vector3_add(vector3_add(vector3_scale(xhat, e.x), vector3_scale(yhat, e.y)),
+            vector3_scale(axis, -e.zeta)), TAIYIN_WGS84_A_KM);
+    // Recover the time-varying cone slope from l2 and zeta, rather than
+    // using the polynomial's constant reference-epoch f2.
+    const double slope = (path.moon_radius_km / TAIYIN_WGS84_A_KM - e.l2) / e.zeta;
+    return {moon, vector3_subtract(moon,
+        vector3_scale(axis, (695700.0 - path.moon_radius_km) / slope))};
+}
+
+static bool circular_core_center(
+    const CircularCorePath& path, SplitJulianDate tt, SolarEclipsePathPoint* out) noexcept {
+    SolarBesselianElements e{};
+    if (evaluate_solar_besselian_polynomial(
+            &path.polynomial, (tt - path.polynomial.t0_jd_tt) * 24.0, &e)
+        != TAIYIN_STATUS_OK) return false;
+    const solar_route_geometry::Frame frame{
+        (-e.mu_deg - 90.0) * TAIYIN_PI / 180.0,
+        (90.0 + e.d_deg) * TAIYIN_PI / 180.0, 0.0};
+    const auto point = solar_route_geometry::shadow_axis_to_geodetic(-e.x, e.y, frame, true);
+    if (!point.valid) return false;
+    out->longitude_deg = point.longitude_rad * 180.0 / TAIYIN_PI;
+    out->latitude_deg = point.latitude_rad * 180.0 / TAIYIN_PI;
+    return true;
+}
+
+template<class Function>
+static double maximize_core_clearance(Function score, double lo, double hi) noexcept {
+    const double ratio = (std::sqrt(5.0) - 1.0) / 2.0;
+    double x = hi - ratio * (hi - lo), y = lo + ratio * (hi - lo);
+    double a = score(x), b = score(y);
+    for (int i = 0; i < 48 && hi - lo > 1.0e-8; ++i) {
+        if (a > b) {
+            hi = y; y = x; b = a; x = hi - ratio * (hi - lo); a = score(x);
+        } else {
+            lo = x; x = y; a = b; y = lo + ratio * (hi - lo); b = score(y);
+        }
+    }
+    return std::max(a, b);
+}
+
+static double circular_core_path_width_km(
+    const CircularCorePath& path, const SolarEclipseRouteRow& row) noexcept {
+    const double rad = TAIYIN_PI / 180.0;
+    const SplitJulianDate tt = row.jd_tt;
+    const double h = 10.0 / 86400.0;
+    const double before_step = split_julian_date_is_finite(path.central_begin)
+        ? std::max(0.0, std::min(h, (tt - path.central_begin) / 2.0)) : h;
+    const double after_step = split_julian_date_is_finite(path.central_end)
+        ? std::max(0.0, std::min(h, (path.central_end - tt) / 2.0)) : h;
+    SolarEclipsePathPoint center = row.center_line, before{}, after{};
+    // Derive the tangent using the same polynomial center and neighbours.
+    circular_core_center(path, tt, &center);
+    double be = 0.0, bn = 0.0, ae = 0.0, an = 0.0;
+    const bool have_before = before_step > 0.0
+        && circular_core_center(path, tt - before_step, &before)
+        && local_tangent_coordinates_km(center, before, &be, &bn);
+    const bool have_after = after_step > 0.0
+        && circular_core_center(path, tt + after_step, &after)
+        && local_tangent_coordinates_km(center, after, &ae, &an);
+    if (!have_before && !have_after) return NAN;
+    const double track_east = ae - be, track_north = an - bn;
+    const double track_norm = std::hypot(track_east, track_north);
+    if (!(track_norm > 1.0e-9)) return NAN;
+    const double normal_east = -track_north / track_norm;
+    const double normal_north = track_east / track_norm;
+    const double start = path.partial_begin - path.polynomial.t0_jd_tt;
+    const double end = path.partial_end - path.polynomial.t0_jd_tt;
+    std::array<double, 18> nodes{};
+    for (size_t i = 0; i <= 16; ++i) nodes[i] = start + (end - start) * i / 16.0;
+    nodes[17] = tt - path.polynomial.t0_jd_tt;
+    std::sort(nodes.begin(), nodes.end());
+    std::array<CoreEarthFixedPair, 18> pairs{};
+    for (size_t i = 0; i < nodes.size(); ++i) pairs[i] = circular_core_pair(path, nodes[i]);
+
+    auto clearance = [&](double km) -> double {
+        double lon, lat;
+        if (!offset_geodetic_point_km(
+                center, km * normal_east, km * normal_north, &lon, &lat)) return NAN;
+        const Vector3 normal = spherical_to_cartesian(lon * rad, lat * rad, 1.0);
+        const Vector3 point = vector3_scale(geodetic_to_ecef_m(lon * rad, lat * rad, 0.0), 1.0 / 1000.0);
+        auto score_pair = [&](const CoreEarthFixedPair& pair) -> double {
+            const Vector3 moon = vector3_subtract(pair.moon, point);
+            const Vector3 sun = vector3_subtract(pair.sun, point);
+            const double md = vector3_norm(moon), sd = vector3_norm(sun);
+            const double radius = std::asin(path.moon_radius_km / md) - std::asin(695700.0 / sd);
+            const double separation = std::atan2(
+                vector3_norm(vector3_cross(moon, sun)), vector3_dot(moon, sun));
+            const double core = (radius - separation) * (radius + separation);
+            return std::min(core, 0.001 * vector3_dot(sun, normal) / sd);
+        };
+        std::array<double, 18> values{};
+        double best = -INFINITY;
+        for (size_t i = 0; i < nodes.size(); ++i) {
+            values[i] = score_pair(pairs[i]);
+            best = std::max(best, values[i]);
+        }
+        for (size_t i = 1; i + 1 < nodes.size(); ++i) {
+            if (values[i] >= values[i - 1] && values[i] >= values[i + 1]) {
+                best = std::max(best, maximize_core_clearance(
+                    [&](double t) { return score_pair(circular_core_pair(path, t)); },
+                    nodes[i - 1], nodes[i + 1]));
+            }
+        }
+        return best;
+    };
+    const double center_value = clearance(0.0);
+    if (!(center_value > 0.0)) return NAN;
+    double width = 0.0;
+    const double max_km = TAIYIN_WGS84_A_KM * TAIYIN_PI / 2.0;
+    for (double sign : {-1.0, 1.0}) {
+        double lo = 0.0, fl = center_value, hi = TAIYIN_WGS84_A_KM * 0.001;
+        double fh = clearance(sign * hi);
+        while (fh > 0.0 && hi < max_km) {
+            lo = hi; fl = fh; hi = std::min(max_km, 2.0 * hi);
+            fh = clearance(sign * hi);
+        }
+        if (!(fh <= 0.0)) return NAN;
+        int side = 0;
+        for (int i = 0; i < 45 && hi - lo > TAIYIN_WGS84_A_KM * 1.0e-7; ++i) {
+            double mid = (lo * fh - hi * fl) / (fh - fl);
+            if (!(mid > lo && mid < hi) || i % 8 == 7) mid = (lo + hi) / 2.0;
+            const double f = clearance(sign * mid);
+            if (f > 0.0) {
+                lo = mid; fl = f;
+                if (side == 1) fh *= 0.5;
+                side = 1;
+            } else if (f < 0.0) {
+                hi = mid; fh = f;
+                if (side == -1) fl *= 0.5;
+                side = -1;
+            } else if (f == 0.0) {
+                lo = hi = mid;
+                break;
+            } else {
+                return NAN;
+            }
+        }
+        width += (lo + hi) / 2.0;
+    }
+    return width;
+}
+
 static Status compute_solar_eclipse_route_row_tt_impl(
     const NativeCalcContext* context,
     SplitJulianDate jd_tt,
@@ -1853,10 +2051,18 @@ static Status compute_solar_eclipse_route_row_tt_impl(
         context, jd_tt, flags, e, -x_velocity_per_day, y_velocity_per_day,
         true, true, nullptr, out, diagnostic);
     if (st != TAIYIN_STATUS_OK || !refine_closed_path_width
-        || !std::isfinite(out->center_line.latitude_deg)
-        || !(out->sun_altitude_deg < 12.0)) {
+        || !std::isfinite(out->center_line.latitude_deg)) {
         return st;
     }
+    if ((flags & TAIYIN_ECLIPSE_LUNAR_LIMB_CORRECTION) == 0u) {
+        CircularCorePath path{};
+        st = build_circular_core_path(context, jd_tt, flags, &path, diagnostic);
+        if (st != TAIYIN_STATUS_OK) return st;
+        const double width = circular_core_path_width_km(path, *out);
+        if (std::isfinite(width)) out->path_width_km = width;
+        return TAIYIN_STATUS_OK;
+    }
+    if (!(out->sun_altitude_deg < 12.0) && std::isfinite(out->path_width_km)) return st;
 
     const double track_step_days = 10.0 / 86400.0;
     SolarEclipsePathPoint before_center;
@@ -2208,6 +2414,25 @@ static Status apply_batch_core_polygon_widths(
         } else {
             const SplitJulianDate near_jd_tt =
                 group_rows[group_count / 2].jd_tt;
+            if ((flags & TAIYIN_ECLIPSE_LUNAR_LIMB_CORRECTION) == 0u) {
+                const SolarEclipseRouteRow* const center_row = std::find_if(
+                    group_rows, group_rows + group_count, [](const SolarEclipseRouteRow& row) {
+                        return std::isfinite(row.center_line.latitude_deg);
+                    });
+                if (center_row != group_rows + group_count) {
+                    CircularCorePath path{};
+                    const Status status = build_circular_core_path(
+                        context, center_row->jd_tt, flags, &path, diagnostic);
+                    if (status != TAIYIN_STATUS_OK) return status;
+                    for (size_t i = 0; i < group_count; ++i) {
+                        if (!std::isfinite(group_rows[i].center_line.latitude_deg)) continue;
+                        const double width = circular_core_path_width_km(path, group_rows[i]);
+                        if (std::isfinite(width)) group_rows[i].path_width_km = width;
+                    }
+                }
+                group_begin = group_end;
+                continue;
+            }
             std::vector<SolarEclipseRouteProductPoint> polygon;
             const Status status = build_core_route_polygon_tt(
                 context, near_jd_tt, flags, 256, &polygon, diagnostic);
@@ -2790,7 +3015,8 @@ double route_curve_point_distance_squared(
 Status append_core_horizon_curve_tt(
     const NativeCalcContext* context,
     const SolarBesselianPolynomial& polynomial,
-    SplitJulianDate contact_jd_tt,
+    SplitJulianDate first_contact_jd_tt,
+    SplitJulianDate last_contact_jd_tt,
     uint32_t curve_kind,
     size_t route_sample_count,
     const SolarEclipseRouteCurvePoint& desired_start,
@@ -2798,12 +3024,16 @@ Status append_core_horizon_curve_tt(
     std::vector<SolarEclipseRouteCurvePoint>* out_points,
     EphemerisEvalDiagnostic* diagnostic
 ) noexcept {
-    if (!context || !out_points || !split_julian_date_is_finite(contact_jd_tt)
+    if (!context || !out_points || !split_julian_date_is_finite(first_contact_jd_tt)
+        || !split_julian_date_is_finite(last_contact_jd_tt)
+        || last_contact_jd_tt < first_contact_jd_tt
         || !valid_solar_route_sample_count(route_sample_count)) {
         return TAIYIN_ERROR_INVALID_ARGUMENT;
     }
     const double probe_step_days = 0.04;
-    const double t_hours = (contact_jd_tt - polynomial.t0_jd_tt) * 24.0;
+    const SplitJulianDate midpoint_jd_tt = first_contact_jd_tt
+        + 0.5 * (last_contact_jd_tt - first_contact_jd_tt);
+    const double t_hours = (midpoint_jd_tt - polynomial.t0_jd_tt) * 24.0;
     SolarBesselianElements elements;
     SolarBesselianElements before;
     SolarBesselianElements after;
@@ -2825,8 +3055,8 @@ Status append_core_horizon_curve_tt(
         10.0 / 1440.0,
         std::min(60.0 / 1440.0, 4.0 * core_radius / speed_per_day));
     const double coarse_step_days = 2.0 / 86400.0;
-    const SplitJulianDate start_jd_tt = contact_jd_tt - half_span_days;
-    const SplitJulianDate end_jd_tt = contact_jd_tt + half_span_days;
+    const SplitJulianDate start_jd_tt = first_contact_jd_tt - half_span_days;
+    const SplitJulianDate end_jd_tt = last_contact_jd_tt + half_span_days;
 
     auto sample_horizon = [&](
         SplitJulianDate sample_jd_tt,
@@ -3094,6 +3324,25 @@ Status append_core_horizon_caps_tt(
         || !valid_solar_route_sample_count(route_sample_count)) {
         return TAIYIN_ERROR_INVALID_ARGUMENT;
     }
+    // Near the polar edge the complete opposite shadow limit can miss
+    // the visible ellipsoid. The remaining limit is closed by one
+    // continuous horizon curve, not two disjoint end caps.
+    if (buckets->core_north.size() >= 2 && buckets->core_south.empty()) {
+        return append_core_horizon_curve_tt(
+            context, polynomial, buckets->core_north.front().jd_tt,
+            buckets->core_north.back().jd_tt,
+            TAIYIN_SOLAR_ROUTE_CURVE_CORE_END_HORIZON,
+            route_sample_count, buckets->core_north.back(),
+            buckets->core_north.front(), &buckets->core_end_horizon, diagnostic);
+    }
+    if (buckets->core_south.size() >= 2 && buckets->core_north.empty()) {
+        return append_core_horizon_curve_tt(
+            context, polynomial, buckets->core_south.front().jd_tt,
+            buckets->core_south.back().jd_tt,
+            TAIYIN_SOLAR_ROUTE_CURVE_CORE_BEGIN_HORIZON,
+            route_sample_count, buckets->core_south.front(),
+            buckets->core_south.back(), &buckets->core_begin_horizon, diagnostic);
+    }
     if (buckets->core_north.size() < 2 || buckets->core_south.size() < 2) {
         return TAIYIN_STATUS_OK;
     }
@@ -3101,6 +3350,7 @@ Status append_core_horizon_caps_tt(
     Status status = append_core_horizon_curve_tt(
         context,
         polynomial,
+        core_begin_jd_tt,
         core_begin_jd_tt,
         TAIYIN_SOLAR_ROUTE_CURVE_CORE_BEGIN_HORIZON,
         route_sample_count,
@@ -3112,6 +3362,7 @@ Status append_core_horizon_caps_tt(
     return append_core_horizon_curve_tt(
         context,
         polynomial,
+        core_end_jd_tt,
         core_end_jd_tt,
         TAIYIN_SOLAR_ROUTE_CURVE_CORE_END_HORIZON,
         route_sample_count,
@@ -3241,7 +3492,8 @@ Status append_solar_eclipse_route_curve_span_tt(
     SplitJulianDate core_contact_start_jd_tt,
     SplitJulianDate core_contact_end_jd_tt,
     RouteCurveBuckets* buckets,
-    EphemerisEvalDiagnostic* diagnostic
+    EphemerisEvalDiagnostic* diagnostic,
+    bool close_core_horizon = true
 ) noexcept {
     if (!context || !buckets || !split_julian_date_is_finite(start_jd_tt) || !split_julian_date_is_finite(end_jd_tt)
         || !(end_jd_tt > start_jd_tt)
@@ -3824,8 +4076,8 @@ Status append_solar_eclipse_route_curve_span_tt(
             &buckets->half_magnitude_sunset_b);
         if (st != TAIYIN_STATUS_OK) return st;
     }
-    if ((layer_mask & kRouteCurveLayerCore) != 0u
-        && !buckets->core_north.empty() && !buckets->core_south.empty()) {
+    if (close_core_horizon && (layer_mask & kRouteCurveLayerCore) != 0u
+        && (!buckets->core_north.empty() || !buckets->core_south.empty())) {
         st = append_core_horizon_caps_tt(
             context,
             polynomial,
@@ -3837,6 +4089,64 @@ Status append_solar_eclipse_route_curve_span_tt(
         if (st != TAIYIN_STATUS_OK) return st;
     }
     return TAIYIN_STATUS_OK;
+}
+
+// When one of the two projected limits never reaches Earth during the
+// central-axis interval, the other can remain on Earth well beyond that
+// interval. Bracket its actual visible core-cone contacts; a fixed number
+// of padding steps around C1/C4 would leave open ends in these paths.
+static Status complete_core_route_tt(
+    const NativeCalcContext* context,
+    const SolarBesselianPolynomial& polynomial,
+    SplitJulianDate partial_begin, SplitJulianDate partial_end,
+    SplitJulianDate central_begin, SplitJulianDate central_end,
+    uint64_t flags, size_t route_sample_count,
+    RouteCurveBuckets* buckets, EphemerisEvalDiagnostic* diagnostic) noexcept {
+    if (buckets->core_north.empty() == buckets->core_south.empty()) {
+        return append_core_horizon_caps_tt(context, polynomial, central_begin, central_end,
+            route_sample_count, buckets, diagnostic);
+    }
+    const double ratio = TAIYIN_WGS84_B_KM / TAIYIN_WGS84_A_KM;
+    auto discriminant = [&](SplitJulianDate time) -> double {
+        SolarBesselianElements e{};
+        if (evaluate_solar_besselian_polynomial(
+                &polynomial, (time - polynomial.t0_jd_tt) * 24.0, &e) != TAIYIN_STATUS_OK) return NAN;
+        SolarConeEarthTangency tangent;
+        if (!maximize_solar_circular_cone_earth_discriminant(
+                -e.x, e.y, e.zeta, route_moon_radius_ratio(*context), e.l2,
+                TAIYIN_PI / 2.0 + e.d_deg * TAIYIN_PI / 180.0, ratio, &tangent)
+            || !tangent.valid) return NAN;
+        return tangent.normalized_discriminant;
+    };
+    auto contact = [&](SplitJulianDate outside, SplitJulianDate inside,
+                       SplitJulianDate* out) -> Status {
+        const double outer = discriminant(outside), inner = discriminant(inside);
+        if (!std::isfinite(outer) || !std::isfinite(inner)
+            || outer > 0.0 || inner < 0.0) return TAIYIN_EPHEMERIS_ERROR_EVAL_FAILED;
+        for (int i = 0; i < 40; ++i) {
+            const SplitJulianDate mid = outside + (inside - outside) / 2.0;
+            const double value = discriminant(mid);
+            if (!std::isfinite(value)) return TAIYIN_EPHEMERIS_ERROR_EVAL_FAILED;
+            if (value >= 0.0) inside = mid;
+            else outside = mid;
+        }
+        *out = inside;
+        return TAIYIN_STATUS_OK;
+    };
+    SplitJulianDate begin, end;
+    // Greatest eclipse lies inside the core-cone overlap even for a
+    // noncentral total/annular eclipse, where C1 and C4 do not exist.
+    Status st = contact(partial_begin, polynomial.t0_jd_tt, &begin);
+    if (st != TAIYIN_STATUS_OK) return st;
+    st = contact(partial_end, polynomial.t0_jd_tt, &end);
+    if (st != TAIYIN_STATUS_OK) return st;
+    buckets->core_north.clear();
+    buckets->core_south.clear();
+    buckets->core_begin_horizon.clear();
+    buckets->core_end_horizon.clear();
+    return append_solar_eclipse_route_curve_span_tt(
+        context, polynomial, begin, end, flags, kRouteCurveLayerCore,
+        route_sample_count, central_begin, central_end, buckets, diagnostic);
 }
 
 Status compute_solar_eclipse_route_product_curve_points_tt(
@@ -3923,7 +4233,11 @@ Status compute_solar_eclipse_route_product_curve_points_tt(
             core_start,
             core_end,
             &buckets,
-            diagnostic);
+            diagnostic, false);
+        if (st == TAIYIN_STATUS_OK) {
+            st = complete_core_route_tt(context, polynomial, start, end,
+                core_start, core_end, flags, route_sample_count, &buckets, diagnostic);
+        }
     }
     if (st != TAIYIN_STATUS_OK) {
         out_points->clear();
@@ -4029,7 +4343,11 @@ Status compute_solar_eclipse_route_map_curve_points_tt(
             core_start,
             core_end,
             &buckets,
-            diagnostic);
+            diagnostic, false);
+        if (st == TAIYIN_STATUS_OK) {
+            st = complete_core_route_tt(context, polynomial, wide_start, wide_end,
+                core_start, core_end, flags, route_sample_count, &buckets, diagnostic);
+        }
     }
     if (st != TAIYIN_STATUS_OK) {
         out_points->clear();
