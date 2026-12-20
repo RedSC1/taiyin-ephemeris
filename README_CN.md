@@ -106,7 +106,7 @@ Swiss Ephemeris 是成熟的占星计算参考库，有更丰富的内置占星�
 太阴星历是一套独立的计算引擎，API 设计有所不同，并不追求复现 Swiss 的每个天体编号、
 标志位或数值计算约定。
 
-| 功能 | Taiyin Ephemeris 1.4.0 | Swiss Ephemeris 2.x | Swiss Ephemeris 3.x |
+| 功能 | Taiyin Ephemeris 1.4.1 | Swiss Ephemeris 2.x | Swiss Ephemeris 3.x |
 | --- | --- | --- | --- |
 | 数值星历 | OPM2（DE441/DE442）、原始 JPL BSP/SPK | SE1（新版已更新至 DE441）、JPL 行星星历二进制文件 | SE3（DE441）、JPL 行星星历二进制文件 |
 | 无外部星历文件 | 内置半解析模型 | Moshier 半解析模型 | 内置 1200–2400 年 DE441 数据 |

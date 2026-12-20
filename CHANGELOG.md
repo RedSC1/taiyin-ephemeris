@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.4.1
+
+- Correct polar solar eclipse map boundaries and visible core widths,
+  including grazing and low-altitude events.
+- Use the Skyfield-based future ΔT prediction while preserving the existing
+  historical model and tidal-acceleration correction.
+- Distinguish UTC civil calendar days from UT1-based astronomical days,
+  including the first supported UTC epoch and date-boundary cases.
+- Keep C ABI 11 and the bundled ephemeris data unchanged.
+
 ## 1.4.0
 
 - [Earth orientation](docs/earth_orientation.md): align the standard sidereal

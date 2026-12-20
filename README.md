@@ -127,7 +127,7 @@ asteroid collection. Taiyin Ephemeris is an independent engine with a different 
 it does not aim to reproduce every Swiss body identifier, flag or numerical
 convention.
 
-| Capability | Taiyin Ephemeris 1.4.0 | Swiss Ephemeris 2.x | Swiss Ephemeris 3.x |
+| Capability | Taiyin Ephemeris 1.4.1 | Swiss Ephemeris 2.x | Swiss Ephemeris 3.x |
 | --- | --- | --- | --- |
 | Numerical data | OPM2 (DE441/DE442), raw JPL BSP/SPK | SE1 (updated to DE441), JPL planetary binaries | SE3 (DE441), JPL planetary binaries |
 | Without external ephemeris files | Built-in semi-analytical models | Moshier semi-analytical models | Built-in DE441 data, 1200–2400 |
