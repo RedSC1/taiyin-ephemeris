@@ -256,8 +256,10 @@ Status fromSolar(
     runtime::EphemerisEvalDiagnostic* diagnostic
 ) noexcept;
 
-// Convert one UTC/UT-like astronomical instant using the configured local
-// civil clock. China-standard modes preserve the reference calendar's date
+// Convert a model UT1 instant using the configured local civil clock.
+// Fixed offsets use nominal UTC reconstructed from the selected Delta-T
+// model and built-in leap history; mean-solar meridians use UT1 directly.
+// China-standard modes preserve the reference calendar's date
 // labels; local-astronomical mode rebuilds the calendar at the local boundary.
 Status fromInstant(
     const ChineseCalendarContext* context,

@@ -82,8 +82,14 @@ split-Julian UT value. These instants do not change with the civil-day policy.
 The configured fixed UTC offset describes the caller's local civil clock.
 Taiyin does not contain a time-zone database and does not infer daylight-saving
 or historical legal-time rules.
+For calendar day assignment, modeled UT1 is converted to TT with the selected
+Delta-T model and then to nominal UTC using the built-in leap-second table.
+Before the table starts in 1972, the existing UTC ≈ UT1 convention remains;
+after the last known leap second the last offset is retained, so future
+calendar dates close to midnight are estimates. This does not change the
+general astronomy UTC/EOP policy or the astronomical event's UT1 result.
 
-Mean-solar meridian mode is a separate opt-in policy. It derives the civil-day
+Mean-solar meridian mode is a separate opt-in policy. It uses UT1 directly and derives the civil-day
 offset from the selected reference meridian:
 
 ```text
@@ -115,7 +121,7 @@ structure there. The older `fixed_utc_offset_config()` and
 `fixed_meridian_config()` names remain compatibility aliases for these local
 astronomical modes.
 
-`fromInstant()` first maps the input instant to the configured local Gregorian
+`fromInstant()` first maps the input UT1 instant to the configured local Gregorian
 date. China-standard modes query that same date label in the reference table;
 local astronomical mode queries the locally rebuilt structure. It never
 converts local wall-clock fields to Beijing time before looking up a

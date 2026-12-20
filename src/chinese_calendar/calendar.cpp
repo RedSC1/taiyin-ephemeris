@@ -134,6 +134,134 @@ int64_t civil_day_number(
     return shifted.day_number;
 }
 
+bool local_mean_solar_boundary(const ChineseCalendarContext& context) noexcept {
+    return context.config.day_boundary_mode
+        == TAIYIN_CHINESE_CALENDAR_MEAN_SOLAR_MERIDIAN;
+}
+
+bool structure_mean_solar_boundary(const ChineseCalendarContext& context) noexcept {
+    return context.config.mode == TAIYIN_CHINESE_CALENDAR_LOCAL_ASTRONOMICAL
+        && local_mean_solar_boundary(context);
+}
+
+constexpr int64_t kInvalidCivilDay = std::numeric_limits<int64_t>::min();
+
+int32_t fixed_clock_offset_minutes(
+    const ChineseCalendarContext& context, bool structure
+) noexcept {
+    return structure && context.config.mode != TAIYIN_CHINESE_CALENDAR_LOCAL_ASTRONOMICAL
+        ? kModernChinaUtcOffsetMinutes : context.config.utc_offset_minutes;
+}
+
+SplitJulianDate fixed_utc_midnight(int64_t local_day, int32_t offset_minutes) noexcept {
+    if (local_day < std::numeric_limits<int64_t>::min() + 2) return invalid_split_jd();
+    int32_t minutes = -offset_minutes;
+    if (minutes < 0) {
+        --local_day;
+        minutes += 1440;
+    }
+    // Match julian_day_split's encoding of a whole UTC minute exactly.
+    const double fraction = (minutes / 60 + (minutes % 60) / 60.0) / 24.0;
+    return split_jd_from_parts(local_day - 1, fraction + 0.5);
+}
+
+int64_t fixed_utc_civil_day(SplitJulianDate utc, int32_t offset_minutes) noexcept {
+    // Offset addition can round an exact midnight to the previous day.
+    // Compare with the canonical nearest midnight rather than adding an
+    // epsilon (which would move real instants just before midnight).
+    const SplitJulianDate shifted = utc + offset_minutes / 1440.0 + 0.5;
+    if (!split_julian_date_is_finite(shifted)
+        || shifted.day_number < std::numeric_limits<int64_t>::min() + 3
+        || shifted.day_number > std::numeric_limits<int64_t>::max() - 2) {
+        return kInvalidCivilDay;
+    }
+    const int64_t boundary_day = shifted.day_number
+        + (shifted.day_fraction >= 0.5 ? 1 : 0);
+    return utc < fixed_utc_midnight(boundary_day, offset_minutes)
+        ? boundary_day - 1 : boundary_day;
+}
+
+// Calendar events use the context's model UT1 <-> TT. Convert those modeled
+// instants to the nominal UTC clock using the same TT and built-in leap
+// history, rather than applying a UTC offset to UT1. The pre-1972 convention
+// remains UTC ~= UT1; future leap seconds are not predicted. This is not a
+// new EOP/UTC conversion route for the general astronomy API.
+SplitJulianDate calendar_utc_from_ut1(
+    const ChineseCalendarContext& context, SplitJulianDate jd_ut
+) noexcept {
+    const LeapSecondTable* table = builtin_leap_second_table();
+    const LeapSecondEntry& first = table->entries[0];
+    SplitJulianDate first_utc;
+    if (!julian_day_split({first.year, first.month, first.day, 0, 0, 0.0},
+            &first_utc)) return invalid_split_jd();
+    if (jd_ut < first_utc - 1.0) return jd_ut;
+    const double delta_t = runtime::native_context_delta_t_seconds(
+        context.astronomy, jd_ut);
+    SplitJulianDate jd_tt;
+    if (!ut1_to_tt_split_jd(jd_ut, delta_t, &jd_tt)) {
+        return invalid_split_jd();
+    }
+    for (std::size_t i = table->count; i > 0; --i) {
+        const LeapSecondEntry& entry = table->entries[i - 1];
+        SplitJulianDate utc_start, tt_start;
+        if (!julian_day_split({entry.year, entry.month, entry.day, 0, 0, 0.0},
+                &utc_start)
+            || !utc_to_tt_split_jd(utc_start, entry.tai_minus_utc_seconds,
+                &tt_start)) return invalid_split_jd();
+        // A positive leap second belongs to the preceding civil minute.
+        // The nominal split JD cannot encode 23:59:60, so map it to the
+        // preceding second for day assignment rather than the next day.
+        const double leap = i > 1
+            ? entry.tai_minus_utc_seconds - table->entries[i - 2].tai_minus_utc_seconds
+            : 0.0;
+        SplitJulianDate start = tt_start;
+        if (leap > 0.0 && !add_seconds_to_split_jd(tt_start, -leap, &start)) {
+            return invalid_split_jd();
+        }
+        if (jd_tt >= start) {
+            SplitJulianDate utc;
+            return add_seconds_to_split_jd(jd_tt,
+                -(entry.tai_minus_utc_seconds + 32.184), &utc)
+                ? utc : invalid_split_jd();
+        }
+    }
+    return jd_ut;
+}
+
+SplitJulianDate boundary_time_to_ut1(
+    const ChineseCalendarContext& context, SplitJulianDate jd, bool mean_solar
+) noexcept {
+    if (mean_solar) return jd;
+    CalendarDateTime utc = {};
+    if (!reverse_julian_day_split(jd, &utc)) return invalid_split_jd();
+    double offset = 0.0;
+    if (!tai_minus_utc_seconds_from_utc(utc, &offset)) return jd;
+    SplitJulianDate jd_tt;
+    if (!utc_to_tt_split_jd(jd, offset, &jd_tt)) return invalid_split_jd();
+    SplitJulianDate ut = jd;
+    for (int i = 0; i < 3; ++i) {
+        const double delta_t = runtime::native_context_delta_t_seconds(
+            context.astronomy, ut);
+        if (!tt_to_ut1_split_jd(jd_tt, delta_t, &ut)) return invalid_split_jd();
+    }
+    return ut;
+}
+
+int64_t calendar_boundary_day(
+    const ChineseCalendarContext& context, SplitJulianDate jd_ut, bool structure
+) noexcept {
+    const bool mean_solar = structure ? structure_mean_solar_boundary(context)
+        : local_mean_solar_boundary(context);
+    const SplitJulianDate clock = mean_solar ? jd_ut
+        : calendar_utc_from_ut1(context, jd_ut);
+    if (!split_julian_date_is_finite(clock)) return kInvalidCivilDay;
+    if (!mean_solar) {
+        return fixed_utc_civil_day(clock, fixed_clock_offset_minutes(context, structure));
+    }
+    return civil_day_number(clock, structure ? structure_day_offset(context)
+        : local_day_offset(context));
+}
+
 SolarDate solar_date_from_day_number(int64_t day_number) noexcept {
     CalendarDateTime date = {};
     if (!reverse_julian_day_split(
@@ -340,14 +468,11 @@ int64_t assigned_event_day(
             runtime::set_operation_flag(
                 &context.astronomy,
                 kResultFlagHistoricalEventAssignmentApplied);
+            return historical_calendar_day(
+                kind, estimate, precise_jd_ut, structure_day_offset(context));
         }
-        return historical_calendar_day(
-            kind,
-            estimate,
-            precise_jd_ut,
-            structure_day_offset(context));
     }
-    return civil_day_number(precise_jd_ut, structure_day_offset(context));
+    return calendar_boundary_day(context, precise_jd_ut, true);
 }
 
 Status evaluate_solar_term(
@@ -377,7 +502,8 @@ Status evaluate_solar_term(
     out->jd_ut = event_jd_ut;
     out->civil_day_number = assigned_event_day(
         context, HistoricalSolarTerm, estimate_jd_ut, event_jd_ut);
-    return TAIYIN_STATUS_OK;
+    return out->civil_day_number == kInvalidCivilDay
+        ? TAIYIN_ERROR_UNSUPPORTED : TAIYIN_STATUS_OK;
 }
 
 enum SolarTermFilter {
@@ -443,7 +569,8 @@ Status evaluate_standalone_solar_term(
     out->jd_ut = event_jd_ut;
     out->civil_day_number = assigned_event_day(
         context, HistoricalSolarTerm, event_jd_ut, event_jd_ut);
-    return TAIYIN_STATUS_OK;
+    return out->civil_day_number == kInvalidCivilDay
+        ? TAIYIN_ERROR_UNSUPPORTED : TAIYIN_STATUS_OK;
 }
 
 Status find_winter_solstice(
@@ -571,15 +698,20 @@ Status find_winter_solstice(
     if (!out || !split_julian_date_is_finite(target_jd_ut)) {
         return TAIYIN_ERROR_INVALID_ARGUMENT;
     }
-    const int64_t target_day = civil_day_number(
-        target_jd_ut, structure_day_offset(context));
+    const int64_t target_day = calendar_boundary_day(context, target_jd_ut, true);
+    if (target_day == kInvalidCivilDay) return TAIYIN_ERROR_UNSUPPORTED;
 
     // Search a complete tropical year instead of accumulating a linear
     // solstice seed from J2000. The extra days cover civil-day assignment at
     // both ends of the interval.
     const double day_offset = structure_day_offset(context);
-    const SplitJulianDate end_jd_ut = split_jd_from_parts(
-        target_day, -day_offset + 0.5);
+    const bool mean_solar = structure_mean_solar_boundary(context);
+    const SplitJulianDate clock_end = mean_solar
+        ? split_jd_from_parts(target_day, -day_offset + 0.5)
+        : fixed_utc_midnight(target_day + 1, fixed_clock_offset_minutes(context, true));
+    const SplitJulianDate end_jd_ut = boundary_time_to_ut1(
+        context, clock_end, mean_solar);
+    if (!split_julian_date_is_finite(end_jd_ut)) return TAIYIN_ERROR_UNSUPPORTED;
     const SplitJulianDate start_jd_ut = end_jd_ut - 371.0;
     SplitJulianDate candidates[3] = {};
     std::size_t candidate_count = 0;
@@ -601,6 +733,7 @@ Status find_winter_solstice(
     for (std::size_t i = 0; i < candidate_count; ++i) {
         const int64_t assigned_day = assigned_event_day(
             context, HistoricalSolarTerm, candidates[i], candidates[i]);
+        if (assigned_day == kInvalidCivilDay) return TAIYIN_ERROR_UNSUPPORTED;
         if (assigned_day > target_day) break;
         out->index_from_winter_solstice = 0;
         out->target_longitude_rad = 270.0 * TAIYIN_DEG_TO_RAD;
@@ -660,6 +793,7 @@ Status fill_new_moons(
     for (std::size_t i = 0; i < candidate_count; ++i) {
         const int64_t day = assigned_event_day(
             context, HistoricalNewMoon, candidates[i], candidates[i]);
+        if (day == kInvalidCivilDay) return TAIYIN_ERROR_UNSUPPORTED;
         if (day <= out->solar_terms[0].civil_day_number) {
             first_index = i;
         } else {
@@ -679,6 +813,8 @@ Status fill_new_moons(
         out->new_moons[i].jd_ut = jd_ut;
         out->new_moons[i].civil_day_number = assigned_event_day(
             context, HistoricalNewMoon, jd_ut, jd_ut);
+        if (out->new_moons[i].civil_day_number == kInvalidCivilDay)
+            return TAIYIN_ERROR_UNSUPPORTED;
     }
     out->new_moon_count =
         static_cast<uint8_t>(TAIYIN_CHINESE_CALENDAR_NEW_MOON_COUNT);
@@ -1017,6 +1153,9 @@ Status calc_year_for_lunar_search(
         return TAIYIN_ERROR_INVALID_ARGUMENT;
     }
     jd_ut -= structure_day_offset(*context);
+    jd_ut = boundary_time_to_ut1(*context, jd_ut,
+        structure_mean_solar_boundary(*context));
+    if (!split_julian_date_is_finite(jd_ut)) return TAIYIN_ERROR_UNSUPPORTED;
     return calcY(context, jd_ut, out, diagnostic);
 }
 
@@ -1308,8 +1447,10 @@ Status fromSolar(
         return TAIYIN_ERROR_INVALID_ARGUMENT;
     }
     const int64_t target_day = solar_date_day_number(*solar);
-    const SplitJulianDate target_jd_ut = split_jd_from_parts(
-        target_day, -structure_day_offset(*context));
+    const SplitJulianDate target_jd_ut = boundary_time_to_ut1(*context,
+        split_jd_from_parts(target_day, -structure_day_offset(*context)),
+        structure_mean_solar_boundary(*context));
+    if (!split_julian_date_is_finite(target_jd_ut)) return TAIYIN_ERROR_UNSUPPORTED;
     ChineseCalendarYear year;
     Status status = calcY(context, target_jd_ut, &year, diagnostic);
     if (status != TAIYIN_STATUS_OK) return status;
@@ -1341,8 +1482,9 @@ Status fromInstant(
     if (!context || !out || !split_julian_date_is_finite(jd_ut)) {
         return TAIYIN_ERROR_INVALID_ARGUMENT;
     }
-    const SolarDate local_date = solar_date_from_day_number(
-        civil_day_number(jd_ut, local_day_offset(*context)));
+    const int64_t day = calendar_boundary_day(*context, jd_ut, false);
+    if (day == kInvalidCivilDay) return TAIYIN_ERROR_UNSUPPORTED;
+    const SolarDate local_date = solar_date_from_day_number(day);
     return fromSolar(context, &local_date, out, diagnostic);
 }
 

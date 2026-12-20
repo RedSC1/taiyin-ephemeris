@@ -258,6 +258,8 @@ taiyin_chinese_calendar_from_solar(
     taiyin_lunar_date* out,
     taiyin_ephemeris_diagnostic* diagnostic
 );
+// Input is model UT1. Fixed clock boundaries use nominal UTC derived from
+// the selected Delta-T model and the built-in leap history.
 TAIYIN_C_CHINESE_CALENDAR_API taiyin_call_result TAIYIN_C_CALL
 taiyin_chinese_calendar_from_instant_ut(
     const taiyin_chinese_calendar_context* context,

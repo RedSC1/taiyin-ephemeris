@@ -482,6 +482,105 @@ void test_calendar_modes_at_new_moon_boundary() {
         "local astronomical mode assigns the new moon to India's August 12");
 }
 
+void test_fixed_utc_and_mean_solar_midnight_scales() {
+    using namespace taiyin;
+    using namespace taiyin::chinese_calendar;
+    const ChineseCalendarContext fixed = make_context(
+        local_astronomical_utc_offset_config(480));
+    const ChineseCalendarContext meridian = make_context(
+        local_astronomical_meridian_config(120.0));
+    const auto model_ut = [](const ChineseCalendarContext& context,
+                             SplitJulianDate tt) {
+        SplitJulianDate ut = tt;
+        for (int i = 0; i < 3; ++i) {
+            ut = tt - runtime::native_context_delta_t_seconds(context.astronomy, ut)
+                / 86400.0;
+        }
+        return ut;
+    };
+    const SplitJulianDate utc = split_jd({2100, 1, 1, 16, 0, 0.0},
+        "2100 civil midnight probe");
+    const SplitJulianDate tt = utc + (37.0 + 32.184) / 86400.0;
+    const SplitJulianDate ut = model_ut(fixed, tt + 10.0 / 86400.0);
+    SolarDate today, yesterday;
+    today.year = yesterday.year = 2100;
+    today.month = yesterday.month = 1;
+    today.day = 2;
+    yesterday.day = 1;
+    auto same_date = [](const LunarDate& a, const LunarDate& b) {
+        return a.year == b.year && a.historical_year == b.historical_year
+            && a.month == b.month && a.day == b.day
+            && a.is_leap == b.is_leap && a.month_name == b.month_name;
+    };
+    runtime::EphemerisEvalDiagnostic diagnostic;
+    LunarDate fixed_instant, fixed_date, solar_instant, solar_date;
+    expect_status(fromInstant(&fixed, ut, &fixed_instant, &diagnostic),
+        "fixed offset instant at 2100 civil midnight");
+    expect_status(fromSolar(&fixed, &today, &fixed_date, &diagnostic),
+        "fixed offset 2100 January 2");
+    expect(same_date(fixed_instant, fixed_date), "fixed offset day is UTC+8");
+    expect_status(fromInstant(&meridian, ut, &solar_instant, &diagnostic),
+        "mean-solar instant at 2100 civil midnight");
+    expect_status(fromSolar(&meridian, &yesterday, &solar_date, &diagnostic),
+        "mean-solar 2100 January 1");
+    expect(same_date(solar_instant, solar_date), "mean solar day is UT1+8h");
+    LunarDate fixed_before;
+    expect_status(fromSolar(&fixed, &yesterday, &fixed_before, &diagnostic),
+        "fixed offset 2100 January 1");
+    for (double seconds : {-0.001, 0.0, 0.001}) {
+        const SplitJulianDate probe = model_ut(fixed, tt + seconds / 86400.0);
+        LunarDate result;
+        expect_status(fromInstant(&fixed, probe, &result, &diagnostic),
+            "fixed offset exact midnight bracket");
+        expect(same_date(result, seconds < 0.0 ? fixed_before : fixed_date),
+            "fixed offset keeps each side of the exact midnight distinct");
+    }
+
+    const auto greenwich = make_context(local_astronomical_utc_offset_config(0));
+    const SplitJulianDate first_tt = split_jd({1972, 1, 1, 0, 0, 0.0},
+        "first leap history UTC") + (10.0 + 32.184) / 86400.0;
+    SolarDate first_day;
+    first_day.year = 1972; first_day.month = 1; first_day.day = 1;
+    LunarDate first_expected, first_actual;
+    expect_status(fromSolar(&greenwich, &first_day, &first_expected, &diagnostic),
+        "first supported UTC civil day");
+    expect_status(fromInstant(&greenwich, model_ut(greenwich, first_tt),
+        &first_actual, &diagnostic), "first leap history instant");
+    expect(same_date(first_actual, first_expected),
+        "first leap history starts at the TT boundary");
+
+    const SplitJulianDate new_year_tt = split_jd({2017, 1, 1, 0, 0, 0.0},
+        "UTC leap midnight") + (37.0 + 32.184) / 86400.0;
+    SolarDate leap_date;
+    leap_date.year = 2016; leap_date.month = 12; leap_date.day = 31;
+    LunarDate leap_expected, leap_actual;
+    expect_status(fromSolar(&greenwich, &leap_date, &leap_expected, &diagnostic),
+        "UTC leap day");
+    expect_status(fromInstant(&greenwich, model_ut(greenwich, new_year_tt - 0.5 / 86400.0),
+        &leap_actual, &diagnostic), "UTC inserted leap second");
+    expect(same_date(leap_actual, leap_expected),
+        "positive leap second belongs to previous civil day");
+
+    const auto fixed_remote = make_context(local_astronomical_utc_offset_config(480),
+        runtime::TAIYIN_EPHEMERIS_ROUTE_SEMI_ANALYTIC);
+    const auto meridian_remote = make_context(local_astronomical_meridian_config(120.0),
+        runtime::TAIYIN_EPHEMERIS_ROUTE_SEMI_ANALYTIC);
+    SolarTermEvent fixed_term, solar_term;
+    expect_status(getSpecificJieQi(&fixed_remote, 2500, 22, &fixed_term, &diagnostic),
+        "2500 rain water in fixed UTC offset");
+    expect_status(getSpecificJieQi(&meridian_remote, 2500, 22, &solar_term, &diagnostic),
+        "2500 rain water in mean solar meridian");
+    expect_time_within_seconds(fixed_term.jd_ut, solar_term.jd_ut, 0.001,
+        "fixed offset and meridian retain the same astronomical crossing");
+    expect(fixed_term.civil_day_number == solar_term.civil_day_number + 1,
+        "2500 rain water takes different civil and mean solar dates");
+    expect(fixed_term.civil_day_number
+        == split_jd({2500, 2, 19, 12, 0, 0.0}, "2500 UTC civil date").day_number
+        && solar_term.civil_day_number
+        == split_jd({2500, 2, 18, 12, 0, 0.0}, "2500 mean solar date").day_number,
+        "2500 rain water absolute day matches Lite engines");
+}
+
 void test_single_solar_term_queries() {
     using namespace taiyin::chinese_calendar;
     const ChineseCalendarContext context =
@@ -1205,6 +1304,7 @@ int main() {
         test_day_boundary_changes_day_not_event();
         test_calendar_config_semantics();
         test_calendar_modes_at_new_moon_boundary();
+        test_fixed_utc_and_mean_solar_midnight_scales();
         test_single_solar_term_queries();
         test_pmo_2026_calendar_oracles(
             taiyin::runtime::TAIYIN_EPHEMERIS_ROUTE_OPM2);
