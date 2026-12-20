@@ -2418,7 +2418,8 @@ void test_lunar_occultation_where_swiss_oracles(int* failures) {
 
     // SwissEph exposes the best where() point above. The Taiyin-derived path,
     // limit, and polygon snapshots use barycentric light-time and aberration;
-    // strict tolerances and the independent oracle above remain unchanged.
+    // the UT1 snapshots use the updated 2026 forecast Delta-T. Strict tolerances
+    // and the independent oracle above remain unchanged.
     expect_true(
         taiyin::split_julian_date_is_finite(body_where.center_line_begin_jd_ut)
             && body_where.center_line_begin_jd_ut < body_where.jd_ut,
@@ -2426,7 +2427,7 @@ void test_lunar_occultation_where_swiss_oracles(int* failures) {
         failures);
     expect_near(
         body_where.center_line_begin_jd_ut,
-        2461090.3887154707,
+        2461090.388715391,
         1.0e-9,
         "Mercury where center-line begin fixture",
         failures);
@@ -2437,7 +2438,7 @@ void test_lunar_occultation_where_swiss_oracles(int* failures) {
         failures);
     expect_near(
         body_where.center_line_end_jd_ut,
-        2461090.5414903136,
+        2461090.5414902335,
         1.0e-9,
         "Mercury where center-line end fixture",
         failures);
@@ -3018,34 +3019,34 @@ void test_lunar_occultation_local_visibility_summary(int* failures) {
     // This is a local-circumstances fixture for Taiyin's structured summary.
     // The local search/contact times are separately compared with SwissEph in
     // the Swiss oracle tests above; interval arrays and phenomena are Taiyin-only
-    // summary products.
+    // summary products. The UT1 snapshots include the updated 2026 ΔT.
     expect_near(
         body_occultation.jd_ut,
-        2461090.4651050493,
+        2461090.4651049403,
         1.0e-7,
         "Mercury local search maximum fixture",
         failures);
     expect_near(
         body_occultation.begin_jd_ut,
-        2461090.4309334089,
+        2461090.4309332883,
         1.0e-7,
         "Mercury local search begin fixture",
         failures);
     expect_near(
         body_occultation.end_jd_ut,
-        2461090.4987852974,
+        2461090.4987851796,
         1.0e-7,
         "Mercury local search end fixture",
         failures);
     expect_near(
         body_occultation.second_contact_jd_ut,
-        2461090.4311814765,
+        2461090.4311813554,
         1.0e-7,
         "Mercury local search C2 fixture",
         failures);
     expect_near(
         body_occultation.third_contact_jd_ut,
-        2461090.4985437552,
+        2461090.4985436369,
         1.0e-7,
         "Mercury local search C3 fixture",
         failures);
@@ -3082,13 +3083,13 @@ void test_lunar_occultation_local_visibility_summary(int* failures) {
         failures);
     expect_near(
         body_visibility.visible_begin_jd_ut,
-        2461090.4309334089,
+        2461090.4309332883,
         1.0e-7,
         "Mercury visible begin fixture",
         failures);
     expect_near(
         body_visibility.visible_end_jd_ut,
-        2461090.4987852974,
+        2461090.4987851796,
         1.0e-7,
         "Mercury visible end fixture",
         failures);
@@ -3153,7 +3154,7 @@ void test_lunar_occultation_local_visibility_summary(int* failures) {
         failures);
     expect_near(
         body_visibility.maximum.sun_altitude_rad,
-        1.2292709942637432,
+        1.2292716709859928,
         kDerivedAltitudeFixtureToleranceRad,
         "Mercury local maximum Sun altitude fixture",
         failures);

@@ -769,14 +769,16 @@ int main() {
             "corrected 2026 solar PMO P4")) {
         return 1;
     }
+    // The coupled UT1 fixture includes the updated 2026 forecast Delta-T;
+    // the independent PMO references and both tolerances remain unchanged.
     if (!contact_matches_oracle(
             corrected_global_solar_2026.contact_jd_ut[TAIYIN_SOLAR_ECLIPSE_CONTACT_P1],
-            2461265.148746889550,
+            2461265.1487452698,
             0.1,
             "coupled 2026 solar P1 fixture")
         || !contact_matches_oracle(
             corrected_global_solar_2026.contact_jd_ut[TAIYIN_SOLAR_ECLIPSE_CONTACT_P4],
-            2461265.331927465741,
+            2461265.331926146968,
             0.1,
             "coupled 2026 solar P4 fixture")) {
         return 1;
