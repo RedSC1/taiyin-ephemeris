@@ -53,6 +53,13 @@ struct LeapSecondTable {
     size_t count;
 };
 
+// Gregorian UTC label. Unlike a nominal UTC JD, this retains 23:59:60.
+// A positive leap second starts at nanos_of_day == 86400000000000.
+struct UtcDateTime {
+    int64_t mjd;
+    uint64_t nanos_of_day;
+};
+
 enum TdbModel {
     FastPeriodic,
     SofaFull,
@@ -222,6 +229,22 @@ double estimated_delta_t_seconds_from_tt_jd(
 ) noexcept;
 
 const LeapSecondTable* builtin_leap_second_table() noexcept;
+// Label conversion checks civil syntax (years 1..9999), not leap history.
+// Fractional seconds round to nanoseconds without carrying into a new second.
+bool make_utc_datetime(const CalendarDateTime& date, UtcDateTime* out) noexcept;
+bool utc_calendar_parts(const UtcDateTime& utc, CalendarDateTime* out) noexcept;
+
+// Physical conversions validate the label against an integral leap table.
+// The built-in table begins in 1972. LeapSecondTable has no expiry field:
+// its last offset remains in effect until a newer table is supplied.
+bool utc_to_tai(const UtcDateTime& utc, SplitJulianDate* out,
+    const LeapSecondTable* table = builtin_leap_second_table()) noexcept;
+bool utc_to_tt(const UtcDateTime& utc, SplitJulianDate* out,
+    const LeapSecondTable* table = builtin_leap_second_table()) noexcept;
+bool tai_to_utc(const SplitJulianDate& tai, UtcDateTime* out,
+    const LeapSecondTable* table = builtin_leap_second_table()) noexcept;
+bool tt_to_utc(const SplitJulianDate& tt, UtcDateTime* out,
+    const LeapSecondTable* table = builtin_leap_second_table()) noexcept;
 bool tai_minus_utc_seconds_from_table(
     const LeapSecondTable* table,
     const CalendarDateTime& datetime_utc,

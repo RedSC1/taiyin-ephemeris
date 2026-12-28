@@ -165,86 +165,52 @@ SplitJulianDate fixed_utc_midnight(int64_t local_day, int32_t offset_minutes) no
     return split_jd_from_parts(local_day - 1, fraction + 0.5);
 }
 
-int64_t fixed_utc_civil_day(SplitJulianDate utc, int32_t offset_minutes) noexcept {
-    // Offset addition can round an exact midnight to the previous day.
-    // Compare with the canonical nearest midnight rather than adding an
-    // epsilon (which would move real instants just before midnight).
-    const SplitJulianDate shifted = utc + offset_minutes / 1440.0 + 0.5;
-    if (!split_julian_date_is_finite(shifted)
-        || shifted.day_number < std::numeric_limits<int64_t>::min() + 3
-        || shifted.day_number > std::numeric_limits<int64_t>::max() - 2) {
-        return kInvalidCivilDay;
-    }
-    const int64_t boundary_day = shifted.day_number
-        + (shifted.day_fraction >= 0.5 ? 1 : 0);
-    return utc < fixed_utc_midnight(boundary_day, offset_minutes)
-        ? boundary_day - 1 : boundary_day;
-}
+// Resolve the calendar clock at the boundary, not at the event. Choosing
+// once per midnight prevents a date reversal when the one-hour threshold
+// falls between the UTC and UT1 interpretations of that midnight.
+struct CalendarBoundary {
+    SplitJulianDate ut1;
+    SplitJulianDate tt;
+};
 
-// Calendar events use the context's model UT1 <-> TT. Convert those modeled
-// instants to the nominal UTC clock using the same TT and built-in leap
-// history, rather than applying a UTC offset to UT1. The pre-1972 convention
-// remains UTC ~= UT1; future leap seconds are not predicted. This is not a
-// new EOP/UTC conversion route for the general astronomy API.
-SplitJulianDate calendar_utc_from_ut1(
-    const ChineseCalendarContext& context, SplitJulianDate jd_ut
+bool fixed_clock_boundary(
+    const ChineseCalendarContext& context, SplitJulianDate clock,
+    CalendarBoundary* out
 ) noexcept {
-    const LeapSecondTable* table = builtin_leap_second_table();
-    const LeapSecondEntry& first = table->entries[0];
-    SplitJulianDate first_utc;
-    if (!julian_day_split({first.year, first.month, first.day, 0, 0, 0.0},
-            &first_utc)) return invalid_split_jd();
-    if (jd_ut < first_utc - 1.0) return jd_ut;
-    const double delta_t = runtime::native_context_delta_t_seconds(
-        context.astronomy, jd_ut);
-    SplitJulianDate jd_tt;
-    if (!ut1_to_tt_split_jd(jd_ut, delta_t, &jd_tt)) {
-        return invalid_split_jd();
-    }
-    for (std::size_t i = table->count; i > 0; --i) {
-        const LeapSecondEntry& entry = table->entries[i - 1];
-        SplitJulianDate utc_start, tt_start;
-        if (!julian_day_split({entry.year, entry.month, entry.day, 0, 0, 0.0},
-                &utc_start)
-            || !utc_to_tt_split_jd(utc_start, entry.tai_minus_utc_seconds,
-                &tt_start)) return invalid_split_jd();
-        // A positive leap second belongs to the preceding civil minute.
-        // The nominal split JD cannot encode 23:59:60, so map it to the
-        // preceding second for day assignment rather than the next day.
-        const double leap = i > 1
-            ? entry.tai_minus_utc_seconds - table->entries[i - 2].tai_minus_utc_seconds
-            : 0.0;
-        SplitJulianDate start = tt_start;
-        if (leap > 0.0 && !add_seconds_to_split_jd(tt_start, -leap, &start)) {
-            return invalid_split_jd();
+    CalendarDateTime utc = {};
+    if (!reverse_julian_day_split(clock, &utc)) return false;
+    double offset = 0.0;
+    if (tai_minus_utc_seconds_from_utc(utc, &offset)) {
+        // Match UtcDateTime's UTC -> TAI -> TT rounding at exact midnight.
+        // Adding the combined offset can put 1972-07-01 one ULP too late.
+        SplitJulianDate tai;
+        if (!utc_to_tai_split_jd(clock, offset, &tai)
+            || !tai_to_tt_split_jd(tai, &out->tt)) return false;
+        out->ut1 = clock;
+        for (int i = 0; i < 3; ++i) {
+            const double dt = runtime::native_context_delta_t_seconds(
+                context.astronomy, out->ut1);
+            if (!tt_to_ut1_split_jd(out->tt, dt, &out->ut1)) return false;
         }
-        if (jd_tt >= start) {
-            SplitJulianDate utc;
-            return add_seconds_to_split_jd(jd_tt,
-                -(entry.tai_minus_utc_seconds + 32.184), &utc)
-                ? utc : invalid_split_jd();
-        }
+        const double dt = runtime::native_context_delta_t_seconds(
+            context.astronomy, out->ut1);
+        if (!std::isfinite(dt)) return false;
+        if (std::fabs(dt - (offset + 32.184)) <= 3600.0) return true;
     }
-    return jd_ut;
+
+    // Pre-1972 convention, or a nominal UTC clock too far from rotation.
+    out->ut1 = clock;
+    return ut1_to_tt_split_jd(clock,
+        runtime::native_context_delta_t_seconds(context.astronomy, clock), &out->tt);
 }
 
 SplitJulianDate boundary_time_to_ut1(
     const ChineseCalendarContext& context, SplitJulianDate jd, bool mean_solar
 ) noexcept {
     if (mean_solar) return jd;
-    CalendarDateTime utc = {};
-    if (!reverse_julian_day_split(jd, &utc)) return invalid_split_jd();
-    double offset = 0.0;
-    if (!tai_minus_utc_seconds_from_utc(utc, &offset)) return jd;
-    SplitJulianDate jd_tt;
-    if (!utc_to_tt_split_jd(jd, offset, &jd_tt)) return invalid_split_jd();
-    SplitJulianDate ut = jd;
-    for (int i = 0; i < 3; ++i) {
-        const double delta_t = runtime::native_context_delta_t_seconds(
-            context.astronomy, ut);
-        if (!tt_to_ut1_split_jd(jd_tt, delta_t, &ut)) return invalid_split_jd();
-    }
-    return ut;
+    CalendarBoundary boundary;
+    return fixed_clock_boundary(context, jd, &boundary)
+        ? boundary.ut1 : invalid_split_jd();
 }
 
 int64_t calendar_boundary_day(
@@ -252,14 +218,29 @@ int64_t calendar_boundary_day(
 ) noexcept {
     const bool mean_solar = structure ? structure_mean_solar_boundary(context)
         : local_mean_solar_boundary(context);
-    const SplitJulianDate clock = mean_solar ? jd_ut
-        : calendar_utc_from_ut1(context, jd_ut);
-    if (!split_julian_date_is_finite(clock)) return kInvalidCivilDay;
-    if (!mean_solar) {
-        return fixed_utc_civil_day(clock, fixed_clock_offset_minutes(context, structure));
+    if (mean_solar) {
+        return civil_day_number(jd_ut, structure ? structure_day_offset(context)
+            : local_day_offset(context));
     }
-    return civil_day_number(clock, structure ? structure_day_offset(context)
-        : local_day_offset(context));
+
+    // Only the nearest local UT1 midnight can move by up to an hour.
+    // Compare in TT so 23:59:60 cannot alias the following UTC midnight.
+    const int32_t minutes = fixed_clock_offset_minutes(context, structure);
+    const SplitJulianDate shifted = jd_ut + minutes / 1440.0;
+    if (!split_julian_date_is_finite(shifted)
+        || shifted.day_number < std::numeric_limits<int64_t>::min() + 3
+        || shifted.day_number > std::numeric_limits<int64_t>::max() - 2) {
+        return kInvalidCivilDay;
+    }
+    const int64_t day = shifted.day_number + 1;
+    CalendarBoundary boundary;
+    SplitJulianDate event_tt;
+    if (!fixed_clock_boundary(context, fixed_utc_midnight(day, minutes), &boundary)
+        || !ut1_to_tt_split_jd(jd_ut,
+            runtime::native_context_delta_t_seconds(context.astronomy, jd_ut), &event_tt)) {
+        return kInvalidCivilDay;
+    }
+    return event_tt < boundary.tt ? day - 1 : day;
 }
 
 SolarDate solar_date_from_day_number(int64_t day_number) noexcept {

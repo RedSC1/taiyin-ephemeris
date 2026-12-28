@@ -549,6 +549,21 @@ void test_fixed_utc_and_mean_solar_midnight_scales() {
     expect(same_date(first_actual, first_expected),
         "first leap history starts at the TT boundary");
 
+    // The UTC label and the calendar boundary must agree without an epsilon.
+    for (int i = 0; i < 2; ++i) {
+        UtcDateTime label = {};
+        SplitJulianDate label_tt;
+        const CalendarDateTime date = i == 0
+            ? CalendarDateTime{1972, 6, 30, 23, 59, 60.999999999}
+            : CalendarDateTime{1972, 7, 1, 0, 0, 0.0};
+        expect(make_utc_datetime(date, &label) && utc_to_tt(label, &label_tt),
+            "first leap second UTC label");
+        LunarDate result;
+        expect_status(fromInstant(&greenwich, model_ut(greenwich, label_tt),
+            &result, &diagnostic), "first leap midnight");
+        expect(result.day == (i == 0 ? 20 : 21), "1972 leap midnight is inclusive");
+    }
+
     const SplitJulianDate new_year_tt = split_jd({2017, 1, 1, 0, 0, 0.0},
         "UTC leap midnight") + (37.0 + 32.184) / 86400.0;
     SolarDate leap_date;
@@ -560,6 +575,18 @@ void test_fixed_utc_and_mean_solar_midnight_scales() {
         &leap_actual, &diagnostic), "UTC inserted leap second");
     expect(same_date(leap_actual, leap_expected),
         "positive leap second belongs to previous civil day");
+    // Same UTC+0 and Beijing probes as JS and Dart Lite, including 23:59:60.999.
+    for (double seconds : {-1.5, -1.0, -0.5, -0.001, 0.0, 0.5}) {
+        const SplitJulianDate probe_tt = new_year_tt + seconds / 86400.0;
+        for (const auto* ctx : {&greenwich, &fixed}) {
+            LunarDate result;
+            expect_status(fromInstant(ctx, model_ut(*ctx, probe_tt), &result, &diagnostic),
+                "2016 leap midnight in TT");
+            const int expected = ctx == &greenwich && seconds < 0.0 ? 3 : 4;
+            expect(result.year == 2016 && result.month == 12 && result.day == expected,
+                "2016 leap label matches Lite");
+        }
+    }
 
     const auto fixed_remote = make_context(local_astronomical_utc_offset_config(480),
         runtime::TAIYIN_EPHEMERIS_ROUTE_SEMI_ANALYTIC);
@@ -579,6 +606,42 @@ void test_fixed_utc_and_mean_solar_midnight_scales() {
         && solar_term.civil_day_number
         == split_jd({2500, 2, 18, 12, 0, 0.0}, "2500 mean solar date").day_number,
         "2500 rain water absolute day matches Lite engines");
+
+    // The current Delta-T model crosses one hour during 2932-11-25.
+    // At 15:30 UT1, UTC+8 has passed midnight, but UT1+8 has not.
+    for (int jd : {2792279, 2792280}) {
+        for (double hours : {2.5, 3.5, 4.5}) {
+            LunarDate result;
+            expect_status(fromInstant(&fixed_remote, {jd, hours / 24.0}, &result,
+                &diagnostic), "future UTC/UT1 boundary");
+            const int expected = jd == 2792279 ? (hours < 3 ? 6 : 7) : (hours < 4 ? 7 : 8);
+            expect(result.year == 2932 && result.month == 10 && result.day == expected,
+                "future fixed-offset dates match Lite");
+        }
+    }
+    const auto west = make_context(local_astronomical_utc_offset_config(-330),
+        runtime::TAIYIN_EPHEMERIS_ROUTE_SEMI_ANALYTIC);
+    for (double seconds : {-1.0, 1.0}) {
+        LunarDate result;
+        expect_status(fromInstant(&west, {2792279, 0.705217725 + seconds / 86400.0},
+            &result, &diagnostic), "threshold between two possible midnights");
+        expect(result.month == 10 && result.day == 7, "calendar date never rolls back");
+    }
+    const SplitJulianDate midnight = split_jd({2933, 5, 14, 16, 0, 0.0}, "UT1+8 midnight");
+    for (double seconds : {-1.0, 0.0, 1.0}) {
+        LunarDate result;
+        expect_status(fromInstant(&fixed_remote, midnight + seconds / 86400.0,
+            &result, &diagnostic), "future new moon midnight");
+        expect(result.year == 2933 && !result.is_leap
+            && result.month == (seconds < 0 ? 3 : 4)
+            && result.day == (seconds < 0 ? 29 : 1)
+            && result.month_days == (seconds < 0 ? 29 : 30), "future month length and start");
+        SolarDate solar;
+        expect_status(fromLunar(&fixed_remote, &result, &solar, &diagnostic),
+            "future reverse calendar conversion");
+        expect(solar.year == 2933 && solar.month == 5 && solar.day == (seconds < 0 ? 14 : 15),
+            "future reverse date matches Lite");
+    }
 }
 
 void test_single_solar_term_queries() {

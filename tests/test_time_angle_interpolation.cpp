@@ -104,10 +104,62 @@ void expect_calendar_near(
     expect_near(actual.second, expected.second, 1e-5, "calendar second", failures);
 }
 
+void check_utc_labels(int* failures) {
+    using namespace taiyin;
+    const CalendarDateTime cases[] = {
+        {1972, 1, 1, 0, 0, 0}, {2000, 2, 29, 12, 0, 0.123456789},
+        {2016, 12, 31, 23, 59, 59}, {2016, 12, 31, 23, 59, 59.999999999},
+        {2016, 12, 31, 23, 59, 60}, {2016, 12, 31, 23, 59, 60.375},
+        {2016, 12, 31, 23, 59, 60.999999999}, {2017, 1, 1, 0, 0, 0},
+        {2017, 1, 1, 0, 0, 1e-9}, {9999, 12, 31, 23, 59, 59.999999999}
+    };
+    for (const auto& date : cases) {
+        UtcDateTime u = {}, a = {}, b = {};
+        SplitJulianDate tai, tt;
+        CalendarDateTime parts = {};
+        expect_true(make_utc_datetime(date, &u) && utc_calendar_parts(u, &parts)
+            && parts.year == date.year && parts.month == date.month && parts.day == date.day
+            && parts.hour == date.hour && parts.minute == date.minute
+            && near(parts.second, date.second, 1e-12), "UTC calendar nanoseconds", failures);
+        expect_true(utc_to_tai(u, &tai) && tai_to_utc(tai, &a)
+            && utc_to_tt(u, &tt) && tt_to_utc(tt, &b)
+            && a.mjd == u.mjd && a.nanos_of_day == u.nanos_of_day
+            && b.mjd == u.mjd && b.nanos_of_day == u.nanos_of_day,
+            "UTC exact TAI/TT round trip", failures);
+        expect_near(seconds_between_split_jd(tai, tt), 32.184, 4e-11, "TT minus TAI", failures);
+    }
+    SplitJulianDate before, leap, after;
+    expect_true(utc_to_tai({57753, 86399000000000ULL}, &before)
+        && utc_to_tai({57753, 86400000000000ULL}, &leap)
+        && utc_to_tai({57754, 0}, &after), "2016 leap labels", failures);
+    expect_near(seconds_between_split_jd(before, leap), 1, 4e-11, "into leap", failures);
+    expect_near(seconds_between_split_jd(leap, after), 1, 4e-11, "out of leap", failures);
+    UtcDateTime label = {};
+    const SplitJulianDate just_before(after.day_number, std::nextafter(after.day_fraction, 0.0));
+    expect_true(tai_to_utc(just_before, &label) && label.mjd == 57753
+        && label.nanos_of_day == 86400999999999ULL, "rounding stays before midnight", failures);
+    expect_true(!make_utc_datetime({2017, 2, 29, 0, 0, 0}, &label)
+        && !make_utc_datetime({2016, 12, 31, 22, 59, 60}, &label)
+        && !make_utc_datetime({2016, 12, 31, 23, 59, NAN}, &label)
+        && !utc_to_tai({57752, 86400000000000ULL}, &after)
+        && !utc_to_tai({57753, 86401000000000ULL}, &after)
+        && !utc_to_tai({41316, 0}, &after), "invalid or uncovered UTC", failures);
+    const LeapSecondEntry entries[] = {{2016, 1, 1, 36}, {2017, 1, 1, 35}};
+    const LeapSecondTable negative = {entries, 2};
+    expect_true(!utc_to_tai({57753, 86399000000000ULL}, &after, &negative)
+        && utc_to_tt({57753, 86398999999999ULL}, &before, &negative)
+        && tt_to_utc(before, &label, &negative) && label.mjd == 57753
+        && label.nanos_of_day == 86398999999999ULL
+        && utc_to_tt({57754, 0}, &after, &negative)
+        && near(seconds_between_split_jd(before, after), 1e-9, 4e-11),
+        "negative leap skips last second", failures);
+}
+
 }  // namespace
 
 int main() {
     int failures = 0;
+    check_utc_labels(&failures);
 
     {
         expect_near(taiyin::deg_to_rad(180.0), taiyin::TAIYIN_PI, 0.0, "deg to rad", &failures);

@@ -82,12 +82,16 @@ split-Julian UT value. These instants do not change with the civil-day policy.
 The configured fixed UTC offset describes the caller's local civil clock.
 Taiyin does not contain a time-zone database and does not infer daylight-saving
 or historical legal-time rules.
-For calendar day assignment, modeled UT1 is converted to TT with the selected
-Delta-T model and then to nominal UTC using the built-in leap-second table.
-Before the table starts in 1972, the existing UTC ≈ UT1 convention remains;
-after the last known leap second the last offset is retained, so future
-calendar dates close to midnight are estimates. This does not change the
-general astronomy UTC/EOP policy or the astronomical event's UT1 result.
+For fixed-offset calendar dates, the event and the nearest local midnight
+are compared in TT. Thus 23:59:60 UTC still belongs to the preceding UTC
+date. The built-in leap table holds its last known TAI−UTC value into the
+future. If the selected Delta-T model predicts an absolute UT1−UTC difference
+**greater than 3,600 seconds** at that midnight, the boundary uses UT1 plus
+the same offset instead. Exactly one hour still uses UTC. The decision is
+made per midnight, not per event, so crossing the threshold cannot undo
+a day already in progress. Before the table starts in 1972, UTC ≈ UT1 as
+before. This does not change historical records, general UTC/EOP conversion
+or the astronomical event's UT1 result.
 
 Mean-solar meridian mode is a separate opt-in policy. It uses UT1 directly and derives the civil-day
 offset from the selected reference meridian:

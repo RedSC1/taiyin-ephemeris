@@ -1730,6 +1730,156 @@ const LeapSecondTable* builtin_leap_second_table() noexcept {
     return &table;
 }
 
+namespace {
+constexpr int64_t kNsPerSecond = 1000000000LL;
+constexpr int64_t kNsPerDay = 86400 * kNsPerSecond;
+
+// Proleptic Gregorian, independent of the historical Julian/Gregorian switch.
+int64_t utc_mjd(int year, int month, int day) noexcept {
+    const int a = (14 - month) / 12;
+    const int y = year + 4800 - a;
+    const int m = month + 12 * a - 3;
+    return day + (153 * m + 2) / 5 + 365 * y + y / 4 - y / 100 + y / 400 - 2432046;
+}
+
+bool valid_utc_date(int y, int m, int d) noexcept {
+    static const int lengths[] = {31,28,31,30,31,30,31,31,30,31,30,31};
+    if (y < 1 || y > 9999 || m < 1 || m > 12 || d < 1) return false;
+    const bool leap = y % 4 == 0 && (y % 100 != 0 || y % 400 == 0);
+    return d <= lengths[m - 1] + (m == 2 && leap);
+}
+
+bool civil_mjd(int64_t day) noexcept {
+    return day >= utc_mjd(1, 1, 1) && day <= utc_mjd(9999, 12, 31);
+}
+
+struct UtcDay {
+    int64_t offset_ns;
+    int64_t length_ns;
+};
+
+bool utc_day(const LeapSecondTable* table, int64_t day, UtcDay* out) noexcept {
+    if (!table || !table->entries || !table->count || !civil_mjd(day)) return false;
+    int64_t previous = 0;
+    double last = 0;
+    bool covered = false;
+    for (size_t i = 0; i < table->count; ++i) {
+        const LeapSecondEntry& e = table->entries[i];
+        const double offset = e.tai_minus_utc_seconds;
+        if (!valid_utc_date(e.year, e.month, e.day) || !std::isfinite(offset)
+            || std::fabs(offset) >= SECONDS_PER_DAY || offset != std::trunc(offset)) return false;
+        const int64_t start = utc_mjd(e.year, e.month, e.day);
+        if (i && (start <= previous || std::fabs(offset - last) > 1)) return false;
+        if (start <= day) {
+            covered = true;
+            out->offset_ns = static_cast<int64_t>(offset) * kNsPerSecond;
+            out->length_ns = kNsPerDay;
+        } else if (covered && start == day + 1) {
+            out->length_ns += static_cast<int64_t>(offset - last) * kNsPerSecond;
+        }
+        previous = start;
+        last = offset;
+    }
+    return covered;
+}
+}  // namespace
+
+bool make_utc_datetime(const CalendarDateTime& date, UtcDateTime* out) noexcept {
+    if (!out || !valid_utc_date(date.year, date.month, date.day)
+        || date.hour < 0 || date.hour >= 24 || date.minute < 0 || date.minute >= 60
+        || !std::isfinite(date.second) || date.second < 0
+        || date.second >= (date.hour == 23 && date.minute == 59 ? 61 : 60)) return false;
+    const int whole = static_cast<int>(date.second);
+    const int64_t ns = std::llround((date.second - whole) * kNsPerSecond);
+    out->mjd = utc_mjd(date.year, date.month, date.day);
+    out->nanos_of_day = (date.hour * 3600 + date.minute * 60 + whole) * kNsPerSecond
+        + (ns < kNsPerSecond ? ns : kNsPerSecond - 1);
+    return true;
+}
+
+bool utc_calendar_parts(const UtcDateTime& utc, CalendarDateTime* out) noexcept {
+    if (!out || !civil_mjd(utc.mjd) || utc.nanos_of_day >= kNsPerDay + kNsPerSecond)
+        return false;
+    const int a = static_cast<int>(utc.mjd) + 2432045;
+    const int b = (4 * a + 3) / 146097;
+    const int c = a - (146097 * b) / 4;
+    const int y = (4 * c + 3) / 1461;
+    const int e = c - (1461 * y) / 4;
+    const int m = (5 * e + 2) / 153;
+    out->year = 100 * b + y - 4800 + m / 10;
+    out->month = m + 3 - 12 * (m / 10);
+    out->day = e - (153 * m + 2) / 5 + 1;
+    const int seconds = static_cast<int>(utc.nanos_of_day / kNsPerSecond);
+    out->hour = seconds == 86400 ? 23 : seconds / 3600;
+    out->minute = seconds == 86400 ? 59 : seconds / 60 % 60;
+    out->second = (seconds == 86400 ? 60 : seconds % 60)
+        + static_cast<double>(utc.nanos_of_day % kNsPerSecond) / kNsPerSecond;
+    return true;
+}
+
+bool utc_to_tai(const UtcDateTime& utc, SplitJulianDate* out,
+                const LeapSecondTable* table) noexcept {
+    UtcDay day;
+    if (!out || !utc_day(table, utc.mjd, &day)
+        || utc.nanos_of_day >= static_cast<uint64_t>(day.length_ns)) return false;
+    const int64_t elapsed = day.offset_ns + static_cast<int64_t>(utc.nanos_of_day);
+    return add_seconds_to_split_jd({utc.mjd + 2400000, 0.5},
+        static_cast<double>(elapsed) / kNsPerSecond, out);
+}
+
+bool utc_to_tt(const UtcDateTime& utc, SplitJulianDate* out,
+               const LeapSecondTable* table) noexcept {
+    SplitJulianDate tai;
+    return utc_to_tai(utc, &tai, table) && tai_to_tt_split_jd(tai, out);
+}
+
+namespace {
+bool utc_boundary(int64_t mjd, int64_t offset_ns, bool tt, SplitJulianDate* out) noexcept {
+    SplitJulianDate tai;
+    if (!add_seconds_to_split_jd({mjd + 2400000, 0.5},
+            static_cast<double>(offset_ns) / kNsPerSecond, &tai)) return false;
+    if (tt) return tai_to_tt_split_jd(tai, out);
+    *out = tai;
+    return true;
+}
+
+bool utc_from_continuous(const SplitJulianDate& input, bool tt, UtcDateTime* out,
+                         const LeapSecondTable* table) noexcept {
+    SplitJulianDate t;
+    if (!out || !normalize_split_julian_date(input.day_number, input.day_fraction, &t)
+        || t.day_number < utc_mjd(1, 1, 1) + 2400000 - 1
+        || t.day_number > utc_mjd(9999, 12, 31) + 2400001 + 2) return false;
+    const int64_t nominal = t.day_number - 2400001 + (t.day_fraction >= 0.5);
+    // Select the day in the input scale before rounding to nanoseconds.
+    // Even a sub-ns instant before midnight belongs to the preceding day.
+    const int shifts[] = {0, -1, 1, -2};
+    for (int shift : shifts) {
+        const int64_t mjd = nominal + shift;
+        UtcDay day;
+        if (!utc_day(table, mjd, &day)) continue;
+        SplitJulianDate start, end;
+        const int64_t next_offset = day.offset_ns + day.length_ns - kNsPerDay;
+        if (!utc_boundary(mjd, day.offset_ns, tt, &start)
+            || !utc_boundary(mjd + 1, next_offset, tt, &end)) return false;
+        if (t < start || !(t < end)) continue;
+        const int64_t ns = std::llround(seconds_between_split_jd(start, t) * kNsPerSecond);
+        *out = {mjd, static_cast<uint64_t>(ns < day.length_ns ? ns : day.length_ns - 1)};
+        return true;
+    }
+    return false;
+}
+}  // namespace
+
+bool tai_to_utc(const SplitJulianDate& tai, UtcDateTime* out,
+                const LeapSecondTable* table) noexcept {
+    return utc_from_continuous(tai, false, out, table);
+}
+
+bool tt_to_utc(const SplitJulianDate& tt, UtcDateTime* out,
+               const LeapSecondTable* table) noexcept {
+    return utc_from_continuous(tt, true, out, table);
+}
+
 bool tai_minus_utc_seconds_from_table(
     const LeapSecondTable* table,
     const CalendarDateTime& datetime_utc,
