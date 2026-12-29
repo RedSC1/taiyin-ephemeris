@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.5.0
+
+- Add C++ `UtcDateTime` labels with nanosecond resolution, including
+  `23:59:60`. Convert to and from TAI and TT with the built-in or a
+  caller-supplied leap-second table. `SplitJulianDate` is unchanged.
+- Compare [Chinese calendar](docs/chinese_calendar.md) events and local
+  midnight in TT to keep leap seconds on the correct civil date.
+  When predicted |UT1 − UTC| exceeds one hour at midnight, fixed-offset
+  calendar dates use UT1 plus the same offset. This does not change
+  general time conversions or historical calendar records.
+- Keep C ABI 11 and bundled ephemeris data unchanged.
+
 ## 1.4.1
 
 - Correct polar solar eclipse map boundaries and visible core widths,
