@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.6.0
 
 - After the last forecast point in December 2027, ΔT now transitions over
   200 years to a quadratic trend with periodic terms. Future TT–UT1 conversions
@@ -9,6 +9,11 @@
   midnight on or after a fixed UTC cutoff. Set `utc_boundary_end_jd` to
   a UTC Julian date or positive infinity to keep UTC.
   Custom ΔT no longer determines the cutoff.
+- Preserve fractional-day precision in the semi-analytic Earth and Moon
+  longitudes so the March 9900 new moon converges at the original tolerance.
+- Handle exact local midnights and pre-1972 UT1 dates at clock transitions.
+  Validate lunar dates against the actual transition month length, including
+  shortened or extended months under custom ΔT.
 - C ABI 11 retains the original options layout and constructor. Use
   `taiyin_chinese_calendar_context_create_with_utc_boundary_end_jd` for an explicit
   cutoff. Rebuild native C++ callers using the extended calendar options.
