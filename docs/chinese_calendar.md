@@ -85,13 +85,41 @@ or historical legal-time rules.
 For fixed-offset calendar dates, the event and the nearest local midnight
 are compared in TT. Thus 23:59:60 UTC still belongs to the preceding UTC
 date. The built-in leap table holds its last known TAI−UTC value into the
-future. If the selected Delta-T model predicts an absolute UT1−UTC difference
-**greater than 3,600 seconds** at that midnight, the boundary uses UT1 plus
-the same offset instead. Exactly one hour still uses UTC. The decision is
-made per midnight, not per event, so crossing the threshold cannot undo
-a day already in progress. Before the table starts in 1972, UTC ≈ UT1 as
+future. Starting at the first local midnight whose nominal UTC JD is at
+least `ChineseCalendarConfig::utc_boundary_end_jd`, use UT1 plus the same
+offset. The default 2792177.992973713 is the built-in model's first future
+one-hour crossing, precomputed once (Beijing: 2932-08-16). A custom ΔT
+affects time conversion, not that date. Set the field before initialization;
+for example, `config.utc_boundary_end_jd = 2816787.5;` selects 3000-01-01
+00:00 UTC as the lower bound. Positive infinity keeps UTC indefinitely;
+NaN and negative infinity are invalid. Before the table starts in 1972, UTC ≈ UT1 as
 before. This does not change historical records, general UTC/EOP conversion
 or the astronomical event's UT1 result.
+A very late cutoff can extend the last UTC day across several UT1 days.
+The affected lunar month can have fewer than 29 civil dates. Conversely, if
+a custom ΔT puts UTC behind UT1, the transition month can have more than 30
+date labels. Use the returned month length for validation in either direction.
+
+In C, ABI 11 keeps the existing `taiyin_chinese_calendar_config` layout and
+`taiyin_chinese_calendar_context_create` continues to use the default cutoff.
+To override it for one context, pass a separate JD at creation time:
+
+```c
+taiyin_chinese_calendar_config cfg;
+taiyin_chinese_calendar_config_init_local_astronomical_utc_offset(&cfg, 480);
+taiyin_chinese_calendar_context *calendar = NULL;
+taiyin_call_result result = taiyin_chinese_calendar_context_create_with_utc_boundary_end_jd(
+    astronomy, &cfg, 2816787.5, &calendar);
+if (taiyin_call_result_status(result) == TAIYIN_STATUS_OK) {
+    /* Use calendar here. */
+    taiyin_chinese_calendar_context_destroy(calendar);
+}
+```
+
+Use `INFINITY` from `<math.h>` for no future cutoff. Invalid cutoff values
+return `TAIYIN_ERROR_INVALID_ARGUMENT` with a null output handle. Bindings
+supporting earlier ABI 11 libraries should check for the new symbol before
+requesting a custom cutoff; the ABI version alone cannot identify it.
 
 Mean-solar meridian mode is a separate opt-in policy. It uses UT1 directly and derives the civil-day
 offset from the selected reference meridian:

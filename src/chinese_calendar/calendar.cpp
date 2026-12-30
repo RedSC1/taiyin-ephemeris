@@ -87,7 +87,9 @@ bool valid_pillar_historical_mode(int32_t mode) noexcept {
 }
 
 bool valid_config(const ChineseCalendarConfig& config) noexcept {
-    if (!valid_calendar_mode(config.mode)
+    if (std::isnan(config.utc_boundary_end_jd)
+        || config.utc_boundary_end_jd == -std::numeric_limits<double>::infinity()
+        || !valid_calendar_mode(config.mode)
         || !valid_day_boundary_mode(config.day_boundary_mode)
         || !valid_pillar_historical_mode(config.pillar_historical_mode)) {
         return false;
@@ -165,17 +167,37 @@ SplitJulianDate fixed_utc_midnight(int64_t local_day, int32_t offset_minutes) no
     return split_jd_from_parts(local_day - 1, fraction + 0.5);
 }
 
-// Resolve the calendar clock at the boundary, not at the event. Choosing
-// once per midnight prevents a date reversal when the one-hour threshold
-// falls between the UTC and UT1 interpretations of that midnight.
+// Convert the fixed UTC cutoff to a local day label, never using a user model.
+double first_ut1_day(const ChineseCalendarContext& context, int32_t minutes) noexcept {
+    return std::ceil(context.config.utc_boundary_end_jd + minutes / 1440.0 + 0.5);
+}
+
 struct CalendarBoundary {
     SplitJulianDate ut1;
     SplitJulianDate tt;
 };
 
+// Use the same split representation in both directions, even when adding
+// the zone offset would round the exact midnight back into yesterday.
+int64_t fixed_clock_day(SplitJulianDate jd, int32_t minutes) noexcept {
+    const SplitJulianDate shifted = jd + minutes / 1440.0;
+    if (!split_julian_date_is_finite(shifted)
+        || shifted.day_number < std::numeric_limits<int64_t>::min() + 3
+        || shifted.day_number > std::numeric_limits<int64_t>::max() - 2) {
+        return kInvalidCivilDay;
+    }
+    const int64_t nearest = shifted.day_number + 1;
+    return jd < fixed_utc_midnight(nearest, minutes) ? nearest - 1 : nearest;
+}
+
+// First local midnight covered by the UTC table (1972-01-01 00:00 UTC).
+int64_t first_utc_day(int32_t minutes) noexcept {
+    return 2441318 + (minutes > 0 ? 1 : 0);
+}
+
 bool fixed_clock_boundary(
     const ChineseCalendarContext& context, SplitJulianDate clock,
-    CalendarBoundary* out
+    CalendarBoundary* out, bool need_ut1 = true
 ) noexcept {
     CalendarDateTime utc = {};
     if (!reverse_julian_day_split(clock, &utc)) return false;
@@ -186,19 +208,17 @@ bool fixed_clock_boundary(
         SplitJulianDate tai;
         if (!utc_to_tai_split_jd(clock, offset, &tai)
             || !tai_to_tt_split_jd(tai, &out->tt)) return false;
+        if (!need_ut1) return true;
         out->ut1 = clock;
         for (int i = 0; i < 3; ++i) {
             const double dt = runtime::native_context_delta_t_seconds(
                 context.astronomy, out->ut1);
             if (!tt_to_ut1_split_jd(out->tt, dt, &out->ut1)) return false;
         }
-        const double dt = runtime::native_context_delta_t_seconds(
-            context.astronomy, out->ut1);
-        if (!std::isfinite(dt)) return false;
-        if (std::fabs(dt - (offset + 32.184)) <= 3600.0) return true;
+        return true;
     }
 
-    // Pre-1972 convention, or a nominal UTC clock too far from rotation.
+    // Pre-1972 convention.
     out->ut1 = clock;
     return ut1_to_tt_split_jd(clock,
         runtime::native_context_delta_t_seconds(context.astronomy, clock), &out->tt);
@@ -208,6 +228,10 @@ SplitJulianDate boundary_time_to_ut1(
     const ChineseCalendarContext& context, SplitJulianDate jd, bool mean_solar
 ) noexcept {
     if (mean_solar) return jd;
+    const int32_t minutes = fixed_clock_offset_minutes(context, true);
+    const int64_t day = fixed_clock_day(jd, minutes);
+    if (day == kInvalidCivilDay) return invalid_split_jd();
+    if (day >= first_ut1_day(context, minutes) || day < first_utc_day(minutes)) return jd;
     CalendarBoundary boundary;
     return fixed_clock_boundary(context, jd, &boundary)
         ? boundary.ut1 : invalid_split_jd();
@@ -223,23 +247,38 @@ int64_t calendar_boundary_day(
             : local_day_offset(context));
     }
 
-    // Only the nearest local UT1 midnight can move by up to an hour.
-    // Compare in TT so 23:59:60 cannot alias the following UTC midnight.
+    // Locate UTC midnight from TT, not UT1: UTC can be retained indefinitely.
     const int32_t minutes = fixed_clock_offset_minutes(context, structure);
-    const SplitJulianDate shifted = jd_ut + minutes / 1440.0;
-    if (!split_julian_date_is_finite(shifted)
-        || shifted.day_number < std::numeric_limits<int64_t>::min() + 3
-        || shifted.day_number > std::numeric_limits<int64_t>::max() - 2) {
-        return kInvalidCivilDay;
-    }
-    const int64_t day = shifted.day_number + 1;
-    CalendarBoundary boundary;
+    const int64_t ut_day = fixed_clock_day(jd_ut, minutes);
+    if (ut_day == kInvalidCivilDay) return ut_day;
+    const double cutoff = first_ut1_day(context, minutes);
+    // Before the leap-second era the civil clock is UT1, including dates
+    // where the TT offset is already several days.
+    const int64_t first = first_utc_day(minutes);
+    if (ut_day >= cutoff || ut_day < first - 1 || cutoff <= first) return ut_day;
     SplitJulianDate event_tt;
-    if (!fixed_clock_boundary(context, fixed_utc_midnight(day, minutes), &boundary)
-        || !ut1_to_tt_split_jd(jd_ut,
+    if (!ut1_to_tt_split_jd(jd_ut,
             runtime::native_context_delta_t_seconds(context.astronomy, jd_ut), &event_tt)) {
         return kInvalidCivilDay;
     }
+    if (ut_day < first) {
+        // Only the first UTC midnight can end the preceding UT1 day.
+        // A custom offset cannot move it before that day's start.
+        CalendarBoundary start;
+        if (!fixed_clock_boundary(context, fixed_utc_midnight(first, minutes), &start, false))
+            return kInvalidCivilDay;
+        if (start.tt <= fixed_utc_midnight(ut_day, minutes) + (event_tt - jd_ut))
+            return ut_day;
+        return event_tt < start.tt ? ut_day : first;
+    }
+    const SplitJulianDate local_tt = event_tt + minutes / 1440.0;
+    if (!split_julian_date_is_finite(local_tt)
+        || local_tt.day_number >= std::numeric_limits<int64_t>::max() - 1) return kInvalidCivilDay;
+    const int64_t day = local_tt.day_number + 1;
+    if (day >= cutoff) return static_cast<int64_t>(cutoff) - 1;
+    CalendarBoundary boundary;
+    if (!fixed_clock_boundary(context, fixed_utc_midnight(day, minutes), &boundary, false))
+        return kInvalidCivilDay;
     return event_tt < boundary.tt ? day - 1 : day;
 }
 
@@ -991,8 +1030,7 @@ Status assign_months(
             out->new_moons[i + 1].civil_day_number
             - out->new_moons[i].civil_day_number;
         // 237 CE Jingchu-calendar transition: the recorded month starting on
-        // civil day 1807696 is 28 days. Only the historical profile carries
-        // this; an astronomical 28-day month would be a genuine error.
+        // civil day 1807696 is 28 days.
         const bool jingchu_transition_month =
             uses_historical_china_profile(context)
             && day_count == 28
@@ -1002,8 +1040,21 @@ Status assign_months(
                 &context.astronomy,
                 kResultFlagHistoricalCalendarRulesApplied);
         }
+        // Either end of the UTC era can shorten or lengthen the civil
+        // month when a custom Delta-T puts the clocks several days apart.
         if (!jingchu_transition_month && (day_count < 29 || day_count > 30)) {
-            return TAIYIN_ERROR_INTERNAL;
+            const int32_t minutes = fixed_clock_offset_minutes(context, true);
+            const double first = first_utc_day(minutes), end = first_ut1_day(context, minutes);
+            const auto touches = [&](double boundary) {
+                return out->new_moons[i].civil_day_number < boundary
+                    && out->new_moons[i + 1].civil_day_number >= boundary - 1;
+            };
+            const double span = out->new_moons[i + 1].jd_ut - out->new_moons[i].jd_ut;
+            const bool transition = !structure_mean_solar_boundary(context)
+                && day_count > 0 && day_count <= std::numeric_limits<uint8_t>::max()
+                && first < end && (touches(first) || touches(end))
+                && span >= 29 && span < 30;
+            if (!transition) return TAIYIN_ERROR_INTERNAL;
         }
         ChineseCalendarMonth& month = out->months[i];
         month.day_count = static_cast<uint8_t>(day_count);
@@ -1172,7 +1223,9 @@ ChineseCalendarConfig::ChineseCalendarConfig() noexcept
       day_boundary_mode(TAIYIN_CHINESE_CALENDAR_FIXED_UTC_OFFSET),
       utc_offset_minutes(kModernChinaUtcOffsetMinutes),
       pillar_historical_mode(TAIYIN_GANZHI_PILLAR_HISTORICAL_FOLLOW_CALENDAR),
-      calendar_meridian_deg(kModernChinaMeridianDeg) {}
+      calendar_meridian_deg(kModernChinaMeridianDeg),
+      // Built-in |UT1-UTC| = 3600 s: UT1 JD 2792177.9513070467 + 1 hour.
+      utc_boundary_end_jd(2792177.992973713) {}
 
 ChineseCalendarContext::ChineseCalendarContext() noexcept
     : astronomy(), config() {}
@@ -1478,7 +1531,7 @@ Status fromLunar(
     if (out) *out = SolarDate();
     if (!context || !lunar || !out
         || lunar->month < 1 || lunar->month > 13
-        || lunar->day < 1 || lunar->day > 30
+        || lunar->day < 1
         || lunar->is_leap > 1
         || lunar->month_name
             > TAIYIN_CHINESE_MONTH_NAME_LATER_SAME_NAME) {

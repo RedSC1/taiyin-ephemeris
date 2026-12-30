@@ -136,9 +136,12 @@ Jet2 jet_sin(const Jet2& value) noexcept {
         cosine * value.second - sine * value.first * value.first);
 }
 
-Jet2 jet_cos(const Jet2& value) noexcept {
-    const double sine = std::sin(value.value);
-    const double cosine = std::cos(value.value);
+Jet2 jet_cos(const Jet2& value, double tail = 0.0) noexcept {
+    const double s = std::sin(value.value);
+    const double c = std::cos(value.value);
+    // First-order angle addition for the sub-ULP phase remainder.
+    const double sine = s + c * tail;
+    const double cosine = c - s * tail;
     return Jet2(
         cosine,
         -sine * value.first,
@@ -178,6 +181,17 @@ const LongRangeLbrModel* find_model(int body_id) noexcept {
         }
     }
     return 0;
+}
+
+// Preserve the low bits of a secular longitude before adding periodic
+// terms. Reduce only the value modulo 2 pi, not its derivatives.
+Jet2 linear_longitude(const SplitJulianDate& jd, double scale, double slope) noexcept {
+    const double whole_days = static_cast<double>(jd.day_number) - kEpochJd;
+    const double t = whole_days / scale;
+    const double tail_days = std::fma(-t, scale, whole_days) + jd.day_fraction;
+    const double angle = t * slope;
+    const double tail = std::fma(t, slope, -angle) + tail_days * (slope / scale);
+    return Jet2(std::atan2(std::sin(angle), std::cos(angle)) + tail, slope / scale, 0.0);
 }
 
 bool eval_lbr_model_ecliptic(
@@ -223,6 +237,14 @@ bool eval_lbr_model_ecliptic(
     }
 
     Jet2 coordinates[3];
+    // The Earth's linear longitude reaches ~50000 rad. Rounding the full
+    // longitude before subtracting Earth positions at emission and reception
+    // amplifies its last bits by ~400 in the apparent lunar direction.
+    const bool earth = model.body_id == TAIYIN_BODY_EARTH;
+    const double time_tail = earth ? (std::fma(-phase_time.value, kScaleDays,
+        static_cast<double>(jd_tdb.day_number) - kEpochJd) + jd_tdb.day_fraction)
+        / kScaleDays : 0.0;
+    double linear_rate = 0.0;
     for (size_t group_index = 0;
          group_index < model.group_count;
          ++group_index) {
@@ -235,12 +257,30 @@ bool eval_lbr_model_ecliptic(
         for (size_t term_index = 0; term_index < group.term_count; ++term_index) {
             const LongRangeLbrTerm& term =
                 kLongRangeLbrTerms[group.term_offset + term_index];
-            const Jet2 argument = phase_time * term.frequency + Jet2(term.phase);
-            subtotal += jet_cos(argument) * term.amplitude;
+            if (earth && group.coordinate == 0 && group.degree == 1
+                && term.frequency == 0.0) {
+                // Keep cos(phase) - 1 separate: even rounding this small
+                // correction into the rate loses precision over millennia.
+                const double half_sine = std::sin(0.5 * term.phase);
+                linear_rate += term.amplitude;
+                subtotal += Jet2(-2.0 * term.amplitude * half_sine * half_sine);
+                continue;
+            }
+            Jet2 argument = phase_time * term.frequency + Jet2(term.phase);
+            double tail = 0.0;
+            if (earth) {
+                argument.value = std::fma(phase_time.value, term.frequency, term.phase);
+                tail = std::fma(phase_time.value, term.frequency, -argument.value)
+                    + term.phase + time_tail * term.frequency;
+            }
+            subtotal += jet_cos(argument, tail) * term.amplitude;
         }
         coordinates[group.coordinate] += basis[group.degree] * subtotal;
     }
 
+    if (earth) {
+        coordinates[0] += linear_longitude(jd_tdb, basis_scale_days, linear_rate);
+    }
     const Jet2 longitude = coordinates[0];
     const Jet2 latitude = coordinates[1];
     const Jet2 radius = coordinates[2];
@@ -366,11 +406,11 @@ bool eval_moon_ecliptic(
         }
         coordinates[group.coordinate] += powers[group.degree] * subtotal;
     }
-    coordinates[0] += eval_polynomial(
-        kLongRangeMoonMeanLongitude,
-        sizeof(kLongRangeMoonMeanLongitude)
-            / sizeof(kLongRangeMoonMeanLongitude[0]),
-        x);
+    coordinates[0] += linear_longitude(
+        jd_tdb, kLongRangeMoonScaleDays, kLongRangeMoonMeanLongitude[1]);
+    coordinates[0] += Jet2(kLongRangeMoonMeanLongitude[0]) + powers[2] * eval_polynomial(
+        kLongRangeMoonMeanLongitude + 2,
+        sizeof(kLongRangeMoonMeanLongitude) / sizeof(kLongRangeMoonMeanLongitude[0]) - 2, x);
 
     const Jet2 longitude = coordinates[0];
     const Jet2 latitude = coordinates[1];

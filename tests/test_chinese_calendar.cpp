@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <iostream>
+#include <limits>
 #include <string>
 
 namespace {
@@ -607,27 +608,106 @@ void test_fixed_utc_and_mean_solar_midnight_scales() {
         == split_jd({2500, 2, 18, 12, 0, 0.0}, "2500 mean solar date").day_number,
         "2500 rain water absolute day matches Lite engines");
 
-    // The current Delta-T model crosses one hour during 2932-11-25.
+    // The current Delta-T model crosses one hour during 2932-08-15.
     // At 15:30 UT1, UTC+8 has passed midnight, but UT1+8 has not.
-    for (int jd : {2792279, 2792280}) {
+    for (int jd : {2792177, 2792178}) {
         for (double hours : {2.5, 3.5, 4.5}) {
             LunarDate result;
             expect_status(fromInstant(&fixed_remote, {jd, hours / 24.0}, &result,
                 &diagnostic), "future UTC/UT1 boundary");
-            const int expected = jd == 2792279 ? (hours < 3 ? 6 : 7) : (hours < 4 ? 7 : 8);
-            expect(result.year == 2932 && result.month == 10 && result.day == expected,
+            const int expected = jd == 2792177 ? (hours < 3 ? 21 : 22) : (hours < 4 ? 22 : 23);
+            expect(result.year == 2932 && result.month == 7 && result.day == expected,
                 "future fixed-offset dates match Lite");
         }
     }
-    const auto west = make_context(local_astronomical_utc_offset_config(-330),
+    const auto west = make_context(local_astronomical_utc_offset_config(-690),
         runtime::TAIYIN_EPHEMERIS_ROUTE_SEMI_ANALYTIC);
     for (double seconds : {-1.0, 1.0}) {
         LunarDate result;
-        expect_status(fromInstant(&west, {2792279, 0.705217725 + seconds / 86400.0},
+        expect_status(fromInstant(&west, {2792177, 0.9513070467 + seconds / 86400.0},
             &result, &diagnostic), "threshold between two possible midnights");
-        expect(result.month == 10 && result.day == 7, "calendar date never rolls back");
+        expect(result.month == 7 && result.day == 23, "calendar date never rolls back");
     }
+    // Every other UTC midnight would flip the old per-date threshold.
+    const int oscillating = dispatch::DELTA_T_CUSTOM_START + 762;
+    expect(dispatch::add_delta_t_model(dispatch::DeltaTModelEntry(oscillating,
+        [](const SplitJulianDate& ut, const void*) -> double {
+            return ut.day_number % 2 ? 4500.0 : 2700.0;
+        })), "register oscillating Delta-T");
+    auto custom = fixed_remote;
+    custom.astronomy.delta_t_model_id = oscillating;
+    for (int jd : {2792178, 2792177, 2792178}) {
+        LunarDate result;
+        expect_status(fromInstant(&custom, {jd, 3.5 / 24.0}, &result, &diagnostic),
+            "custom Delta-T out of order");
+        SolarDate solar;
+        expect_status(fromLunar(&custom, &result, &solar, &diagnostic), "custom reverse");
+        expect(solar.year == 2932 && solar.month == 8 && solar.day == 15,
+            "custom Delta-T cannot move the cutoff");
+    }
+    auto config = fixed_remote.config;
+    config.utc_boundary_end_jd = std::numeric_limits<double>::quiet_NaN();
+    ChineseCalendarContext invalid;
+    expect(initialize_context(&invalid, &fixed_remote.astronomy, &config)
+        == TAIYIN_ERROR_INVALID_ARGUMENT, "reject NaN cutoff");
     const SplitJulianDate midnight = split_jd({2933, 5, 14, 16, 0, 0.0}, "UT1+8 midnight");
+    for (double cutoff : {2792453.0, std::numeric_limits<double>::infinity()}) {
+        config.utc_boundary_end_jd = cutoff;
+        const auto deferred = make_context(config, runtime::TAIYIN_EPHEMERIS_ROUTE_SEMI_ANALYTIC);
+        LunarDate result;
+        expect_status(fromInstant(&deferred, midnight - 0.5 / 24, &result, &diagnostic),
+            "explicit calendar cutoff");
+        expect(result.day == 30, "retaining UTC delays new lunar month by a civil day");
+        expect_roundtrip(deferred, 2933, 5, 16, "explicit cutoff round trip");
+    }
+    const int delayed = dispatch::DELTA_T_CUSTOM_START + 763;
+    expect(dispatch::add_delta_t_model(dispatch::DeltaTModelEntry(delayed,
+        [](const SplitJulianDate&, const void*) -> double {
+            return 2 * 86400.0 + 69.184;
+        })), "register two-day UTC lead");
+    config.utc_boundary_end_jd = 2792460.0;
+    auto late = make_context(config, runtime::TAIYIN_EPHEMERIS_ROUTE_SEMI_ANALYTIC);
+    late.astronomy.delta_t_model_id = delayed;
+    LunarDate shortened;
+    expect_status(fromInstant(&late, {2792450, 0.0}, &shortened, &diagnostic),
+        "late UTC cutoff");
+    expect(shortened.day == 1 && shortened.month_days == 27, "short transition month");
+    expect_roundtrip(late, 2933, 5, 16, "short month start");
+    expect_roundtrip(late, 2933, 6, 11, "short month end");
+    expect_roundtrip(late, 2933, 6, 12, "following month");
+    for (int day : {30, 31}) {
+        LunarDate historical;
+        expect_status(fromInstant(&late, split_jd({1971, 12, day, 12, 0, 0.0},
+            "pre-UTC noon"), &historical, &diagnostic), "pre-UTC conversion");
+        SolarDate back;
+        expect_status(fromLunar(&late, &historical, &back, &diagnostic), "pre-UTC reverse");
+        expect(back.year == 1971 && back.month == 12 && back.day == day,
+            "pre-UTC days cannot be advanced by custom Delta-T");
+    }
+    late.config.utc_boundary_end_jd = 2792670.0;
+    ChineseCalendarYear winter;
+    expect_status(calcY(&late, {2792670, 0.15}, &winter, &diagnostic), "winter cutoff");
+    expect(winter.first_winter_solstice_day_number > 2792600,
+        "first UT1 midnight must not be converted twice");
+    const int lagging = dispatch::DELTA_T_CUSTOM_START + 764;
+    expect(dispatch::add_delta_t_model(dispatch::DeltaTModelEntry(lagging,
+        [](const SplitJulianDate&, const void*) -> double {
+            return 69.184 - 2 * 86400.0;
+        })), "register two-day UTC lag");
+    late.config = config;
+    late.astronomy.delta_t_model_id = lagging;
+    ChineseCalendarYear extended;
+    expect_status(calcY(&late, {2792450, 0.0}, &extended, &diagnostic),
+        "lengthened transition month");
+    expect_roundtrip(late, 2933, 6, 15, "day 31 of lengthened month");
+    SolarDate last;
+    last.year = 2933; last.month = 6; last.day = 15;
+    LunarDate day31;
+    expect_status(fromSolar(&late, &last, &day31, &diagnostic), "extended month end");
+    expect(day31.day == 31 && day31.month_days == 31, "actual extended month length");
+    day31.day = 32;
+    expect(fromLunar(&late, &day31, &last, &diagnostic) == TAIYIN_ERROR_INVALID_ARGUMENT,
+        "reject dates beyond the extended month");
     for (double seconds : {-1.0, 0.0, 1.0}) {
         LunarDate result;
         expect_status(fromInstant(&fixed_remote, midnight + seconds / 86400.0,
@@ -642,6 +722,40 @@ void test_fixed_utc_and_mean_solar_midnight_scales() {
         expect(solar.year == 2933 && solar.month == 5 && solar.day == (seconds < 0 ? 14 : 15),
             "future reverse date matches Lite");
     }
+}
+
+void test_remote_new_moon_precision() {
+    using namespace taiyin;
+    using namespace taiyin::chinese_calendar;
+    using namespace taiyin::runtime;
+    auto config = local_astronomical_utc_offset_config(480);
+    config.utc_boundary_end_jd = 5337193.0;
+    const auto context = make_context(config, TAIYIN_EPHEMERIS_ROUTE_SEMI_ANALYTIC);
+    EphemerisEvalDiagnostic diagnostic;
+    ChineseCalendarYear year;
+    expect_status(calcY(&context, {5337193, 0.0}, &year, &diagnostic),
+        "9900 semi-analytic calendar");
+    expect(year.new_moon_count == TAIYIN_CHINESE_CALENDAR_NEW_MOON_COUNT,
+        "9900 complete new moon window");
+    bool found = false;
+    for (int i = 0; i < year.new_moon_count; ++i) {
+        const auto jd = year.new_moons[i].jd_ut;
+        if (jd.day_number != 5337041) continue;
+        found = true;
+        // The fifth crossing in the winter search used to stall at a
+        // discontinuity in the apparent Moon even at adjacent double values.
+        const uint32_t flags = TAIYIN_NATIVE_POSITION_RADIANS | TAIYIN_NATIVE_POSITION_SPEED;
+        double moon[6] = {}, sun[6] = {};
+        expect_status(calc_position_ut(&context.astronomy, TAIYIN_BODY_MOON, jd,
+            flags, moon, &diagnostic), "9900 apparent Moon");
+        expect_status(calc_position_ut(&context.astronomy, TAIYIN_BODY_SUN, jd,
+            flags, sun, &diagnostic), "9900 apparent Sun");
+        expect(std::fabs(moon[0] - sun[0]) <= 1e-10, "9900 new moon angular residual");
+    }
+    expect(found, "9900 March new moon was not skipped");
+    expect_roundtrip(context, 9900, 8, 20, "9900 short month start");
+    expect_roundtrip(context, 9900, 9, 15, "9900 short month end");
+    expect_roundtrip(context, 9900, 9, 16, "9900 next month");
 }
 
 void test_single_solar_term_queries() {
@@ -1368,6 +1482,7 @@ int main() {
         test_calendar_config_semantics();
         test_calendar_modes_at_new_moon_boundary();
         test_fixed_utc_and_mean_solar_midnight_scales();
+        test_remote_new_moon_precision();
         test_single_solar_term_queries();
         test_pmo_2026_calendar_oracles(
             taiyin::runtime::TAIYIN_EPHEMERIS_ROUTE_OPM2);

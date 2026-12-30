@@ -577,12 +577,12 @@ int main() {
             { 2026.0, 69.11 },
             { 2027.0, 69.3090088 },
             { 2027.978082191781, 69.502062 },
-            { 2050.0, 76.3378921926207 },
-            { 2100.0, 109.07749479585654 },
-            { 2200.0, 244.31863448227213 },
-            { 2500.0, 1167.0686628600656 },
-            { 2800.0, 2769.53125 },
-            { 3000.0, 4167.03125 },
+            { 2050.0, 75.12918044167697 },
+            { 2100.0, 95.94877435888078 },
+            { 2200.0, 167.13572676517316 },
+            { 2500.0, 855.8079820551554 },
+            { 2800.0, 2591.81562783489 },
+            { 3000.0, 4266.494523492896 },
         };
         for (int i = 0; i < static_cast<int>(sizeof(delta_t_year_oracles) / sizeof(delta_t_year_oracles[0])); ++i) {
             expect_near(
@@ -592,7 +592,7 @@ int main() {
                 "delta t year oracle",
                 &failures);
         }
-        const double future_boundaries[] = { 2026.0, 2027.0, 2027.978082191781, 2800.0 };
+        const double future_boundaries[] = { 2026.0, 2027.0, 2027.978082191781, 2227.978082191781 };
         for (double boundary : future_boundaries) {
             const double h = 1e-5;
             const double center = taiyin::estimated_delta_t_seconds_for_decimal_year(boundary);

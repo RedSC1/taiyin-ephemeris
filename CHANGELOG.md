@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+- After the last forecast point in December 2027, ΔT now transitions over
+  200 years to a quadratic trend with periodic terms. Future TT–UT1 conversions
+  and event times can change. Historical data and tidal corrections are unchanged.
+- Fixed-offset Chinese calendars switch once to UT1 at the first local
+  midnight on or after a fixed UTC cutoff. Set `utc_boundary_end_jd` to
+  a UTC Julian date or positive infinity to keep UTC.
+  Custom ΔT no longer determines the cutoff.
+- C ABI 11 retains the original options layout and constructor. Use
+  `taiyin_chinese_calendar_context_create_with_utc_boundary_end_jd` for an explicit
+  cutoff. Rebuild native C++ callers using the extended calendar options.
+
 ## 1.5.0
 
 - Add C++ `UtcDateTime` labels with nanosecond resolution, including

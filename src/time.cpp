@@ -1564,21 +1564,24 @@ double estimated_delta_t_seconds_for_decimal_year(double year_decimal) noexcept 
         constexpr double start = 2026.0;
         constexpr double middle = 2027.0;
         constexpr double end = 2027.978082191781;
-        constexpr double long_end = 2800.0;
+        constexpr double long_end = end + 200.0;
         constexpr double p0 = 69.11, p1 = 69.3090088, p2 = 69.502062;
         constexpr double m0 = (69.10 - 69.1376779) / 2.0;
         constexpr double m1 = (p2 - p0) / (end - start);
         constexpr double m2 = 0.20390351342465754;
         const auto future = [](double year) {
             const double u = (year - 1825.0) / 100.0;
-            return -320.0 + 32.5 * u * u;
+            // Offset anchors the 1500 / 18.613-year cycles to p2 at end.
+            return -293.9754415302561 + 32.50725 * u * u
+                + 348.7880578 * std::cos(0.41887902047863906 * u)
+                + 0.58635 * std::sin(0.33756972584642919 * (year - 2013.91314));
         };
         if (year_decimal >= long_end) return future(year_decimal);
         if (year_decimal >= end) {
             const double span = long_end - end;
             return delta_t_hermite((year_decimal - end) / span,
                 p2, future(long_end), m2 * span,
-                65.0 * (long_end - 1825.0) / 10000.0 * span);
+                0.9710321129081669 * span);  // periodic derivative at long_end, scaled by span
         }
         if (year_decimal >= middle) {
             const double span = end - middle;

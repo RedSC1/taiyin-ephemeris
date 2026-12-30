@@ -325,6 +325,17 @@ taiyin_call_result TAIYIN_C_CALL taiyin_chinese_calendar_context_create(
     const taiyin_chinese_calendar_config* config,
     taiyin_chinese_calendar_context** out_context
 ) {
+    return taiyin_chinese_calendar_context_create_with_utc_boundary_end_jd(
+        astronomy, config, taiyin::chinese_calendar::ChineseCalendarConfig().utc_boundary_end_jd,
+        out_context);
+}
+
+taiyin_call_result TAIYIN_C_CALL taiyin_chinese_calendar_context_create_with_utc_boundary_end_jd(
+    const taiyin_context* astronomy,
+    const taiyin_chinese_calendar_config* config,
+    double utc_boundary_end_jd,
+    taiyin_chinese_calendar_context** out_context
+) {
     if (out_context) *out_context = 0;
     if (!astronomy || !taiyin_c_internal::valid_struct(config)
         || !out_context) {
@@ -333,8 +344,9 @@ taiyin_call_result TAIYIN_C_CALL taiyin_chinese_calendar_context_create(
     taiyin_chinese_calendar_context* created =
         new (std::nothrow) taiyin_chinese_calendar_context();
     if (!created) return taiyin_c_internal::pack_call_result(taiyin::TAIYIN_ERROR_OUT_OF_MEMORY);
-    const taiyin::chinese_calendar::ChineseCalendarConfig cpp_config =
+    taiyin::chinese_calendar::ChineseCalendarConfig cpp_config =
         to_cpp_config(*config);
+    cpp_config.utc_boundary_end_jd = utc_boundary_end_jd;
     const taiyin::Status status =
         taiyin::chinese_calendar::initialize_context(
             &created->value, &astronomy->value, &cpp_config);

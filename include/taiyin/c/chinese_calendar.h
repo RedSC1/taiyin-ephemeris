@@ -184,6 +184,19 @@ taiyin_chinese_calendar_context_create(
     const taiyin_chinese_calendar_config* config,
     taiyin_chinese_calendar_context** out_context
 );
+/*
+ * Additive ABI 11 entry point. The original create function uses the built-in
+ * cutoff. For fixed offsets, the first local midnight whose nominal UTC JD
+ * is >= utc_boundary_end_jd starts UT1 days. +INFINITY retains UTC. NaN and
+ * -INFINITY are invalid. Mean-solar and pre-1972 days remain on UT1.
+ */
+TAIYIN_C_CHINESE_CALENDAR_API taiyin_call_result TAIYIN_C_CALL
+taiyin_chinese_calendar_context_create_with_utc_boundary_end_jd(
+    const taiyin_context* astronomy,
+    const taiyin_chinese_calendar_config* config,
+    double utc_boundary_end_jd,
+    taiyin_chinese_calendar_context** out_context
+);
 TAIYIN_C_CHINESE_CALENDAR_API void TAIYIN_C_CALL taiyin_chinese_calendar_context_destroy(
     taiyin_chinese_calendar_context* context
 );

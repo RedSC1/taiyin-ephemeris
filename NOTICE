@@ -91,6 +91,12 @@ Observatoire de Paris Earth Orientation Center. Upstream:
     https://hpiers.obspm.fr/eop-pc/products/combined/C04.html
     https://hpiers.obspm.fr/iers/bul/bulc/UTC-TAI.history
 
+Short-term ΔT values use IERS Bulletin A (17 December 2026).
+The 200-year Hermite bridge and long-term extrapolation adapted from
+the earlier js-ephemeris-lite periodic model are not IERS predictions.
+
+    https://datacenter.iers.org/bulletins.php
+
 Separately, `src/internal/eop_finals2000a_data.cpp` embeds a compressed
 snapshot of `finals2000A.all` for Earth-orientation calculations. We thank
 the IERS Rapid Service/Prediction Center at the U.S. Naval Observatory for

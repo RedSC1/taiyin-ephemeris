@@ -1,6 +1,7 @@
 #include "taiyin/c/taiyin.h"
 
 #include <math.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -8,6 +9,69 @@
 static int fail(const char* message) {
     fprintf(stderr, "test_c_api: %s\n", message);
     return 1;
+}
+
+static int check_calendar_cutoff(const taiyin_context* astronomy) {
+    /* Frozen layout, including the platform's own double alignment. */
+    struct abi11_config {
+        uint32_t struct_size;
+        int32_t mode, day_boundary_mode, utc_offset_minutes, pillar_historical_mode;
+        double calendar_meridian_deg;
+    };
+    taiyin_chinese_calendar_config config;
+    taiyin_chinese_calendar_context* original = NULL;
+    taiyin_chinese_calendar_context* custom = NULL;
+    const taiyin_split_julian_date instant = {2524594, 239.0 / 1440.0};
+    const double midnight = 2524595.0 - 0.5 - 8.0 / 24.0;
+    const double limits[] = {midnight, INFINITY, midnight + 0.25};
+    const double invalid[] = {NAN, -INFINITY};
+    taiyin_lunar_date lunar;
+    taiyin_solar_date solar;
+    size_t i;
+    int failed = 1;
+    taiyin_chinese_calendar_config_init_local_astronomical_utc_offset(&config, 480);
+    if (config.struct_size != sizeof(struct abi11_config)
+        || sizeof(config) != sizeof(struct abi11_config)
+        || offsetof(taiyin_chinese_calendar_config, calendar_meridian_deg)
+           != offsetof(struct abi11_config, calendar_meridian_deg))
+        return fail("calendar ABI 11 configuration layout changed");
+    if (taiyin_chinese_calendar_context_create(astronomy, &config, &original) < 0)
+        return fail("default calendar creation");
+    taiyin_lunar_date_init(&lunar);
+    taiyin_solar_date_init(&solar);
+    /* 2200-01-01 15:59 UT1: UTC+8 is already January 2, UT1+8 is not. */
+    for (i = 0; i < sizeof(limits) / sizeof(limits[0]); ++i) {
+        const int utc = limits[i] > midnight;
+        if (taiyin_chinese_calendar_context_create_with_utc_boundary_end_jd(
+                astronomy, &config, limits[i], &custom) < 0 || !custom
+            || taiyin_chinese_calendar_from_instant_ut(custom, &instant, &lunar, NULL) < 0
+            || taiyin_chinese_calendar_from_lunar(custom, &lunar, &solar, NULL) < 0
+            || solar.year != 2200 || solar.month != 1 || solar.day != (utc ? 2 : 1)
+            || taiyin_chinese_calendar_from_instant_ut(original, &instant, &lunar, NULL) < 0
+            || taiyin_chinese_calendar_from_lunar(original, &lunar, &solar, NULL) < 0
+            || solar.year != 2200 || solar.month != 1 || solar.day != 2) {
+            fprintf(stderr, "cutoff case %zu: lunar %d, civil %d-%d-%d\n",
+                i, lunar.day, solar.year, solar.month, solar.day);
+            goto done;
+        }
+        taiyin_chinese_calendar_context_destroy(custom);
+        custom = NULL;
+    }
+    for (i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
+        taiyin_chinese_calendar_context* out = original;
+        if (taiyin_call_result_status(taiyin_chinese_calendar_context_create_with_utc_boundary_end_jd(
+                astronomy, &config, invalid[i], &out)) != TAIYIN_ERROR_INVALID_ARGUMENT
+            || out != NULL) goto done;
+    }
+    --config.struct_size;
+    if (taiyin_call_result_status(taiyin_chinese_calendar_context_create_with_utc_boundary_end_jd(
+            astronomy, &config, INFINITY, &custom)) != TAIYIN_ERROR_INVALID_ARGUMENT
+        || custom != NULL) goto done;
+    failed = 0;
+done:
+    taiyin_chinese_calendar_context_destroy(custom);
+    taiyin_chinese_calendar_context_destroy(original);
+    return failed ? fail("calendar cutoff, isolation or validation") : 0;
 }
 
 static int check_call_result_packing(void) {
@@ -510,6 +574,10 @@ int main(int argc, char** argv) {
         < 0) {
         taiyin_context_destroy(context);
         return fail("geocentric observer setup failed");
+    }
+    if (check_calendar_cutoff(context)) {
+        taiyin_context_destroy(context);
+        return 1;
     }
     {
         taiyin_chinese_calendar_config calendar_config;

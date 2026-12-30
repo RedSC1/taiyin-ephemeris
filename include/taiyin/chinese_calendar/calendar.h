@@ -67,6 +67,9 @@ struct ChineseCalendarConfig {
     int32_t utc_offset_minutes;
     int32_t pillar_historical_mode;
     double calendar_meridian_deg;
+    // First fixed-offset midnight at or after this nominal UTC JD uses UT1.
+    // Positive infinity keeps UTC. Pre-1972 and mean solar days still use UT1.
+    double utc_boundary_end_jd;
 
     ChineseCalendarConfig() noexcept;
 };
